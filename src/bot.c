@@ -385,6 +385,7 @@ static int bestBall(Bot *b, FR *fr) {
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
     frBattle(fr, &bt);
+    if (!b->inBattle) b->runFails = 0;
     if (!b->inBattle) b->trainerBattle = bt.trainer, b->switchTo = b->forget = b->moveTried = -1, b->switched = b->running = b->cantRun = false, b->refused = b->foeSeen = b->switchTries = b->throws = b->healItem = 0, b->throwing = false,
                       b->offered = 0, b->planKey = 0, b->planCap = bt.trainer && !mustWin(fr, frOpponent(fr)) ? b->cap : 101;
     if (!b->inBattle && (b->activity == BOT_HUNT || b->activity == BOT_TRAIN)) b->progressAt = frFrames(fr); /* one sought out
@@ -392,7 +393,10 @@ static int battle(Bot *b, FR *fr) {
     b->inBattle = true;
     /* A move the game won't take (Disable, Torment, Taunt...) sends it back to choosing a move without a new turn: leave
        that one out until the next. Disable is also read directly. */
-    if (bt.phase == FR_CHOOSE_ACTION) b->refused = 0, b->moveTried = -1, b->cantRun |= b->running, b->running = false; /* back here after RUN: it failed */
+    /* Back here after RUN: it failed. From a faster foe that's bad luck, and each try's odds climb (30 in 256 a time), so
+       it keeps trying; four failed means it's trapped (Arena Trap, Mean Look), and it fights. A Lv 5 Charmander that
+       fought on after one failed try lost to Route 1's Pidgey (5 a hit and first, to its 4). */
+    if (bt.phase == FR_CHOOSE_ACTION) b->refused = 0, b->moveTried = -1, b->runFails += b->running, b->cantRun |= b->runFails >= 4, b->running = false;
     if (bt.phase == FR_CHOOSE_MOVE && b->moveTried >= 0) b->refused |= 1 << b->moveTried, b->moveTried = -1;
     if (bt.outcome) b->outcome = bt.outcome;
     const FRBattler *me = &bt.mon[0], *foe = &bt.mon[1];
@@ -532,8 +536,12 @@ static int battle(Bot *b, FR *fr) {
         snprintf(b->goal, sizeof b->goal, "Catch %s: weaken it first", foe->name);
         because(b, "Balls work better at low HP: %s won't knock it out", me->moveNames[weaken]);
     }
-    /* On the way somewhere, a wild battle only costs HP and PP: run (catching a new one aside). */
-    if (!bt.trainer && !wanted && !stay && b->passing && !b->cantRun && me->hp > 0 && foe->hp > 0) {
+    /* On the way somewhere, a wild battle only costs HP and PP: run (catching a new one aside). Unless it's slower than
+       the foe (then running can fail turn after turn, each one a free hit: two new games' Lv 5 starters went down to
+       Route 1's Pidgey that way) and it'd win in two turns with HP to spare: then it's safer fought, and the EXP's free. */
+    double taken = 0, hit = me->hp > 0 && foe->hp > 0 ? teamHit(fr, me->species, me->level, me->moves, foe, &taken) : 0;
+    bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
+    if (!bt.trainer && !wanted && !stay && b->passing && !fight && !b->cantRun && me->hp > 0 && foe->hp > 0) {
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
         because(b, "On the way somewhere: wild battles just cost HP and PP");
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");

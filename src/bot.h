@@ -121,7 +121,8 @@ typedef struct {
     int healSpecies, healLevel; /* a Revive in battle: on which one */
     int forget;                 /* learning a move: which of the four to forget for it, -1 not to learn it */
     int moveTried, refused;     /* the move it picked this turn, and (bits) moves the game wouldn't take this turn */
-    bool running, cantRun;      /* it picked RUN; and that didn't work (Arena Trap, Mean Look, bad luck), so it fights */
+    bool running, cantRun;      /* it picked RUN; and that didn't work four times (Arena Trap, Mean Look), so it fights */
+    int runFails;               /* RUN tried and failed, this battle */
     int throws;                 /* Poké Balls thrown this battle: 8 and it stops (a ghost can't be caught) */
     char foe[48];               /* the last battle's: "RIVAL's CHARMANDER Lv 9", "wild ZUBAT Lv 8" (for the blackout log) */
     int foeSeen;                /* the foe out now (its party slot + 1): a trainer's next one allows another switch */

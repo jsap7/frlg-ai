@@ -1,13 +1,19 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party against
 // the level cap every 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
-// where it got to. QUIET=1: only the badges and the end.
+// where it got to. QUIET=1: only the badges and the end. In place of in.state, "new": a new game from power-on as the
+// fleet boots one (SEED=n, NAME=RED); stops at a blackout.
 #include "bot.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 int main(int argc, char **argv) {
     FR *fr = getenv("LG") ? frOpen("Pokemon - Leaf Green Version (U) (V1.1).gba", "data/pokeleafgreen_rev1.sym") : frOpen("1636 - Pokemon Fire Red (U)(Squirrels).gba", "data/pokefirered.sym");
-    if (argc < 3 || !frLoadState(fr, argv[1])) return 1;
+    if (argc < 3) return 1;
+    if (!strcmp(argv[1], "new")) {
+        uint32_t seed = getenv("SEED") ? (uint32_t)strtoul(getenv("SEED"), NULL, 0) : 1;
+        if (!frBootNewGame(fr, 60 * 60 * 15, seed % 1024, getenv("NAME") ?: "RED", NULL, NULL)) return 1;
+        frSeed(fr, seed);
+    } else if (!frLoadState(fr, argv[1])) return 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
     Bot b;
     botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
@@ -15,7 +21,7 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]);
     int had = -1, stop = getenv("BADGES") ? atoi(getenv("BADGES")) : 9;
     bool quiet = getenv("QUIET");
-    for (long f = 0; f < frames && !b.done; f++) {
+    for (long f = 0; f < frames && !b.done && !b.blackedOut; f++) {
         frRun(fr, botStep(&b, fr), 1);
         char line[200];
         snprintf(line, sizeof line, "%s · %s", b.goal, b.why);
