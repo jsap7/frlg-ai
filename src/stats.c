@@ -72,6 +72,14 @@ struct StatsWork {
     long wantedPlan, planAt; /* the plan (Bot.dexAt) the wanted ones were worked out from, and the one last copied */
     uint32_t unpaired, unpairedAt; /* money spent on nothing that came, and when: what comes just after was bought with it */
     int unpairedItem;
+    bool trading, justTraded;  /* a link trade on (statsTradeBegin to statsTradeEnd), or ended just now */
+    StatsTrade trade;          /* ...it */
+    uint32_t borrowed[6][2];   /* ...who came that wasn't its own (personality, OT ID) */
+    int borrowedCount;
+    uint16_t ownedAtTrade;
+    uint64_t framesAtTrade;
+    StatsGame *savedGame;      /* the record and this as the trade began, for a failure (kept for the next) */
+    struct StatsWork *savedWork;
 };
 
 static const char *BADGES[8] = {"Boulder Badge", "Cascade Badge", "Thunder Badge", "Rainbow Badge", "Soul Badge", "Marsh Badge", "Volcano Badge", "Earth Badge"};
@@ -128,6 +136,12 @@ static int readParty(FR *fr, StatsMon party[6]) {
     for (int i = 0; i < 6; i++)
         if (frPartyData(fr, i, &d) && !d.egg) toMon(&d, &party[n++]);
     return n;
+}
+
+static bool borrowed(const StatsWork *w, uint32_t personality, uint32_t otId) {
+    for (int i = 0; i < w->borrowedCount; i++)
+        if (w->borrowed[i][0] == personality && w->borrowed[i][1] == otId) return true;
+    return false;
 }
 
 static int monIndex(const StatsGame *g, uint32_t personality, uint32_t otId) {
@@ -273,10 +287,17 @@ static void firstOwned(StatsGame *g, StatsWork *w, FR *fr, int national, StatsWh
     }
     for (int i = g->monCount - 1; i >= 0; i--) /* the newest of it */
         if (frNational(fr, g->mons[i].now.species) == national) {
-            sp->how = g->mons[i].how, sp->level = g->mons[i].now.level, sp->ball = g->mons[i].ball;
-            if (g->mons[i].before) sp->how = howCame(w, national, g->mons[i].now.otId, g->mons[i].metLevel);
+            const StatsMonRecord *m = &g->mons[i];
+            bool evolved = false; /* into it: by a level, a stone, or a trade (its own, traded back) */
+            for (int e = 0; e < m->evolutionCount; e++) evolved |= frNational(fr, m->evolutions[e].to) == national;
+            sp->how = evolved ? GOT_EVOLVED : m->before ? howCame(w, national, m->now.otId, m->metLevel) : m->how;
+            sp->level = m->now.level, sp->ball = m->ball;
             return;
         }
+    if (w->trading) { /* one it borrowed (or what that evolved into here): the trade registered it */
+        sp->how = GOT_TRADE, sp->level = w->trade.got.level;
+        return;
+    }
     sp->how = w->frame - w->evolvedAt < RECENT ? GOT_EVOLVED : w->map == w->tradeRoom ? GOT_TRADE : GOT_GIFT;
     w->scanPC = true; /* it may have gone straight to the PC */
 }
@@ -382,6 +403,13 @@ static void readMons(StatsGame *g, StatsWork *w, FR *fr, FRMonData *list, int n,
         FRMonData *d = &list[k];
         if (d->egg) continue;
         int i = monIndex(g, d->personality, d->otId);
+        if (i < 0 && w->trading) { /* not its own, in a trade: on loan, only the trade's */
+            if (!borrowed(w, d->personality, d->otId) && w->borrowedCount < 6) {
+                w->borrowed[w->borrowedCount][0] = d->personality, w->borrowed[w->borrowedCount++][1] = d->otId;
+                if (!w->trade.got.species) toMon(d, &w->trade.got);
+            }
+            continue;
+        }
         if (i < 0) {
             if (g->monCount == STATS_MONS) continue;
             i = g->monCount++;
@@ -394,7 +422,8 @@ static void readMons(StatsGame *g, StatsWork *w, FR *fr, FRMonData *list, int n,
             if (!m->before) {
                 m->caught = at, m->caughtMap = w->map;
                 Battle *b = recentBattle(w);
-                if (b && !b->trainer && b->outcome != 1 && b->wildSpecies == d->speciesId && d->metLevel == b->wildLevel) {
+                if (w->justTraded && borrowed(w, d->personality, d->otId)) m->how = GOT_TRADE; /* came in a trade and stayed */
+                else if (b && !b->trainer && b->outcome != 1 && b->wildSpecies == d->speciesId && d->metLevel == b->wildLevel) {
                     m->how = b->once ? GOT_STATIC : GOT_WILD, m->throws = b->throws, m->caughtMap = b->map;
                     m->encounters = g->species[national].encounters;
                 } else m->how = howCame(w, national, d->otId, d->metLevel);
@@ -415,17 +444,16 @@ static void readMons(StatsGame *g, StatsWork *w, FR *fr, FRMonData *list, int n,
 static void readPartyMons(StatsGame *g, StatsWork *w, FR *fr, StatsWhen at) {
     FRMonData party[6];
     int n = 0;
-    memset(w->moves, 0, sizeof w->moves);
-    for (int i = 0; i < 6; i++)
-        if (frPartyData(fr, i, &party[n])) {
-            for (int k = 0; k < 4; k++)
-                if (party[n].moves[k] > 0 && party[n].moves[k] < 355) w->moves[party[n].moves[k] / 8] |= 1 << party[n].moves[k] % 8;
-            n++;
-        }
+    for (int i = 0; i < 6; i++) n += frPartyData(fr, i, &party[n]);
     readMons(g, w, fr, party, n, at);
+    memset(w->moves, 0, sizeof w->moves);
     g->partyCount = 0;
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
+        if (borrowed(w, party[i].personality, party[i].otId)) continue; /* on loan: not its own */
+        for (int k = 0; k < 4; k++)
+            if (party[i].moves[k] > 0 && party[i].moves[k] < 355) w->moves[party[i].moves[k] / 8] |= 1 << party[i].moves[k] % 8;
         if (!party[i].egg) toMon(&party[i], &g->party[g->partyCount++]);
+    }
     if (w->scanPC || !w->partySeen) {
         static _Thread_local FRMonData stored[420];
         int count = frStoredData(fr, stored, 420);
@@ -722,7 +750,8 @@ void statsFrame(StatsRecorder *r, FR *fr, const Bot *bot) {
 }
 
 static void startWork(StatsRecorder *r, FR *fr, bool fresh) {
-    if (!r->work) r->work = malloc(sizeof *r->work);
+    if (r->work) free(r->work->savedGame), free(r->work->savedWork);
+    else r->work = malloc(sizeof *r->work);
     memset(r->work, 0, sizeof *r->work);
     r->work->fresh = fresh, r->work->stuck = -1, r->work->map = -1, r->work->mapIndex = -1, r->work->wantedMap = -1;
     r->work->wantedPlan = r->work->planAt = r->work->nextMap = -1;
@@ -780,6 +809,44 @@ void statsEnd(StatsRecorder *r, FR *fr, const Bot *bot, int end) {
     }
 }
 
+void statsTradeBegin(StatsRecorder *r, FR *fr, int lend, int game, int slot) {
+    StatsWork *w = r->work;
+    if (!w->savedGame) w->savedGame = malloc(sizeof *w->savedGame), w->savedWork = malloc(sizeof *w->savedWork);
+    *w->savedGame = r->game, *w->savedWork = *w;
+    w->trading = true, w->borrowedCount = 0;
+    memset(&w->trade, 0, sizeof w->trade);
+    w->trade.at = when(&r->game, fr), w->trade.game = game, w->trade.slot = slot;
+    FRMonData d;
+    if (frPartyData(fr, lend, &d)) toMon(&d, &w->trade.lent);
+    w->ownedAtTrade = r->game.owned, w->framesAtTrade = r->game.frames;
+}
+
+void statsTradeEnd(StatsRecorder *r, FR *fr, int result) {
+    StatsGame *g = &r->game;
+    StatsWork *w = r->work;
+    if (!w->trading) return;
+    StatsTrade t = w->trade;
+    t.frames = (uint32_t)(g->frames - w->framesAtTrade);
+    if (result != 1) { /* the game's back as it was when the trade began: so is its record */
+        *g = *w->savedGame, *w = *w->savedWork; /* (not trading: that's from before) */
+        if (!result) return;
+        t.result = 2;
+    } else {
+        readPartyMons(g, w, fr, when(g, fr)); /* ours back (evolved?), theirs gone: then what the trade registered */
+        statsSettle(r, fr);
+        t.result = 1, t.dex = g->owned > w->ownedAtTrade ? g->owned - w->ownedAtTrade : 0;
+        FRMonData d;
+        for (int k = 0; k < 6 && !t.back; k++)
+            if (frPartyData(fr, k, &d) && d.personality == t.lent.personality && d.otId == t.lent.otId) t.back = d.speciesId;
+        w->trading = false, w->justTraded = true;
+        readPartyMons(g, w, fr, when(g, fr)); /* what came and stayed is its own now */
+        for (int k = 0; k < w->borrowedCount; k++) t.kept |= monIndex(g, w->borrowed[k][0], w->borrowed[k][1]) >= 0;
+        w->justTraded = false, w->borrowedCount = 0;
+    }
+    if (g->tradeCount == STATS_TRADES) memmove(&g->trades[0], &g->trades[1], --g->tradeCount * sizeof t);
+    g->trades[g->tradeCount++] = t;
+}
+
 void statsSummarize(const StatsGame *g, StatsSummary *o) {
     memset(o, 0, sizeof *o);
     o->id = g->id, o->slot = g->slot, o->attempt = g->attempt, o->game = g->game, o->starter = g->starter, o->seed = g->seed;
@@ -811,6 +878,7 @@ void statsSummarize(const StatsGame *g, StatsSummary *o) {
         if (l > luck) luck = l, o->luckySpecies = n, o->luckyOdds = sp->odds, o->luckyEncounters = sp->encountersToCatch;
     }
     o->money = g->money;
+    for (int i = 0; i < g->tradeCount; i++) o->trades += g->trades[i].result == 1;
     o->deferred = g->planCounts[DEX_LATER], o->answer = g->endLost[2];
     snprintf(o->lesson, sizeof o->lesson, "%s", g->endLesson);
 }
