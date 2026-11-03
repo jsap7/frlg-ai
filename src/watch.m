@@ -256,7 +256,8 @@ static void status(const RunView *v, BOOL card, NSString **label, unsigned *colo
         else if (v->battle.trainer) *label = card ? @"TRAINER" : @"BATTLE";
         else if (b->activity == BOT_CATCHING) *label = @"CATCHING", *color = CYAN;
         else *label = @"WILD BATTLE";
-    } else {
+    } else if (b->trade) *label = @"TRADING", *color = GOLD; /* a trade lined up: on its way, at the Cable Club, or linked */
+    else {
         static NSString *labels[] = {@"STORY", @"TRAVELING", @"HUNTING", @"TRAINING", @"HEALING", @"SHOPPING", @"TO THE GYM", @"BATTLE", @"CATCHING", @"CUTSCENE",
                                      @"EVOLVING", @"ITEM", @"TRAINER", @"TEAM", @"TRADING"};
         static const unsigned colors[] = {SOFT, BLUE, CYAN, AMBER, GREEN, GREEN, FLAME, FLAME, CYAN, SOFT, VIOLET, CYAN, FLAME, VIOLET, GOLD};
@@ -275,6 +276,7 @@ static NSString *typeName(FR *fr, int type) { /* the game keeps six letters: "EL
 static NSString *hm(uint32_t seconds) { return [NSString stringWithFormat:@"%u:%02u", seconds / 3600, seconds / 60 % 60]; }
 static NSString *ordinal(int n) { return [NSString stringWithFormat:@"%d%s", n, n % 100 / 10 == 1 ? "th" : n % 10 == 1 ? "st" : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th"]; }
 static NSString *money(long n) { return [@"₽" stringByAppendingString:number(n)]; }
+static NSString *capitalized(NSString *s) { return s.length ? [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]] : s; }
 static NSString *titled(const char *s) { /* the game's capitals as a name: "POKé BALL" as "Poké Ball" */
     NSString *t = @(s).lowercaseString.capitalizedString;
     for (NSString *keep in @[@"Hp", @"Pp", @"Tm", @"Hm"])
@@ -907,7 +909,8 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
         NSString *now;
         unsigned color;
         status(v, NO, &now, &color);
-        if (![now isEqualToString:label] || ([now isEqualToString:@"CATCHING"] && !v->battle.active) || ([now isEqualToString:@"EVOLVING"] && !v->state.evolving)) continue;
+        BOOL goal = [@(v->bot.goal) hasPrefix:label]; /* or what its goal starts with ("Trading ": a trade, linked) */
+        if (!goal && (![now isEqualToString:label] || ([now isEqualToString:@"CATCHING"] && !v->battle.active) || ([now isEqualToString:@"EVOLVING"] && !v->state.evolving))) continue;
         return r;
     }
     return -1;
@@ -1271,8 +1274,9 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
     return n;
 }
 
-static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
-    return kind == EVENT_BADGE ? 2 : kind == EVENT_BLACKOUT || kind == EVENT_STUCK || kind == EVENT_LESSON ? 3 : 1;
+static int feedGroup(const FeedLine *l) { /* the feed's tabs: catches (and trades), badges, trouble */
+    if (l->kind == EVENT_TRADE) return [l->text containsString:@" failed: "] ? 3 : 1;
+    return l->kind == EVENT_BADGE ? 2 : l->kind == EVENT_BLACKOUT || l->kind == EVENT_STUCK || l->kind == EVENT_LESSON ? 3 : 1;
 }
 
 - (CGFloat)drawFeed:(NSRect)r {
@@ -1287,7 +1291,7 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
     y += lineOf(tf) + 14;
     static FeedLine lines[FLEET_FEED];
     int n = [self feedLines:lines max:FLEET_FEED], counts[4] = {n, 0, 0, 0};
-    for (int i = 0; i < n; i++) counts[feedGroup(lines[i].kind)]++;
+    for (int i = 0; i < n; i++) counts[feedGroup(&lines[i])]++;
     NSString *tabs[4] = {@"ALL", @"CATCHES", @"BADGES", @"TROUBLE"};
     NSFont *bf = pixel(11);
     CGFloat bx = x;
@@ -1312,7 +1316,7 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
     if (!clock) clock = [NSDateFormatter new], clock.dateFormat = @"H:mm";
     for (int i = 0; i < n; i++) {
         FeedLine *l = &lines[i];
-        if (feedFilter && feedGroup(l->kind) != feedFilter) continue;
+        if (feedFilter && feedGroup(l) != feedFilter) continue;
         CGFloat h = [self drawFeedLine:l x:x y:y w:w clock:clock measure:YES];
         if (y + h > end) break;
         [self drawFeedLine:l x:x y:y w:w clock:clock measure:NO];
@@ -1329,7 +1333,7 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
     if (l->into) frSpeciesName(self.rom, l->into, into);
     NSString *head = @"", *rest = @"", *sub = l->sub;
     unsigned headColor = TEXT, bg = GROUND, line = ROW_LINE, iconBg = 0;
-    int pic = 0, icon = l->species; /* pic: 1 a mon, 2 an evolution, 3 a badge, 4 an icon */
+    int pic = 0, icon = l->species, fromSp = l->species, intoSp = l->into; /* pic: 1 a mon, 2 an evolution (or a trade's), 3 a badge, 4 an icon */
     NSString *sym = nil;
     if (l->kind == EVENT_CAUGHT) head = @(name), rest = [NSString stringWithFormat:@"caught · #%03d", l->species], pic = 1;
     else if (l->kind == EVENT_NEWGAME) {
@@ -1355,11 +1359,19 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
         }
     } else if (l->kind == EVENT_LESSON) head = @"LESSON", rest = l->text, headColor = LILAC, pic = 4, iconBg = 0x1E1830, sym = @"lightbulb";
     else if (l->kind == EVENT_RECORD) head = @"RECORD", rest = l->text, headColor = GOLD, pic = 4, iconBg = GOLD_BG, sym = @"trophy.fill";
-    else if (l->kind == EVENT_TRADE) { /* "Traded with run 4: KADABRA came back as ALAKAZAM, +2 in the Pokédex" */
-        NSRange colon = [l->text rangeOfString:@": "];
-        head = [l->text containsString:@" failed: "] ? @"TRADE FAILED" : @"TRADED", headColor = GOLD, rest = colon.location != NSNotFound ? [l->text substringFromIndex:NSMaxRange(colon)] : l->text;
-        sub = colon.location != NSNotFound ? [l->text substringToIndex:colon.location] : nil;
-        pic = l->species ? 1 : 4, iconBg = GOLD_BG, sym = @"arrow.left.arrow.right";
+    else if (l->kind == EVENT_TRADE) { /* "Traded with run 4: KADABRA came back as ALAKAZAM, +2 in the Pokédex", "Trade with run 3 failed: why" */
+        NSRange colon = [l->text rangeOfString:@": "], with = [l->text rangeOfString:@"with run "];
+        BOOL failed = [l->text containsString:@" failed: "];
+        NSString *detail = colon.location != NSNotFound ? [l->text substringFromIndex:NSMaxRange(colon)] : l->text;
+        head = failed ? @"TRADE FAILED" : @"TRADED", headColor = failed ? PINK : GOLD;
+        rest = with.location != NSNotFound ? [[l->text substringWithRange:NSMakeRange(with.location, (colon.location != NSNotFound ? colon.location : l->text.length) - with.location)]
+                                                 stringByReplacingOccurrencesOfString:@" failed" withString:@""] : @"";
+        sub = [detail stringByReplacingOccurrencesOfString:@", +" withString:@" · +"];
+        if (failed) bg = 0x1D1112, line = 0x4A2226;
+        NSRange back = [detail rangeOfString:@" came back as "];
+        if (!failed && back.location != NSNotFound && l->species) /* what it lent, and what it came back as */
+            fromSp = [self speciesNamed:[detail substringToIndex:back.location]], intoSp = l->species, pic = fromSp ? 2 : 1;
+        else pic = l->species ? 1 : 4, iconBg = failed ? 0x2A1416 : GOLD_BG, sym = @"arrow.left.arrow.right";
     }
     else if (l->kind == EVENT_STUCK) {
         NSString *why = [l->text hasPrefix:@"Stuck, repairing: "] ? [l->text substringFromIndex:18] : l->text;
@@ -1380,9 +1392,9 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
     CGFloat pw = 40;
     if (pic == 1) drawIcon([self icon:icon shadow:NO], TL(ix + 4, cy - 16, 32, 32), 1);
     else if (pic == 2) {
-        drawIcon([self icon:l->species shadow:NO], TL(ix, cy - 16, 32, 32), 0.55);
-        arrow(ix + 33, cy - 6, 12, VIOLET, 3);
-        drawIcon([self icon:l->into shadow:NO], TL(ix + 46, cy - 16, 32, 32), 1);
+        drawIcon([self icon:fromSp shadow:NO], TL(ix, cy - 16, 32, 32), 0.55);
+        arrow(ix + 33, cy - 6, 12, l->kind == EVENT_TRADE ? GOLD : VIOLET, 3);
+        drawIcon([self icon:intoSp shadow:NO], TL(ix + 46, cy - 16, 32, 32), 1);
         pw = 78;
     } else if (pic == 3) {
         int b = l->badge >= 1 && l->badge <= 8 ? l->badge - 1 : 0;
@@ -1391,7 +1403,7 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
         pw = 82;
     } else if (pic == 4) {
         fill(TL(ix + 4, cy - 16, 32, 32), iconBg, 1, 9);
-        drawIcon(symbol(sym, headColor == GOLD ? 0xF5B544 : 0xB48CFF), TL(ix + 11, cy - 9, 18, 18), 1);
+        drawIcon(symbol(sym, headColor == GOLD ? 0xF5B544 : headColor == PINK ? PINK : 0xB48CFF), TL(ix + 11, cy - 9, 18, 18), 1);
     }
     ix += pw + 12;
     CGFloat chipW = l->fresh && l->kind == EVENT_CAUGHT ? widthOf(@"NEW TO FLEET", pixel(9), 1) + 14 : 0, tw = x + w - 11 - ix - (chipW ? chipW + 12 : 0);
@@ -1730,6 +1742,38 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         NSString *lesson = b->lesson[0] ? @(b->lesson) : [NSString stringWithFormat:@"%s runs heal at %d%% HP", botStarterName(b->starter), b->healAt];
         [rows addObject:@{@"k": @"Lesson", @"v": lesson}];
         [rows addObject:@{@"k": @"Next", @"v": [NSString stringWithFormat:@"A new %s game, attempt %d", GAMES[v->game].name, v->attempt + 1]}];
+    } else if (b->trade || activity == BOT_TRADE) { /* a loan by link cable: "Trade GRAVELER for run 3's MACHOKE, and back" */
+        NSString *what = @(b->tradeWhat), *goal = @(b->goal), *mine = nil, *theirs = nil;
+        int partner = 0;
+        NSScanner *scan = [NSScanner scannerWithString:what];
+        if ([scan scanString:@"Trade " intoString:nil] && [scan scanUpToString:@" for run " intoString:&mine] && [scan scanString:@"for run" intoString:nil] && [scan scanInt:&partner] &&
+            [scan scanString:@"'s " intoString:nil])
+            [scan scanUpToString:@", and back" intoString:&theirs];
+        int mineSp = mine ? [self speciesNamed:mine] : 0, theirsSp = theirs ? [self speciesNamed:theirs] : 0;
+        int (^tradedInto)(int) = ^int(int sp) { /* what trading evolves it into, 0 if nothing */
+            const DexTable *t = dexTable([self romFor:v]);
+            for (int i = 0; sp && i < t->count; i++)
+                if (t->sources[i].how == DEX_EVOLVE && t->sources[i].method == 5 && t->sources[i].from == sp) return t->sources[i].species;
+            return 0;
+        };
+        NSDictionary * (^chipFor)(int, NSString *) = ^NSDictionary *(int sp, NSString *sub) {
+            int nat = frNational(self.rom, sp);
+            BOOL have = nat > 0 && nat <= 386 && v->owned[nat];
+            return @{@"sp": @(sp), @"name": [self speciesName:sp], @"sub": [sub stringByAppendingString:have ? @" · in the Pokédex" : @" · new"], @"lit": @(!have)};
+        };
+        int mineInto = tradedInto(mineSp), theirsInto = tradedInto(theirsSp);
+        BOOL linked = [goal hasPrefix:@"Trading "];
+        NSRange colon = [goal rangeOfString:@": " options:NSBackwardsSearch];
+        NSString *stage = linked && colon.location != NSNotFound ? [goal substringFromIndex:NSMaxRange(colon)] : nil;
+        title = partner ? [NSString stringWithFormat:@"TRADE · WITH RUN %02d", partner] : @"TRADE", note = linked ? @"linked by cable" : b->tradeReady ? @"at the Cable Club" : @"a loan, both ways";
+        if (mineSp) [chips addObject:@{@"sp": @(mineSp), @"name": [self speciesName:mineSp], @"sub": mineInto ? @"lent, back evolved" : @"lent, and back"}];
+        if (mineInto) [chips addObject:chipFor(mineInto, @"back as")];
+        if (theirsSp) [chips addObject:chipFor(theirsSp, @"borrowed")];
+        if (theirsInto) [chips addObject:chipFor(theirsInto, @"evolves here")];
+        if (partner > 0 && partner <= count)
+            [rows addObject:@{@"k": @"With", @"v": [NSString stringWithFormat:@"Run %02d · %s, %s start", partner, GAMES[views[partner - 1].game].name, botStarterName(views[partner - 1].starter)]}];
+        [rows addObject:@{@"k": @"Now", @"v": stage ? capitalized(stage) : b->tradeReady ? [NSString stringWithFormat:@"Waiting at the Cable Club for run %02d", partner] : [@"To a Pokémon Center's 2F: " stringByAppendingString:where]}];
+        [rows addObject:@{@"k": @"Then", @"v": nextStep ? [@"Back to " stringByAppendingString:@(nextStep)] : @"Back to the game"}];
     } else if (v->state.evolving) {
         int into, i = [self evolving:v into:&into];
         title = @"POKÉDEX", note = @"an evolution counts as a catch";
@@ -1956,7 +2000,8 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         return y;
     }
     fill(TL(x, y, w, 200), GROUND, 1, 12);
-    text(@"No map on screen (a menu or a scene)", sans(14, 400), TEXT3, 0, x + w / 2, y + 90, 1);
+    BOOL linked = b->trade && !strncmp(b->goal, "Trading ", 8); /* the fleet's stepping this game and the other together */
+    text(linked ? @"Linked by cable: the fleet plays both games in step" : @"No map on screen (a menu or a scene)", sans(14, 400), TEXT3, 0, x + w / 2, y + 90, 1);
     return y + 200;
 }
 
@@ -2987,7 +3032,6 @@ static NSString *realTime(int64_t unix) { /* "Nov 3 · 2:05" */
 }
 
 /* How a species or a Pokémon came, in a word or two, and its color. */
-static NSString *capitalized(NSString *s) { return s.length ? [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]] : s; }
 /* The Pokémon of a game's that evolved into a species (by national number), if one did: from what, and at what level. */
 static BOOL evolvedTo(FR *fr, const StatsGame *g, int n, int *from, int *level) {
     for (int i = 0; i < g->monCount; i++)
@@ -4338,7 +4382,8 @@ static void cardShadow(NSRect r, CGFloat radius) {
     if (matchedLabel && [view runShowing:matchedLabel only:matched] != matched) matchedLabel = nil;
     for (NSUInteger i = 0; i < until.count && !matchedLabel; i++) {
         int run = [view runShowing:until[i] only:only];
-        if (run >= 0) matchedLabel = until[i], matched = run, matchedAt = now, [view openRun:run];
+        if (run >= 0) matchedLabel = until[i], matched = run, matchedAt = now;
+        if (run >= 0 && !getenv("FR_SNAPSHOT_STAY")) [view openRun:run]; /* (stay: picture the page it's on, the fleet's) */
     }
     if (matchedLabel && now - matchedAt > 1.5 && [view settled]) {
         NSString *name = [[matchedLabel.lowercaseString stringByReplacingOccurrencesOfString:@" " withString:@"-"] stringByAppendingString:@".png"];
