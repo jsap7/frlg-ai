@@ -126,7 +126,7 @@ other game's ROM from the folder). Every way to every species of the first two g
   a LeafGreen run (Hall of Fame)", "later: a Game Corner prize: 5500 coins (Hall of Fame)".
 
 Where to read it: every run's `Bot.dex` (so `RunView.bot.dex` over the wire; refreshed every couple of seconds of play),
-or `dexNow(fr)` / `dexPlan(fr, team, &plan)` on a run's thread. The deferred list is the `DEX_LATER` entries; "how
+or `dexNow(fr)` / `dexPlan(fr, team, &plan)` on a run's thread (`dexNow` plans with `dexTeam`'s). The deferred list is the `DEX_LATER` entries; "how
 it'll be got" is `text`, or `how`/`from`/`need` for grouping. For link trading: a run's `DEX_VERSION` entries are what
 it wants from the other game, `DEX_RUN` from another run of its own, and `DEX_EVOLVE` with `method` 5 a trade to evolve.
 
@@ -141,9 +141,15 @@ after Koga. Hunting weighs each area's grass, water (with Surf) and shore (with 
 ground beside water a rod reaches, faces it, uses the rod from the bag, and presses A at the bite (`frFishing`). Wild
 Pokémon it doesn't want are run from; any it meets that isn't caught yet is still caught.
 
+**What the team wants** (`dexTeam`, from the bot's `teamWants`): for each Pokémon of the trainers ahead (the next
+leader, the rivals on the road there) that nothing in the party or the PC answers one on one at the cap (team.c's
+`teamAnswer`), the likeliest met of the wild ones open now, at or under the cap, that would. It's caught now, rare or not
+(`DEX_NEED`, "for the team: ..."). Grown to the cap, a party usually has an answer for everything up to the League (and
+at the League there's no cap, so it's judged as it stands), so this seldom fires; a lone Charmeleon before Misty asks
+for whatever answers Starmie.
+
 **Not done yet** (the plan names these, the bot doesn't do them): gifts outside the story (Eevee, the Magikarp
-salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breeding, link trades. The `team` argument
-is for track C: species the team wants are caught now even when rare (`dexNow` passes none yet).
+salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breeding, link trades.
 
 ## Trading
 

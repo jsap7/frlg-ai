@@ -1312,6 +1312,18 @@ static const struct { const char *before, *trigger; } ROAD[] = {
     {"Elite Four · Lorelei", "Route22_EventScript_LateRivalTriggerMid"},
 };
 
+/* The trainers ahead: the next gym's leader, then the rivals on the road there not yet beaten (up to 4 in all). */
+static int trainersAhead(FR *fr, int gym, int trainers[4]) {
+    int ahead = 0;
+    trainers[ahead++] = storyTrainer(fr, gym);
+    for (int r = 0; r < (int)(sizeof ROAD / sizeof ROAD[0]) && ahead < 4; r++) {
+        int step = 0, t = frScriptTrainer(fr, frSym(fr, ROAD[r].trigger));
+        while (step < STORY_COUNT && strcmp(STORY[step].name, ROAD[r].before)) step++;
+        if (t > 0 && !frTrainerBeaten(fr, t) && step <= gym) trainers[ahead++] = t;
+    }
+    return ahead;
+}
+
 /* The six for the road to the next gym (team.h's teamChoose) from the party and every PC box, at the cap: whoever beats
    the leader best, someone for each field move the way needs (Cut, Surf, Strength), and a spare: one that evolves by
    level, at or under the cap, into a species the Pokédex lacks (the least EXP away). Worked out again when the badges,
@@ -1343,12 +1355,7 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     for (int i = 0; i < n && answer; i++) /* ...unless a lesson says what answers this leader: that, or what grows into it */
         for (int sp = have[i].speciesId, d = 0, into; sp && d < 3; d++, sp = frEvolution(fr, sp, &into) ? into : 0)
             if (sp == answer) keep = i, answer = 0;
-    int trainers[4] = {storyTrainer(fr, gym)}, ahead = 1;
-    for (int r = 0; r < (int)(sizeof ROAD / sizeof ROAD[0]) && ahead < 4; r++) { /* the rivals on the road there, not yet beaten */
-        int step = 0, t = frScriptTrainer(fr, frSym(fr, ROAD[r].trigger));
-        while (step < STORY_COUNT && strcmp(STORY[step].name, ROAD[r].before)) step++;
-        if (t > 0 && !frTrainerBeaten(fr, t) && step <= gym) trainers[ahead++] = t;
-    }
+    int trainers[4], ahead = trainersAhead(fr, gym, trainers);
     int chosen = teamChoose(fr, have, n, s->partyCount, trainers, ahead, b->cap < 100 ? b->cap : 0, hms, 3, keep, out), fetch = -1, store = -1;
     bool in[6] = {0};
     for (int c = 0; c < chosen; c++) {
@@ -1393,6 +1400,55 @@ static int levelCap(FR *fr, const FRState *s) {
     if (gym < 0 || !STORY[gym].badge) return 100;
     for (int i = 0, n = frTrainerParty(fr, storyTrainer(fr, gym), species, levels); i < n; i++) top = levels[i] > top ? levels[i] : top;
     return top ? top + 2 : 100;
+}
+
+/* What the team wants that the Pokédex lacks (dex.h's `team`, so caught now, rare or not): for each Pokémon of the
+   trainers ahead that nothing we have (party and PC) answers one on one at the cap (teamAnswer), the likeliest met of
+   what's wild somewhere open now, at or under the cap, that would. Worked out again when the badges, the party, the PC or
+   the Pokédex change. */
+static void teamWants(FR *fr, const FRState *s) {
+    static _Thread_local struct { FR *fr; uint32_t key; long at; } seen;
+    static _Thread_local FRStored stored[420];
+    static _Thread_local FRMon have[426];
+    if (seen.fr == fr && frFrames(fr) >= seen.at && frFrames(fr) - seen.at < 120) return; /* (looked at every 2 seconds) */
+    seen.at = frFrames(fr);
+    int gym = nextGym(fr, s), count = frStored(fr, stored, 420), n = 0, cap = levelCap(fr, s);
+    uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym) * 131 + cap;
+    for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
+    for (int i = 1; i <= DEX_KANTO; i++) key = key * 3 + frOwned(fr, i);
+    if (seen.fr == fr && seen.key == key) return;
+    seen.fr = fr, seen.key = key;
+    bool team[DEX_SPECIES] = {0};
+    if (gym < 0) return dexTeam(team);
+    for (int i = 0; i < s->partyCount; i++) have[n++] = s->party[i];
+    for (int i = 0; i < count; i++) {
+        FRMon *m = &have[n++];
+        memset(m, 0, sizeof *m);
+        m->speciesId = stored[i].speciesId, m->level = stored[i].level;
+        memcpy(m->moves, stored[i].moves, sizeof m->moves);
+    }
+    FRMon wild[DEX_KANTO];
+    int odds[DEX_KANTO], w = 0, at = cap < 100 ? cap : 0;
+    for (int sp = 1, level; sp <= DEX_KANTO; sp++) { /* the wild ones open, likeliest first */
+        int p = frOwned(fr, sp) ? 0 : dexOpenWild(fr, sp, &level), i = w;
+        if (!p || level > cap) continue;
+        for (; i > 0 && odds[i - 1] < p; i--) wild[i] = wild[i - 1], odds[i] = odds[i - 1];
+        wild[i] = (FRMon){.speciesId = sp, .level = level}, odds[i] = p, w++;
+        teamWildMoves(fr, sp, level, wild[i].moves);
+    }
+    int trainers[4], ahead = trainersAhead(fr, gym, trainers);
+    for (int k = 0; k < ahead; k++) {
+        FRTrainerMon theirs[6];
+        for (int j = 0, m = frTrainerTeam(fr, trainers[k], theirs); j < m; j++) {
+            if (teamAnswer(fr, have, n, trainers[k], theirs[j].species, at) >= 0) continue;
+            for (int i = 0; i < w; i++)
+                if (teamAnswer(fr, &wild[i], 1, trainers[k], theirs[j].species, at) >= 0) {
+                    team[wild[i].speciesId] = true;
+                    break;
+                }
+        }
+    }
+    dexTeam(team);
 }
 
 /* The gym's fighter (b->pick) still training for it: it leads meanwhile. Tests (rush) fight as the team stands. */
@@ -1510,6 +1566,7 @@ static int decide(Bot *b, FR *fr) {
     frState(fr, &s);
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
     ghostsHidden = !frHasItem(fr, b->scopeItem);
+    if (s.partyCount && b->mission == BOT_PLAY && s.overworld && !s.battle) teamWants(fr, &s);
     if (s.partyCount && frFrames(fr) - b->dexAt > 120) b->dex = *dexNow(fr), b->dexAt = frFrames(fr); /* the plan, for showing */
     storyFrom = b->storyFrom;
     if (!b->storyDone && b->mission == BOT_PLAY && s.partyCount) /* where the story's at from the start (the window shows the next
