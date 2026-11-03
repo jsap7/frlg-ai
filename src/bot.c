@@ -2144,6 +2144,17 @@ static int decide(Bot *b, FR *fr) {
                     return press(b, FR_START, 4, 12, "START");
                 } else {
                     if (frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;
+                    const int room = destination;
+                    WorldRoute held;
+                    if (league && !inLeague && room >= 0 && frFindMap(fr, "IndigoPlateau_PokemonCenter_1F", &g, &n) &&
+                        !worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return map == room; }, &held)) {
+                        /* the League's held (its rooms aren't linked: see world.c): wait at the Plateau's Center, rather than
+                           try every door on Victory Road's floors (run 5, between 2F and 3F) */
+                        destination = g << 8 | n;
+                        what = "Wait at the Indigo Plateau: the League is held";
+                        because(b, "No challenging the Elite Four until the team can win it");
+                        if (here == destination) b->movedAt = b->progressAt = frFrames(fr); /* waiting there on purpose: not stuck */
+                    } else {
                     person = STORY[step].targets[0], gymStep = true;
                     destArea = targetArea(fr, destination, STORY[step].map, person);
                     snprintf(text, sizeof text, "Challenge %s", STORY[step].name);
@@ -2157,6 +2168,7 @@ static int decide(Bot *b, FR *fr) {
                         person = can;
                         snprintf(text, sizeof text, "Find the %s switch in the trash cans", frFlag(fr, 1) ? "second" : "first");
                         because(b, "Lt. Surge's door opens with two hidden switches");
+                    }
                     }
                 }
             }
@@ -2215,6 +2227,8 @@ static int decide(Bot *b, FR *fr) {
                 if (hunt) return huntOdds(fr, map, area, NULL) >= odds;
                 bool near = !destArea.count;
                 for (int k = 0; k < destArea.count; k++) near |= area == destArea.area[k];
+                if (kindOf && !strcmp(kindOf, "_Mart") && !strcmp(frMapLabel(fr, map >> 8, map & 255), "IndigoPlateau_PokemonCenter_1F"))
+                    return true; /* the Plateau's Mart is a counter in its Center: the only one north of Victory Road */
                 return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination && near;
             }, &r);
         }
