@@ -98,3 +98,74 @@ Cerulean Cave, the roaming beast, the bank, shiny hunting).
   runs at 1x.
 - The emulator is deterministic from a save: the same inputs give the same game. Vary the frames before an action to
   get different luck.
+
+## Stats data
+
+Track A's recorder, for the viewer to build against. The structs are in `src/stats.h` (field by field, with
+comments); this is the map from the spec (`StatsData.dc.html`) to them, and how the viewer gets them.
+
+**Where it's kept.** Every game is one file, `states/fleet/stats/game-NNNN.bin` (a `StatsGame`, zlib'd, with a
+magic/version/size header), named by a fleet-wide id from 1. A slot starting over starts a new file and leaves the
+old one, so that folder is the archive; `run-NN.txt` gains the id of the slot's current game. Saved with the run's
+save (every minute and on stop), and at once when a game ends. A file of another `STATS_VERSION` is skipped.
+
+**Scopes.**
+- GAME: `StatsGame` (everything) and `StatsSummary` (a game in short).
+- SPECIES: `StatsGame.species[national]` (`StatsSpecies`), per game; fleet-wide is every run's.
+- MON: `StatsGame.mons[]` (`StatsMonRecord`), keyed by personality + OT ID (`StatsMon.personality`, `.otId`).
+- SLOT: a slot's games are the archive's with that `slot`; `RunView.stats` (`RunStats`, unchanged) has its totals.
+- FLEET: `StatsFleet`: the records and the best time to each milestone, kept by the server.
+
+**Times.** `StatsWhen` is play seconds (the game's clock), unix seconds and frames into the game. `real == 0` means
+not yet, or before the recorder ("not kept"). `recordedSince` is the play time the recorder first saw the game (0:
+it saw it start). Map ids are `group << 8 | num` (name: `worldPretty(frMapLabel(fr, map >> 8, map & 255))`); items
+are item ids (`frItemName`); a Pokémon's met location is a map section (`frMapSectionName`). Durations kept in frames
+(60 a second of play): `maps[].frames`, `activity[]`, `huntFrames`, `stalls[].lost`.
+
+**How the viewer gets it** (same calls whether the fleet is here or remote, `fleet.h`):
+- Per frame, in `RunView.game` (`StatsSummary`): id, slot, attempt, end, play time, badges and badge times,
+  owned/seen, the counters the tiles use, wins/escapes/stalls, team, top level, luckiest catch, where it is.
+- `fleetGame(f, run, &game)`: that run's current `StatsGame`. `fleetGameById(f, id, &game)`: any game's.
+- `fleetArchive(f, &list)`: every game kept, live ones included, as `StatsSummary`s by id (malloc'd).
+- `fleetRecords(f, &fleet)`: `StatsFleet`.
+- Remote, each sends a request and returns the last reply: false (0) until one has come, so call again on the next
+  redraw. They ask at most once a second each. Wire (version 7): watch sends `G` (i32 run), `B` (i32 id), `A`;
+  serve answers `G` (run, zlib(`StatsGame`)), `B` (i32 id, zlib(`StatsGame`), empty if there's no such game), `A`
+  (zlib(`StatsSummary[n]`)), and pushes `K` (zlib(`StatsFleet`)) whenever it changes.
+
+**Spec field → where it is.**
+
+| Spec | Recorded as |
+| --- | --- |
+| game_id; version · starter · seed | `id` (fleet-wide), `slot` + `attempt`; `game`, `starter`, `seed` |
+| started_at · ended_at; recorded_since; end_reason | `startedAt`, `endedAt`; `recordedSince`; `end` (`STATS_PLAYING`, `_BLACKOUT`, `_CHAMPION`, `_ABANDONED`) |
+| play_s_at_end · frames_at_end | `play`, `frames` (now, or at the end) |
+| 1 milestone, play_s · real_s · frame | `milestones[]` (`kind`, `n`, `name`, `at`): badges, the bot's 44 story steps, HM01-07, the Elite Four, Champion, Hall of Fame |
+| best_play_s; prev_game_play_s | `StatsFleet.best[statsMilestoneKey(kind, n)]`; the slot's previous game from the archive (`fleetGameById`) |
+| 2 end_map · end_xy; end_opponent; end_opponent_mon | `endMap`, `endX/Y`; `endTrainer` + `endFoe`; `endFoeSpecies/Level` |
+| end_team; badges/owned/seen_at_end; hof_team | `endTeam[]` (`StatsMon`); `endBadges`, `endOwned`, `endSeen`; `hallOfFame[]` (the party as the Champion fell) |
+| 3 team at each badge | `badgeTeams[8]` (`at`, `party[]` with moves, HP and held item) |
+| 4 battles_total · wild · trainer; caught_in_battle | `counters[7]`, `[8]`, `[9]`; `counters[11]` (the game's own) |
+| gym · rival · elite4 · double; wins · losses; escapes | `gym`, `rival`, `eliteFour` (+ `champion`), `doubles`; `wins`, `losses`; `escapes`, `escapeFails` |
+| 5 close calls | `close[10]`, lowest HP first (`hp`, `fainted`, `trainer`/`foe`, `species`/`level`, `map`, `at`) |
+| 6 gyms and the rival | `fights[]` (`trainer`, `name`, `kind`, `result`, `turns`, `sentOut[]`, `at`, `frames`); attempts: count the slot's games |
+| 7 owned · seen over time | `owned`, `seen`; `dex[]` (play, owned, seen at each change) |
+| first_seen; first_caught; encounters_before_catch | `species[n].seen` + `seenMap`; `.caught`, `caughtMap`, `level`, `ball`, `throws`; `.encountersToCatch` (and `.encounters` all game) |
+| listed_odds; method; hunt_s | `species[n].odds` + `habitat`; `.how` (`GOT_WILD`...); `.huntFrames` |
+| shinies_seen; encounter_tally | `shinies[]`; `tally[]` (map, species, count) |
+| 8 money; from trainers; spent by item | `money`, `wallet[]`; `fromTrainers`; `bought[]` (item, count, ₽; `SPENT_SAFARI` the fee) |
+| items_found; items_used; balls_thrown | `found[]`; `used[]` (battle, field); `thrown[ball]`, `caughtWith[ball]` |
+| 9 fun counters | `counters[]` by `GAME_STAT_*`: 5 steps, 43 ledges, 15 Center visits, 17 Safari, 27 Struggle, 26 Splash, 28 jackpots, 13 eggs, 21 trades, 12 fishing |
+| 10 map_seconds | `maps[]` (map, frames) |
+| 11 activity_seconds; stalls; heal_trips_per_hour | `activity[Bot.activity]` (frames; fold GYM into story, ITEM into travel, TRAINER into battle, CATCHING into hunt); `stalls[]`, `stallTotal`, `stallLost`, `stallFree`; `counters[15]` ÷ play hours |
+| emulation_fps | `fps[]` (one a minute) |
+| 12 games[]; by_version · by_starter; records | `fleetArchive`; sum the summaries by `game`, `starter`; `StatsFleet.records[]` (`RECORD_*`, holder, value, second place) |
+| hover: per_run_status / per_run_how / shinies | `RunView.owned/seen`; each run's `species[n]`; `shinies[]` |
+| hover: identity; species · nickname · level · moves; met | `mons[].now` (`personality`, `otId`, ...); `metLocation`, `metLevel`, `ball` |
+| caught · throws · encounters; evolutions; battle record | `mons[].caught`, `throws`, `encounters`, `before`; `evolutions[]`; `battles`, `kos`, `fainted`, `damageDealt`, `damageTaken`, `exp` |
+| mvp_rank | derive: by `kos`, then `damageDealt` |
+
+Not recorded here: `lives_in`, `deferred` and `deferred_plan` come from track D's planner; `lessons[]` stays the
+lessons file (track C reworks lessons). Games from before the recorder aren't backfilled (the redesign starts from
+a reset); a game it first sees mid-way gets `recordedSince`, its Pokémon `before`, and the game's counters, met data
+and Pokédex flags as they stand.
