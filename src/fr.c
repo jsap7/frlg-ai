@@ -1,0 +1,1292 @@
+// fr.c: Pokémon FireRed in a headless mGBA core. See fr.h.
+//
+// Memory layouts below are from the pret/pokefirered decomp (include/global.h, include/pokemon.h);
+// addresses come from its symbol file, so nothing here hard-codes where the game keeps things.
+#include "fr.h"
+#include <mgba/core/core.h>
+#include <mgba/core/log.h>
+#include <mgba/core/serialize.h>
+#include <mgba/gba/core.h>
+#include <mgba-util/vfs.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <ImageIO/ImageIO.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { WIDTH = 240, HEIGHT = 160, MON_SIZE = 100, NAME_SIZE = 11 };
+
+typedef struct {
+    uint32_t address, size;
+    char name[64];
+} Symbol;
+
+struct FR {
+    struct mCore *core;
+    color_t *video;
+    Symbol *symbols;
+    int symbolCount;
+    long frames;
+    uint32_t saveBlock1, saveBlock2, main, party, partyCount, overworld, speciesNames;
+    uint32_t vmap, mapHeader, objectEvents, playerAvatar, lockControls, battle, mapNames;
+    uint32_t battleMons, controllerFuncs, chooseAction[4], chooseMove[4], chooseTarget, actionCursor, moveCursor, outcome, battleType, moveData, moveNames;
+    int typeTable[18][18]; /* move type x defending type, effectiveness x 10 */
+    uint32_t surfTable;    /* per behavior, bit 0: surfable */
+    int counter;           /* the counter behavior */
+    int *byAddress;        /* symbol indices sorted by address, for frSymName */
+    uint32_t mapGroups, bagPockets, items, bagMenu, bagCallback, nationalTable, wildHeaders, saveBlock2Key;
+    uint32_t tasks, shopData, shopTasks[3]; /* the shop's menu, list and quantity box */
+    uint32_t iconTable, iconPaletteIndices, iconPalettes;
+    uint32_t partyMenuCallback, partyMenuInit, partyMenu, evolutionCallback, scriptInstr, whiteoutCallback, namingCallback;
+    uint32_t enemyParty, trainers, trainerClassNames, opponent, rng;
+    uint32_t speciesInfo, learnsets, evolutions, experience, storage, startCursor, startCount, startOrder, menu, partyInternal;
+    uint32_t boxArea, boxSlot, forgetCursor, menuTasks[16], listMenuTask, tmhm, moveToLearn, battleStruct, battlerParty, disableStructs;
+    int pc; /* the PC's behavior */
+    int learnMoveOp, stopLearningOp; /* the battle script commands that ask about a new move */
+    char typeNames[18][7];
+};
+
+static void quiet(struct mLogger *logger, int category, enum mLogLevel level, const char *format, va_list args) {}
+static struct mLogger silent = {.log = quiet};
+
+static bool loadSymbols(FR *fr, const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char line[256], type[8], name[128];
+    unsigned address, size;
+    int cap = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%x %7s %x %127s", &address, type, &size, name) != 4) continue;
+        if (fr->symbolCount == cap) fr->symbols = realloc(fr->symbols, (cap = cap ? cap * 2 : 4096) * sizeof *fr->symbols);
+        fr->symbols[fr->symbolCount].address = address;
+        fr->symbols[fr->symbolCount].size = size;
+        snprintf(fr->symbols[fr->symbolCount++].name, sizeof fr->symbols->name, "%s", name);
+    }
+    fclose(f);
+    return fr->symbolCount > 0;
+}
+
+uint32_t frSym(FR *fr, const char *name) {
+    for (int i = 0; i < fr->symbolCount; i++)
+        if (!strcmp(fr->symbols[i].name, name)) return fr->symbols[i].address;
+    return 0;
+}
+
+static FR *sorting;
+static int byAddress(const void *a, const void *b) {
+    uint32_t x = sorting->symbols[*(const int *)a].address, y = sorting->symbols[*(const int *)b].address;
+    return x < y ? -1 : x > y;
+}
+
+const char *frSymName(FR *fr, uint32_t address) {
+    int lo = 0, hi = fr->symbolCount - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        uint32_t a = fr->symbols[fr->byAddress[mid]].address;
+        if (a == address) return fr->symbols[fr->byAddress[mid]].name;
+        if (a < address) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return NULL;
+}
+
+/* The first "cmp rN, #imm" in a short THUMB function: how MetatileBehavior_Is... functions name their code. */
+static int compareConstant(FR *fr, const char *function) {
+    uint32_t f = frSym(fr, function);
+    for (int i = 0; f && i < 12; i++) {
+        uint16_t op = frRead(fr, f + 2 * i, 2);
+        if ((op & 0xF800) == 0x2800) return op & 0xFF;
+    }
+    return -1;
+}
+
+/* A static that shares its name with others, told apart by its size. */
+static uint32_t symSized(FR *fr, const char *name, uint32_t size) {
+    for (int i = 0; i < fr->symbolCount; i++)
+        if (fr->symbols[i].size == size && !strcmp(fr->symbols[i].name, name)) return fr->symbols[i].address;
+    return 0;
+}
+
+/* Static functions can share a name across files; this collects up to max of them. */
+static void symAll(FR *fr, const char *name, uint32_t *out, int max) {
+    for (int i = 0, n = 0; i < fr->symbolCount && n < max; i++)
+        if (!strcmp(fr->symbols[i].name, name)) out[n++] = fr->symbols[i].address;
+}
+
+void frClose(FR *fr) {
+    if (!fr) return;
+    if (fr->core) {
+        mCoreConfigDeinit(&fr->core->config);
+        fr->core->deinit(fr->core);
+    }
+    free(fr->video);
+    free(fr->symbols);
+    free(fr->byAddress);
+    free(fr);
+}
+
+/* The game's own text encoding: letters, digits and the punctuation names use (é as UTF-8, for POKé BALL);
+   0xFF ends a string. out needs room for max + 2 characters. */
+static void decode(FR *fr, uint32_t a, int max, char *out) {
+    int n = 0;
+    for (int i = 0; i < max; i++) {
+        uint8_t c = frRead(fr, a + i, 1);
+        if (c == 0xFF) break;
+        if (c == 0x1B) {
+            out[n++] = (char)0xC3, out[n++] = (char)0xA9;
+            continue;
+        }
+        if (c == 0xB5 || c == 0xB6) { /* ♂ and ♀ */
+            out[n++] = (char)0xE2, out[n++] = (char)0x99, out[n++] = (char)(c == 0xB5 ? 0x82 : 0x80);
+            continue;
+        }
+        out[n++] = c >= 0xBB && c <= 0xD4 ? 'A' + c - 0xBB : c >= 0xD5 && c <= 0xEE ? 'a' + c - 0xD5 : c >= 0xA1 && c <= 0xAA ? '0' + c - 0xA1
+                 : c == 0x00 ? ' ' : c == 0xAB ? '!' : c == 0xAC ? '?' : c == 0xAD ? '.' : c == 0xAE ? '-' : c == 0xB4 ? '\'' : c == 0xB8 ? ',' : '?';
+    }
+    out[n] = 0;
+}
+
+FR *frOpen(const char *rom, const char *symbols) {
+    FR *fr = calloc(1, sizeof *fr);
+    mLogSetDefaultLogger(&silent);
+    struct mCore *core = loadSymbols(fr, symbols) ? GBACoreCreate() : NULL;
+    if (!core || !core->init(core)) {
+        free(core);
+        frClose(fr);
+        return NULL;
+    }
+    fr->core = core;
+    mCoreInitConfig(fr->core, NULL);
+    unsigned w, h;
+    fr->core->desiredVideoDimensions(fr->core, &w, &h);
+    fr->video = calloc(w * h, BYTES_PER_PIXEL);
+    fr->core->setVideoBuffer(fr->core, fr->video, w);
+    fr->saveBlock1 = frSym(fr, "gSaveBlock1Ptr");
+    fr->saveBlock2 = frSym(fr, "gSaveBlock2Ptr");
+    fr->main = frSym(fr, "gMain");
+    fr->party = frSym(fr, "gPlayerParty");
+    fr->partyCount = frSym(fr, "gPlayerPartyCount");
+    fr->overworld = frSym(fr, "CB2_Overworld");
+    fr->speciesNames = frSym(fr, "gSpeciesNames");
+    fr->vmap = frSym(fr, "VMap");
+    fr->mapHeader = frSym(fr, "gMapHeader");
+    fr->objectEvents = frSym(fr, "gObjectEvents");
+    fr->playerAvatar = frSym(fr, "gPlayerAvatar");
+    fr->lockControls = frSym(fr, "sLockFieldControls");
+    fr->battle = frSym(fr, "BattleMainCB2");
+    fr->mapNames = frSym(fr, "sMapNames");
+    fr->battleMons = frSym(fr, "gBattleMons");
+    fr->controllerFuncs = frSym(fr, "gBattlerControllerFuncs");
+    /* Each battle controller has its own: the player's, and others such as the one Oak's tutorial battles use. */
+    symAll(fr, "HandleInputChooseAction", fr->chooseAction, 4);
+    symAll(fr, "HandleInputChooseMove", fr->chooseMove, 3);
+    fr->chooseMove[3] = frSym(fr, "OakOldManHandleInputChooseMove");
+    fr->chooseTarget = frSym(fr, "HandleInputChooseTarget");
+    fr->actionCursor = frSym(fr, "gActionSelectionCursor");
+    fr->moveCursor = frSym(fr, "gMoveSelectionCursor");
+    fr->outcome = frSym(fr, "gBattleOutcome");
+    fr->battleType = frSym(fr, "gBattleTypeFlags");
+    fr->moveData = frSym(fr, "gBattleMoves");
+    fr->moveNames = frSym(fr, "gMoveNames");
+    if (!mCoreLoadFile(fr->core, rom) || !fr->saveBlock1 || !fr->saveBlock2 || !fr->main || !fr->party || !fr->overworld || !fr->speciesNames) {
+        frClose(fr);
+        return NULL;
+    }
+    fr->core->reset(fr->core);
+    /* Type matchups: (move type, defending type, x10) triples ending at 0xFF; 0xFE marks where Foresight's ghost
+       exceptions start. Anything unlisted is x1. Type names are 7 bytes each. */
+    for (int a = 0; a < 18; a++)
+        for (int d = 0; d < 18; d++) fr->typeTable[a][d] = 10;
+    for (uint32_t e = frSym(fr, "gTypeEffectiveness"); e && frRead(fr, e, 1) != 0xFF; e += 3) {
+        int a = frRead(fr, e, 1), d = frRead(fr, e + 1, 1);
+        if (a < 18 && d < 18) fr->typeTable[a][d] = frRead(fr, e + 2, 1);
+    }
+    /* MetatileBehavior_IsSurfable looks the behavior up in a table and tests bit 0; the table's address is the
+       constant its "ldr r1, [pc, #n]" loads. */
+    uint32_t surf = frSym(fr, "MetatileBehavior_IsSurfable");
+    for (int i = 0; surf && i < 8; i++) {
+        uint16_t op = frRead(fr, surf + 2 * i, 2);
+        if ((op & 0xFF00) == 0x4900) {
+            fr->surfTable = frRead(fr, ((surf + 2 * i + 4) & ~3u) + 4 * (op & 0xFF), 4);
+            break;
+        }
+    }
+    fr->counter = compareConstant(fr, "MetatileBehavior_IsCounter");
+    fr->mapGroups = frSym(fr, "gMapGroups");
+    fr->bagPockets = frSym(fr, "gBagPockets");
+    fr->items = frSym(fr, "gItems");
+    fr->bagMenu = frSym(fr, "gBagMenuState");
+    fr->bagCallback = frSym(fr, "CB2_BagMenuRun");
+    fr->tasks = frSym(fr, "gTasks");
+    fr->partyMenuCallback = frSym(fr, "CB2_UpdatePartyMenu");
+    fr->namingCallback = frSym(fr, "CB2_NamingScreen");
+    fr->partyMenuInit = frSym(fr, "CB2_InitPartyMenu");
+    fr->partyMenu = frSym(fr, "gPartyMenu");
+    fr->evolutionCallback = frSym(fr, "CB2_EvolutionSceneUpdate");
+    fr->whiteoutCallback = frSym(fr, "CB2_WhiteOut");
+    fr->enemyParty = frSym(fr, "gEnemyParty");
+    fr->trainers = frSym(fr, "gTrainers");
+    fr->trainerClassNames = frSym(fr, "gTrainerClassNames");
+    fr->opponent = frSym(fr, "gTrainerBattleOpponent_A");
+    fr->rng = frSym(fr, "gRngValue");
+    fr->scriptInstr = frSym(fr, "gBattlescriptCurrInstr");
+    fr->learnMoveOp = fr->stopLearningOp = -1;
+    uint32_t commands = frSym(fr, "gBattleScriptingCommandsTable"), learn = frSym(fr, "Cmd_yesnoboxlearnmove"), stop = frSym(fr, "Cmd_yesnoboxstoplearningmove");
+    for (int i = 0; commands && i < 0xF8; i++) { /* each command is its function's index in the table */
+        uint32_t f = frRead(fr, commands + 4 * i, 4) & ~1u;
+        if (f == learn) fr->learnMoveOp = i;
+        if (f == stop) fr->stopLearningOp = i;
+    }
+    fr->iconTable = frSym(fr, "gMonIconTable");
+    fr->iconPaletteIndices = frSym(fr, "gMonIconPaletteIndices");
+    fr->iconPalettes = frSym(fr, "gMonIconPalettes");
+    fr->shopData = frSym(fr, "sShopData");
+    fr->shopTasks[0] = frSym(fr, "Task_ShopMenu");
+    fr->shopTasks[1] = frSym(fr, "Task_BuyMenu");
+    fr->shopTasks[2] = frSym(fr, "Task_BuyHowManyDialogueHandleInput");
+    fr->nationalTable = frSym(fr, "sSpeciesToNationalPokedexNum");
+    fr->wildHeaders = frSym(fr, "gWildMonHeaders");
+    fr->speciesInfo = frSym(fr, "gSpeciesInfo");
+    fr->learnsets = frSym(fr, "gLevelUpLearnsets");
+    fr->evolutions = frSym(fr, "gEvolutionTable");
+    fr->experience = frSym(fr, "gExperienceTables");
+    fr->storage = frSym(fr, "gPokemonStoragePtr");
+    fr->startCursor = frSym(fr, "sStartMenuCursorPos");
+    fr->startCount = frSym(fr, "sNumStartMenuItems");
+    fr->startOrder = frSym(fr, "sStartMenuOrder");
+    fr->menu = symSized(fr, "sMenu", 12); /* menu.c's; another file has a 4-byte one */
+    fr->partyInternal = frSym(fr, "sPartyMenuInternal");
+    fr->boxArea = frSym(fr, "sCursorArea");
+    fr->boxSlot = frSym(fr, "sCursorPosition");
+    fr->forgetCursor = frSym(fr, "sMoveSelectionCursorPos");
+    fr->moveToLearn = frSym(fr, "gMoveToLearn");
+    fr->battleStruct = frSym(fr, "gBattleStruct");
+    fr->battlerParty = frSym(fr, "gBattlerPartyIndexes");
+    fr->disableStructs = frSym(fr, "gDisableStructs");
+    static const char *menuTasks[16] = {NULL, "Task_StartMenuHandleInput", "Task_HandleChooseMonInput", "Task_HandleSelectionMenuInput",
+                                        "Task_MultichoiceMenu_HandleInput", "Task_PCMainMenu", "Task_PokeStorageMain", "Task_OnSelectedMon",
+                                        "Task_DepositMenu", "Task_OnBPressed", "Task_InputHandler_SelectOrForgetMove", "Task_BagMenu_HandleInput",
+                                        "Task_FieldItemContextMenuHandleInput", "Task_HandleListInput", "Task_ContextMenu_HandleInput",
+                                        "Task_ReplaceMoveYesNo"};
+    for (int i = 1; i < 16; i++) fr->menuTasks[i] = frSym(fr, menuTasks[i]);
+    fr->listMenuTask = frSym(fr, "ListMenuDummyTask");
+    fr->tmhm = frSym(fr, "sTMHMLearnsets");
+    fr->pc = compareConstant(fr, "MetatileBehavior_IsPC");
+    fr->byAddress = malloc(fr->symbolCount * sizeof *fr->byAddress);
+    for (int i = 0; i < fr->symbolCount; i++) fr->byAddress[i] = i;
+    sorting = fr;
+    qsort(fr->byAddress, fr->symbolCount, sizeof *fr->byAddress, byAddress);
+    uint32_t typeNames = frSym(fr, "gTypeNames");
+    for (int t = 0; t < 18 && typeNames; t++) decode(fr, typeNames + 7 * t, 6, fr->typeNames[t]);
+    return fr;
+}
+
+uint32_t frRead(FR *fr, uint32_t a, int bytes) {
+    uint32_t v = 0;
+    for (int i = 0; i < bytes; i++) v |= fr->core->busRead8(fr->core, a + i) << 8 * i; /* bytewise: fields can be unaligned */
+    return v;
+}
+
+void frWrite(FR *fr, uint32_t a, uint32_t value, int bytes) {
+    for (int i = 0; i < bytes; i++) fr->core->busWrite8(fr->core, a + i, value >> 8 * i & 255);
+}
+
+void frReset(FR *fr) {
+    fr->core->reset(fr->core);
+    fr->frames = 0;
+}
+
+const uint32_t *frPixels(FR *fr) { return (const uint32_t *)fr->video; }
+
+void frRun(FR *fr, uint32_t keys, int frames) {
+    fr->core->setKeys(fr->core, keys);
+    for (int i = 0; i < frames; i++) fr->core->runFrame(fr->core);
+    fr->frames += frames;
+}
+
+void frTap(FR *fr, uint32_t keys) {
+    frRun(fr, keys, 4);
+    frRun(fr, 0, 8);
+}
+
+long frFrames(FR *fr) { return fr->frames; }
+
+
+/* A Pokémon's data sits in four 12-byte substructures (G growth: species, then EXP at 4; A attacks: moves; E EVs; M
+   misc), encrypted (XOR with personality ^ trainer ID) and shuffled into one of 24 orders picked by personality % 24.
+   This reads one decrypted word of one. */
+static uint32_t substruct(FR *fr, uint32_t mon, char which, int offset) {
+    static const char *orders[24] = {"GAEM", "GAME", "GEAM", "GEMA", "GMAE", "GMEA", "AGEM", "AGME", "AEGM", "AEMG", "AMGE", "AMEG",
+                                     "EGAM", "EGMA", "EAGM", "EAMG", "EMGA", "EMAG", "MGAE", "MGEA", "MAGE", "MAEG", "MEGA", "MEAG"};
+    uint32_t personality = frRead(fr, mon, 4), key = personality ^ frRead(fr, mon + 4, 4);
+    const char *order = orders[personality % 24];
+    int at = (int)(strchr(order, which) - order);
+    return frRead(fr, mon + 32 + at * 12 + offset, 4) ^ key;
+}
+
+static int speciesOf(FR *fr, uint32_t mon) { return substruct(fr, mon, 'G', 0) & 0xFFFF; }
+
+static void movesOf(FR *fr, uint32_t mon, int moves[4]) {
+    for (int i = 0; i < 4; i += 2) {
+        uint32_t two = substruct(fr, mon, 'A', 2 * i);
+        moves[i] = two & 0xFFFF, moves[i + 1] = two >> 16;
+    }
+}
+
+static bool inRAM(uint32_t a) { return a >= 0x02000000 && a < 0x02040000; }
+
+static void readMon(FR *fr, uint32_t mon, FRMon *m) { /* a 100-byte party Pokémon: name at 8, level, HP and max HP at 84 on */
+    memset(m, 0, sizeof *m);
+    decode(fr, mon + 8, 10, m->nickname);
+    m->speciesId = speciesOf(fr, mon);
+    if (m->speciesId > 0 && m->speciesId < 440) decode(fr, fr->speciesNames + m->speciesId * NAME_SIZE, NAME_SIZE - 1, m->species);
+    m->level = frRead(fr, mon + 84, 1);
+    m->hp = frRead(fr, mon + 86, 2);
+    m->maxHp = frRead(fr, mon + 88, 2);
+    if (m->speciesId) movesOf(fr, mon, m->moves);
+}
+
+void frState(FR *fr, FRState *s) {
+    memset(s, 0, sizeof *s);
+    uint32_t callback2 = frRead(fr, fr->main + 4, 4) & ~1u; /* gMain.callback2: which screen the game is on */
+    s->overworld = callback2 == fr->overworld;
+    s->battle = callback2 == fr->battle;
+    s->bag = callback2 == fr->bagCallback;
+    s->partyMenu = callback2 == fr->partyMenuCallback;
+    s->naming = fr->namingCallback && callback2 == fr->namingCallback;
+    s->surfing = frRead(fr, fr->playerAvatar, 1) & 8;
+    s->forced = frRead(fr, fr->playerAvatar, 1) & 0x40;
+    s->evolving = callback2 == fr->evolutionCallback;
+    s->whiteout = callback2 == fr->whiteoutCallback;
+    s->locked = frRead(fr, fr->lockControls, 1) != 0;
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4), sb2 = frRead(fr, fr->saveBlock2, 4);
+    if (inRAM(sb1)) {
+        s->x = (int16_t)frRead(fr, sb1, 2); /* SaveBlock1.pos, then .location's map group and number */
+        s->y = (int16_t)frRead(fr, sb1 + 2, 2);
+        s->mapGroup = (int8_t)frRead(fr, sb1 + 4, 1);
+        s->mapNum = (int8_t)frRead(fr, sb1 + 5, 1);
+        for (int i = 0; i < 8; i++) { /* FLAG_BADGE01_GET (0x820) onward, in SaveBlock1.flags at 0xEE0 */
+            int flag = 0x820 + i;
+            if (frRead(fr, sb1 + 0xEE0 + flag / 8, 1) >> (flag % 8) & 1) s->badges |= 1 << i;
+        }
+    }
+    if (inRAM(sb2)) {
+        decode(fr, sb2, 7, s->player); /* SaveBlock2.playerName, then playTime at 0xE */
+        s->hours = frRead(fr, sb2 + 0xE, 2);
+        s->minutes = frRead(fr, sb2 + 0x10, 1);
+        s->seconds = frRead(fr, sb2 + 0x11, 1);
+    }
+    s->partyCount = frRead(fr, fr->partyCount, 1);
+    if (s->partyCount > 6) s->partyCount = 0;
+    for (int i = 0; i < s->partyCount; i++) readMon(fr, fr->party + i * MON_SIZE, &s->party[i]);
+}
+
+static bool inROM(uint32_t a) { return a >= 0x08000000 && a < 0x0A000000; }
+bool frSurfable(FR *fr, int behavior);
+
+int frVar(FR *fr, int var);
+
+/* A map from its MapHeader (layout at 0x0, events at 0x4, map section at 0x14) and its grid of tiles, one u16 each,
+   `stride` tiles wide and starting `margin` tiles in: bits 10-11 are collision. */
+static bool readMap(FR *fr, FRMap *m, uint32_t header, uint32_t grid, int stride, int margin) {
+    uint32_t layout = frRead(fr, header, 4), events = frRead(fr, header + 4, 4);
+    if (!inROM(layout) || !inROM(events)) return false;
+    m->width = frRead(fr, layout, 4);
+    m->height = frRead(fr, layout + 4, 4);
+    if (m->width <= 0 || m->height <= 0 || m->width * m->height > 128 * 128) return false; /* Cycling Road's 24 x 160 fits */
+    int section = frRead(fr, header + 0x14, 1) - 0x58; /* Kanto's names start at MAPSEC_PALLET_TOWN */
+    if (fr->mapNames && section >= 0 && section < 109) decode(fr, frRead(fr, fr->mapNames + 4 * section, 4), 20, m->name);
+
+    /* Each grid entry's low 10 bits pick a metatile: the first 640 from the layout's primary tileset (at 0x10), the
+       rest from its secondary (0x14). A tileset's attributes, one u32 per metatile, are at 0x14; the behavior is
+       the low 9 bits, the terrain the 5 above. The grid entry's top 4 bits are the tile's elevation. */
+    uint32_t attributes[2] = {frRead(fr, frRead(fr, layout + 16, 4) + 0x14, 4), frRead(fr, frRead(fr, layout + 20, 4) + 0x14, 4)};
+    for (int y = 0; y < m->height; y++)
+        for (int x = 0; x < m->width; x++) {
+            int cell = frRead(fr, grid + 2 * ((x + margin) + (y + margin) * stride), 2), metatile = cell & 0x3FF, secondary = metatile >= 640;
+            uint32_t attribute = inROM(attributes[secondary]) ? frRead(fr, attributes[secondary] + 4 * (metatile - 640 * secondary), 4) : 0;
+            m->wall[y * m->width + x] = (cell & 0x0C00) != 0;
+            m->elevation[y * m->width + x] = cell >> 12;
+            m->behavior[y * m->width + x] = attribute & 0x1FF;
+            m->terrain[y * m->width + x] = attribute >> 9 & 0x1F;
+            m->water[y * m->width + x] = frSurfable(fr, m->behavior[y * m->width + x]);
+        }
+
+    /* MapEvents: counts (objects, warps, coord events) then pointers. WarpEvent is 8 bytes; CoordEvent 16, whose
+       script (at 0xC) runs while the variable at 6 equals the value at 8 (variable 0: never, it only changes the weather);
+       ObjectEventTemplate 24: trainer type at 0xC, script at 0x10, flag at 0x14; BgEvent 12: kind at 5, script at 8. */
+    int objects = frRead(fr, events, 1), warps = frRead(fr, events + 1, 1), coords = frRead(fr, events + 2, 1), signs = frRead(fr, events + 3, 1);
+    uint32_t objectTable = frRead(fr, events + 4, 4), warpTable = frRead(fr, events + 8, 4), coordTable = frRead(fr, events + 12, 4), signTable = frRead(fr, events + 16, 4);
+    for (int i = 0; i < signs && m->signCount < FR_MAX_EVENTS; i++) {
+        uint32_t b = signTable + 12 * i;
+        m->signs[m->signCount++] = (typeof(m->signs[0])){(int16_t)frRead(fr, b, 2), (int16_t)frRead(fr, b + 2, 2), frRead(fr, b + 5, 1), frRead(fr, b + 8, 4)};
+    }
+    for (int i = 0; i < warps && m->warpCount < FR_MAX_EVENTS; i++) {
+        uint32_t w = warpTable + 8 * i;
+        m->warps[m->warpCount++] = (typeof(m->warps[0])){(int16_t)frRead(fr, w, 2), (int16_t)frRead(fr, w + 2, 2), (int8_t)frRead(fr, w + 7, 1), (int8_t)frRead(fr, w + 6, 1),
+                                                         frRead(fr, w + 5, 1)};
+    }
+    for (int i = 0; i < coords && m->coordCount < FR_MAX_EVENTS; i++) {
+        uint32_t c = coordTable + 16 * i;
+        int var = frRead(fr, c + 6, 2);
+        m->coords[m->coordCount++] =
+            (typeof(m->coords[0])){(int16_t)frRead(fr, c, 2), (int16_t)frRead(fr, c + 2, 2), var && frVar(fr, var) == (int)frRead(fr, c + 8, 2), frRead(fr, c + 12, 4)};
+    }
+    for (int i = 0; i < objects && m->templateCount < FR_MAX_EVENTS; i++) {
+        uint32_t o = objectTable + 24 * i;
+        m->templates[m->templateCount++] =
+            (typeof(m->templates[0])){(int16_t)frRead(fr, o + 4, 2), (int16_t)frRead(fr, o + 6, 2), frRead(fr, o, 1), frRead(fr, o + 0x14, 2), frRead(fr, o + 0x10, 4),
+                                      frRead(fr, o + 0xC, 2), frRead(fr, o + 9, 1)};
+    }
+    return true;
+}
+
+/* gMapHeader is a copy of the current map's header. The live grid (VMap) is the layout plus a 7-tile margin each
+   side, and reflects anything the game has changed. */
+bool frMap(FR *fr, FRMap *m) {
+    memset(m, 0, sizeof *m);
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    if (!inRAM(sb1)) return false;
+    m->group = (int8_t)frRead(fr, sb1 + 4, 1);
+    m->num = (int8_t)frRead(fr, sb1 + 5, 1);
+    if (!readMap(fr, m, fr->mapHeader, frRead(fr, fr->vmap + 8, 4), frRead(fr, fr->vmap, 4), 7)) return false;
+
+    /* gObjectEvents: 16 slots of 0x24 bytes; bit 0 is "active", localId at 0x8, current tile at 0x10 (with the
+       7-tile margin). gPlayerAvatar.objectEventId (at 0x5) is the player's own slot. */
+    int player = frRead(fr, fr->playerAvatar + 5, 1);
+    for (int i = 0; i < 16; i++) {
+        uint32_t o = fr->objectEvents + 0x24 * i;
+        if (i == player || !(frRead(fr, o, 1) & 1)) continue;
+        m->live[m->liveCount++] = (typeof(m->live[0])){(int16_t)frRead(fr, o + 0x10, 2) - 7, (int16_t)frRead(fr, o + 0x12, 2) - 7, frRead(fr, o + 8, 1)};
+    }
+    return true;
+}
+
+static uint32_t headerOf(FR *fr, int group, int num);
+
+/* A layout's own grid (at 0xC) has no margin. */
+bool frMapAt(FR *fr, int group, int num, FRMap *m) {
+    memset(m, 0, sizeof *m);
+    uint32_t header = headerOf(fr, group, num), layout = header ? frRead(fr, header, 4) : 0;
+    if (!inROM(layout)) return false;
+    m->group = group, m->num = num;
+    return readMap(fr, m, header, frRead(fr, layout + 12, 4), frRead(fr, layout, 4), 0);
+}
+
+bool frCounter(FR *fr, int behavior) { return behavior == fr->counter; }
+bool frIsPC(FR *fr, int behavior) { return behavior == fr->pc; }
+
+/* gMapGroups lists each group's array of MapHeader pointers; the arrays sit one after another in ROM. */
+static uint32_t headerOf(FR *fr, int group, int num) {
+    if (group < 0 || group >= 43 || num < 0) return 0;
+    uint32_t list = frRead(fr, fr->mapGroups + 4 * group, 4), next = group < 42 ? frRead(fr, fr->mapGroups + 4 * (group + 1), 4) : list + 4 * 256;
+    if (!inROM(list) || (next > list && list + 4 * num >= next)) return 0;
+    uint32_t header = frRead(fr, list + 4 * num, 4);
+    return inROM(header) ? header : 0;
+}
+
+bool frMapSize(FR *fr, int group, int num, int *w, int *h) {
+    uint32_t header = headerOf(fr, group, num), layout = header ? frRead(fr, header, 4) : 0;
+    if (!inROM(layout)) return false;
+    *w = frRead(fr, layout, 4);
+    *h = frRead(fr, layout + 4, 4);
+    return true;
+}
+
+const char *frMapLabel(FR *fr, int group, int num) {
+    uint32_t header = headerOf(fr, group, num);
+    const char *name = header ? frSymName(fr, header) : NULL;
+    return name ? name : "";
+}
+
+bool frFindMap(FR *fr, const char *label, int *group, int *num) {
+    uint32_t header = frSym(fr, label);
+    for (int g = 0; header && g < 43; g++)
+        for (int n = 0; n < 256 && headerOf(fr, g, n); n++)
+            if (headerOf(fr, g, n) == header) return *group = g, *num = n, true;
+    return false;
+}
+
+/* MapHeader: events at 0x4 (warps: count at byte 1, list at 0x8; each 8 bytes, the destination's door, num and group at
+   5, 6 and 7)
+   and connections at 0xC (count, then a list of 12-byte entries: direction, offset at 4, group and num at 8 and 9). */
+int frExits(FR *fr, int group, int num, FRExit *out, int max) {
+    uint32_t header = headerOf(fr, group, num);
+    if (!header) return 0;
+    int n = 0;
+    uint32_t events = frRead(fr, header + 4, 4), connections = frRead(fr, header + 12, 4);
+    if (inROM(events)) {
+        int warps = frRead(fr, events + 1, 1);
+        uint32_t list = frRead(fr, events + 8, 4);
+        for (int i = 0; i < warps && n < max && inROM(list); i++) {
+            uint32_t w = list + 8 * i;
+            int g = frRead(fr, w + 7, 1), m = frRead(fr, w + 6, 1);
+            if (g == 0x7F) g = m = -1; /* "back where you came from" (a building's way out): see frDynamicWarp */
+            out[n++] = (FRExit){false, (int16_t)frRead(fr, w, 2), (int16_t)frRead(fr, w + 2, 2), 0, 0, g, m, frRead(fr, w + 5, 1)};
+        }
+    }
+    if (inROM(connections)) {
+        int count = frRead(fr, connections, 4);
+        uint32_t list = frRead(fr, connections + 4, 4);
+        for (int i = 0; i < count && i < 8 && n < max && inROM(list); i++) {
+            uint32_t c = list + 12 * i;
+            int dir = frRead(fr, c, 1);
+            if (dir >= FR_SOUTH && dir <= FR_EAST) out[n++] = (FRExit){true, 0, 0, dir, (int32_t)frRead(fr, c + 4, 4), frRead(fr, c + 8, 1), frRead(fr, c + 9, 1)};
+        }
+    }
+    return n;
+}
+
+/* gItems: 44 bytes per item, its name first. */
+int frItemId(FR *fr, const char *name) {
+    char buffer[16];
+    for (int i = 0; fr->items && i < 375; i++) {
+        decode(fr, fr->items + 44 * i, 13, buffer);
+        if (!strcmp(buffer, name)) return i;
+    }
+    return -1;
+}
+
+int frItemPrice(FR *fr, int item) { return fr->items && item > 0 ? frRead(fr, fr->items + 44 * item + 16, 2) : 0; } /* after the name and id */
+
+/* gTasks: 16 of 0x28 bytes: the function (a Thumb address, so odd), an active flag at 4, then s16 data[16] at 8. */
+static int findTask(FR *fr, uint32_t function) {
+    for (int i = 0; function && i < 16; i++)
+        if (frRead(fr, fr->tasks + 0x28 * i + 4, 1) && (frRead(fr, fr->tasks + 0x28 * i, 4) & ~1u) == function) return i;
+    return -1;
+}
+
+/* sShopData: the item list at 0x4, the list's cursor row and scroll at 0xC and 0xE, how many items at 0x10. The
+   quantity box's task keeps its count in data[1]. */
+int frShop(FR *fr, FRShop *s) {
+    memset(s, 0, sizeof *s);
+    int quantity = findTask(fr, fr->shopTasks[2]);
+    if (findTask(fr, fr->shopTasks[0]) >= 0) s->phase = FR_SHOP_MENU;
+    else if (findTask(fr, fr->shopTasks[1]) >= 0) s->phase = FR_SHOP_LIST;
+    else if (quantity >= 0) s->phase = FR_SHOP_QUANTITY, s->quantity = (int16_t)frRead(fr, fr->tasks + 0x28 * quantity + 8 + 2, 2);
+    if (s->phase && fr->shopData) {
+        uint32_t list = frRead(fr, fr->shopData + 4, 4);
+        s->row = frRead(fr, fr->shopData + 0xC, 2) + frRead(fr, fr->shopData + 0xE, 2);
+        s->itemCount = frRead(fr, fr->shopData + 0x10, 2);
+        if (s->itemCount > 16) s->itemCount = 16;
+        for (int i = 0; i < s->itemCount && inROM(list); i++) s->items[i] = frRead(fr, list + 2 * i, 2);
+    }
+    return s->phase;
+}
+
+/* gBagPockets: five pockets of {ItemSlot *slots, u8 capacity}; a slot is {u16 item, u16 quantity}. */
+bool frHasItem(FR *fr, int item) {
+    for (int p = 0; fr->bagPockets && item > 0 && p < 5; p++) {
+        uint32_t slots = frRead(fr, fr->bagPockets + 8 * p, 4);
+        int capacity = frRead(fr, fr->bagPockets + 8 * p + 4, 1);
+        for (int i = 0; inRAM(slots) && i < capacity; i++)
+            if ((int)frRead(fr, slots + 4 * i, 2) == item) return true;
+    }
+    return false;
+}
+
+/* SaveBlock1.dynamicWarp, at 0x14: group, num, a door (-1: none), then x and y at 0x18 and 0x1A. */
+bool frDynamicWarp(FR *fr, int *group, int *num, int *x, int *y) {
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    if (!inRAM(sb1)) return false;
+    *group = (int8_t)frRead(fr, sb1 + 0x14, 1);
+    *num = (int8_t)frRead(fr, sb1 + 0x15, 1);
+    int door = (int8_t)frRead(fr, sb1 + 0x16, 1);
+    *x = (int16_t)frRead(fr, sb1 + 0x18, 2);
+    *y = (int16_t)frRead(fr, sb1 + 0x1A, 2);
+    uint32_t header = *group >= 0 ? headerOf(fr, *group, *num) : 0, events = header ? frRead(fr, header + 4, 4) : 0;
+    if (door >= 0 && inROM(events) && door < (int)frRead(fr, events + 1, 1)) {
+        uint32_t w = frRead(fr, events + 8, 4) + 8 * door;
+        *x = (int16_t)frRead(fr, w, 2), *y = (int16_t)frRead(fr, w + 2, 2);
+    }
+    return *group >= 0;
+}
+
+/* Bag quantities and money are XORed with SaveBlock2's encryption key (at 0xF20); quantities with its low half. */
+static uint32_t encryptionKey(FR *fr) {
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    return inRAM(sb2) ? frRead(fr, sb2 + 0xF20, 4) : 0;
+}
+
+int frItemCount(FR *fr, int item) {
+    int total = 0;
+    uint32_t key = encryptionKey(fr) & 0xFFFF;
+    for (int p = 0; fr->bagPockets && item > 0 && p < 5; p++) {
+        uint32_t slots = frRead(fr, fr->bagPockets + 8 * p, 4);
+        int capacity = frRead(fr, fr->bagPockets + 8 * p + 4, 1);
+        for (int i = 0; inRAM(slots) && i < capacity; i++)
+            if ((int)frRead(fr, slots + 4 * i, 2) == item) total += frRead(fr, slots + 4 * i + 2, 2) ^ key;
+    }
+    return total;
+}
+
+int frMoney(FR *fr) {
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    return inRAM(sb1) ? (int)(frRead(fr, sb1 + 0x290, 4) ^ encryptionKey(fr)) : 0;
+}
+
+/* gBagMenuState: callback, location, open flag, then the pocket (u16 at 6), each pocket's scroll (u16[3] at 8)
+   and cursor (u16[3] at 0xE). */
+bool frBagCursor(FR *fr, int *pocket, int *index) {
+    if (!fr->bagMenu) return false;
+    *pocket = frRead(fr, fr->bagMenu + 6, 2);
+    if (*pocket > 2) return false;
+    *index = frRead(fr, fr->bagMenu + 8 + 2 * *pocket, 2) + frRead(fr, fr->bagMenu + 0xE + 2 * *pocket, 2);
+    return true;
+}
+
+int frBagSlot(FR *fr, int pocket, int item) {
+    uint32_t slots = frRead(fr, fr->bagPockets + 8 * pocket, 4);
+    int capacity = frRead(fr, fr->bagPockets + 8 * pocket + 4, 1);
+    for (int i = 0; inRAM(slots) && i < capacity; i++)
+        if ((int)frRead(fr, slots + 4 * i, 2) == item) return i;
+    return -1;
+}
+
+int frNational(FR *fr, int species) { return species > 0 && species < 412 && fr->nationalTable ? frRead(fr, fr->nationalTable + 2 * (species - 1), 2) : 0; }
+
+/* SaveBlock2.pokedex starts at 0x18; its owned bits are at 0x28 and seen bits at 0x5C, one per national number. */
+static bool dexBit(FR *fr, int offset, int national) {
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    return national > 0 && national <= 386 && inRAM(sb2) && frRead(fr, sb2 + offset + (national - 1) / 8, 1) >> ((national - 1) % 8) & 1;
+}
+bool frOwned(FR *fr, int national) { return dexBit(fr, 0x28, national); }
+bool frSeen(FR *fr, int national) { return dexBit(fr, 0x5C, national); }
+
+void frSpeciesName(FR *fr, int species, char out[13]) {
+    out[0] = 0;
+    if (species > 0 && species < 440) decode(fr, fr->speciesNames + species * NAME_SIZE, NAME_SIZE - 1, out);
+}
+
+/* gMonIconTable: each species' icon, two 32 x 32 frames of 4bpp 8 x 8 tiles (32 bytes each, low nibble first), 4 x 4
+   tiles a frame, row by row. gMonIconPaletteIndices picks one of gMonIconPalettes' 16-color BGR555 palettes, whose
+   color 0 is see-through. */
+bool frMonIcon(FR *fr, int species, int frame, uint32_t out[32 * 32]) {
+    uint32_t gfx = fr->iconTable && species > 0 && species < 440 ? frRead(fr, fr->iconTable + 4 * species, 4) : 0;
+    if (!inROM(gfx) || !fr->iconPalettes) return false;
+    uint32_t palette = fr->iconPalettes + 32 * frRead(fr, fr->iconPaletteIndices + species, 1), colors[16];
+    for (int c = 0; c < 16; c++) {
+        int bgr = frRead(fr, palette + 2 * c, 2), r = bgr & 31, g = bgr >> 5 & 31, b = bgr >> 10 & 31;
+        colors[c] = (r * 255 / 31) | (g * 255 / 31) << 8 | (b * 255 / 31) << 16 | 0xFFu << 24;
+    }
+    gfx += 512 * (frame & 1);
+    for (int tile = 0; tile < 16; tile++)
+        for (int i = 0; i < 32; i++) {
+            int pair = frRead(fr, gfx + 32 * tile + i, 1), x = tile % 4 * 8 + i % 4 * 2, y = tile / 4 * 8 + i / 4;
+            out[y * 32 + x] = pair & 15 ? colors[pair & 15] : 0;
+            out[y * 32 + x + 1] = pair >> 4 ? colors[pair >> 4] : 0;
+        }
+    return true;
+}
+
+/* gWildMonHeaders: {map group, map num, then land, water, rock smash and fishing info pointers}, 20 bytes each, ending
+   at group 0xFF. An info is {rate, pointer to slots}; a slot is {min level, max level, u16 species}. Each habitat
+   has fixed odds per slot. */
+int frWild(FR *fr, int group, int num, int habitat, FRWild *out, int max) {
+    static const int land[] = {20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1}, water[] = {60, 30, 5, 4, 1}, fishing[] = {70, 30, 60, 20, 20, 40, 40, 15, 4, 1};
+    const int *odds = habitat == FR_LAND ? land : habitat == FR_FISHING ? fishing : water;
+    int slots = habitat == FR_LAND ? 12 : habitat == FR_FISHING ? 10 : 5, n = 0;
+    for (uint32_t h = fr->wildHeaders; h && frRead(fr, h, 1) != 0xFF; h += 20) {
+        if ((int)frRead(fr, h, 1) != group || (int)frRead(fr, h + 1, 1) != num) continue;
+        uint32_t info = frRead(fr, h + 4 + 4 * habitat, 4), list = inROM(info) ? frRead(fr, info + 4, 4) : 0;
+        for (int i = 0; inROM(list) && i < slots; i++) {
+            int species = frRead(fr, list + 4 * i + 2, 2), lo = frRead(fr, list + 4 * i, 1), hi = frRead(fr, list + 4 * i + 1, 1), k = 0;
+            while (k < n && out[k].species != species) k++;
+            if (k == n) {
+                if (n == max) continue;
+                out[n++] = (FRWild){species, lo, hi, 0};
+            }
+            out[k].percent += odds[i];
+            if (lo < out[k].minLevel) out[k].minLevel = lo;
+            if (hi > out[k].maxLevel) out[k].maxLevel = hi;
+        }
+        break;
+    }
+    return n;
+}
+
+int frVar(FR *fr, int var) { /* SaveBlock1.vars, at 0x1000, from 0x4000 */
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    return inRAM(sb1) && var >= 0x4000 && var < 0x4100 ? frRead(fr, sb1 + 0x1000 + 2 * (var - 0x4000), 2) : 0;
+}
+
+bool frFlag(FR *fr, int flag) {
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    return inRAM(sb1) && frRead(fr, sb1 + 0xEE0 + flag / 8, 1) >> (flag % 8) & 1;
+}
+
+bool frSurfable(FR *fr, int behavior) { return fr->surfTable && behavior < 0x100 && frRead(fr, fr->surfTable + behavior, 1) & 1; }
+
+double frTypeEffect(FR *fr, int moveType, int type1, int type2) {
+    if (moveType < 0 || moveType >= 18 || type1 < 0 || type1 >= 18) return 1;
+    double e = fr->typeTable[moveType][type1] / 10.0;
+    if (type2 != type1 && type2 >= 0 && type2 < 18) e *= fr->typeTable[moveType][type2] / 10.0;
+    return e;
+}
+
+const char *frTypeName(FR *fr, int type) { return type >= 0 && type < 18 ? fr->typeNames[type] : "?"; }
+
+/* gBattleMons holds each battler as a BattlePokemon (0x58 bytes): species, then Atk, Def, Speed, SpAtk, SpDef,
+   moves at 0xC, stat stages at 0x18, types at 0x21, PP at 0x24, HP at 0x28, level at 0x2A, max HP at 0x2C.
+   Moves (gBattleMoves) are 12 bytes: effect, power, type, accuracy, PP... */
+bool frBattle(FR *fr, FRBattle *b) {
+    memset(b, 0, sizeof *b);
+    b->active = (frRead(fr, fr->main + 4, 4) & ~1u) == fr->battle;
+    b->doubles = frRead(fr, fr->battleType, 4) & 1; /* BATTLE_TYPE_DOUBLE: yours are battlers 0 and 2, theirs 1 and 3 */
+    b->ghost = frRead(fr, fr->battleType, 4) >> 15 & 1; /* BATTLE_TYPE_GHOST */
+    b->once = !b->ghost && frRead(fr, fr->battleType, 4) & (1 << 13 | 1 << 17); /* BATTLE_TYPE_LEGENDARY, _WILD_SCRIPTED */
+    if ((b->safari = frRead(fr, fr->battleType, 4) & 0x80)) { /* BATTLE_TYPE_SAFARI: gBattleStruct's eating counter at 0x7A;
+                                                                 the wild one's choice (3: flee, 4: stay) sits in its buffer */
+        uint32_t st = frRead(fr, frSym(fr, "gBattleStruct"), 4);
+        b->eating = st ? frRead(fr, st + 0x7A, 1) : 0;
+        b->fleeing = frRead(fr, frSym(fr, "gBattleBufferB") + 0x201, 1) == 3;
+    }
+    b->phase = FR_WATCHING;
+    int me = 0;
+    for (int who = 0; who <= (b->doubles ? 2 : 0); who += 2) { /* what your battlers' controllers are running */
+        uint32_t input = frRead(fr, fr->controllerFuncs + 4 * who, 4) & ~1u;
+        for (int i = 0; i < 4; i++) {
+            if (fr->chooseAction[i] && input == fr->chooseAction[i]) b->phase = FR_CHOOSE_ACTION, me = who;
+            if (fr->chooseMove[i] && input == fr->chooseMove[i]) b->phase = FR_CHOOSE_MOVE, me = who;
+        }
+        if (fr->chooseTarget && input == fr->chooseTarget) b->phase = FR_CHOOSE_TARGET, me = who;
+    }
+    int command = frRead(fr, frRead(fr, fr->scriptInstr, 4), 1); /* the battle script waits on these until answered */
+    if (command == fr->learnMoveOp) b->phase = FR_LEARN_MOVE;
+    if (command == fr->stopLearningOp) b->phase = FR_STOP_LEARNING;
+    b->actionCursor = frRead(fr, fr->actionCursor + me, 1); /* one per battler */
+    b->moveCursor = frRead(fr, fr->moveCursor + me, 1);
+    int foe = 1; /* doubles: the first of theirs still standing */
+    if (b->doubles && !frRead(fr, fr->battleMons + 0x58 * 1 + 0x28, 2)) foe = 3;
+    b->outcome = frRead(fr, fr->outcome, 1);
+    b->trainer = frRead(fr, fr->battleType, 4) & (1 << 3); /* BATTLE_TYPE_TRAINER */
+    for (int i = 0; i < 2; i++) {
+        uint32_t m = fr->battleMons + 0x58 * (i ? foe : me);
+        FRBattler *x = &b->mon[i];
+        x->species = frRead(fr, m, 2);
+        x->attack = frRead(fr, m + 2, 2);
+        x->defense = frRead(fr, m + 4, 2);
+        x->speed = frRead(fr, m + 6, 2);
+        x->spAttack = frRead(fr, m + 8, 2);
+        x->spDefense = frRead(fr, m + 0xA, 2);
+        for (int s = 0; s < 8; s++) x->stages[s] = (int8_t)frRead(fr, m + 0x18 + s, 1);
+        x->types[0] = frRead(fr, m + 0x21, 1);
+        x->types[1] = frRead(fr, m + 0x22, 1);
+        x->hp = frRead(fr, m + 0x28, 2);
+        x->level = frRead(fr, m + 0x2A, 1);
+        x->maxHp = frRead(fr, m + 0x2C, 2);
+        x->disabled = fr->disableStructs ? frRead(fr, fr->disableStructs + 28 * (i ? foe : me) + 4, 2) : 0; /* DisableStruct: 28 bytes, the move at 4 */
+        if (x->species > 0 && x->species < 440) decode(fr, fr->speciesNames + x->species * NAME_SIZE, NAME_SIZE - 1, x->name);
+        for (int k = 0; k < 4; k++) {
+            int move = x->moves[k] = frRead(fr, m + 0xC + 2 * k, 2);
+            x->pp[k] = frRead(fr, m + 0x24 + k, 1);
+            if (!move || move > 354) continue;
+            x->power[k] = frRead(fr, fr->moveData + 12 * move + 1, 1);
+            x->moveType[k] = frRead(fr, fr->moveData + 12 * move + 2, 1);
+            x->accuracy[k] = frRead(fr, fr->moveData + 12 * move + 3, 1);
+            decode(fr, fr->moveNames + 13 * move, 12, x->moveNames[k]);
+        }
+    }
+    b->partySlot = frRead(fr, fr->battlerParty + 2 * me, 2), b->foeSlot = frRead(fr, fr->battlerParty + 2 * foe, 2);
+    return b->active;
+}
+
+uint32_t frBattlerStatus(FR *fr, int battler) { return frRead(fr, fr->battleMons + 0x58 * battler + 0x4C, 4); }
+
+/* Learning a move in battle: gMoveToLearn, and who's learning it (gBattleStruct->expGetterMonId, at 16). */
+int frLearner(FR *fr, int *move) {
+    *move = frRead(fr, fr->moveToLearn, 2);
+    uint32_t battle = frRead(fr, fr->battleStruct, 4);
+    return inRAM(battle) ? frRead(fr, battle + 16, 1) : -1;
+}
+
+int frEnemyParty(FR *fr, FRMon out[6]) {
+    int n = 0;
+    for (int i = 0; i < 6; i++) {
+        readMon(fr, fr->enemyParty + i * MON_SIZE, &out[n]);
+        if (out[n].speciesId > 0 && out[n].speciesId < 440 && out[n].maxHp) n++;
+    }
+    return n;
+}
+
+/* A trainer's script may set things up first (Brock's does), so look for trainerbattle (0x5C, then a type byte up to 9
+   and the trainer's u16 id) among its first bytes, and believe it if that trainer has a name. */
+int frTrainerId(FR *fr, uint32_t script) {
+    /* The lengths of the commands that come before one in practice (lock, faceplayer, checkflag, goto_if, setvar...);
+       anything else, or the script's end, and there's no battle here: reading on would run into the next script. */
+    static const int8_t length[0x70] = {
+        [0x00] = 1, [0x01] = 1, [0x04] = 5, [0x06] = 6, [0x07] = 6, [0x09] = 2, [0x0F] = 6, [0x16] = 5, [0x17] = 5, [0x19] = 5,
+        [0x1A] = 5, [0x21] = 5, [0x22] = 5, [0x23] = 5, [0x25] = 3, [0x26] = 5, [0x27] = 1, [0x28] = 3, [0x29] = 3, [0x2A] = 3,
+        [0x2B] = 3, [0x2F] = 3, [0x30] = 1, [0x31] = 3, [0x32] = 1, [0x33] = 4, [0x34] = 3, [0x35] = 1, [0x36] = 3, [0x37] = 2,
+        [0x38] = 2, [0x42] = 5, [0x47] = 5, [0x4F] = 7, [0x51] = 3, [0x53] = 3,
+        [0x55] = 3, [0x5A] = 1, [0x5B] = 4, [0x60] = 3, [0x66] = 1, [0x67] = 5, [0x68] = 1, [0x69] = 1, [0x6A] = 1, [0x6B] = 1,
+        [0x6C] = 1, [0x6D] = 1, [0x6E] = 3};
+    if (!inROM(script) || !fr->trainers) return -1;
+    for (int i = 0, op; i < 64; i += length[op]) {
+        op = frRead(fr, script + i, 1);
+        if (op == 0x5C) {
+            int id = frRead(fr, script + i + 2, 2);
+            return frRead(fr, script + i + 1, 1) <= 9 && id > 0 && id < 743 && frRead(fr, fr->trainers + 40 * id + 4, 1) != 0xFF ? id : -1;
+        }
+        if (op >= 0x70 || !length[op]) return -1;
+    }
+    return -1;
+}
+
+/* Every script command's length, by opcode (pokefirered's script_cmd_table order); 0 for those that end or jump, or
+   whose length varies (trainerbattle). */
+static const int8_t commandLength[0xD5] = {
+    1, 1, 0, 0, 0, 0, 6, 6, 2, 2, 3, 3, 1, 1, 2, 6, 3, 6, 6, 6, 3, 9, 5, 5, 5, 5, 3, 3, 6, 6, 6, 6,       /* 0x00 */
+    9, 5, 5, 5, 5, 3, 5, 1, 3, 3, 3, 3, 5, 1, 1, 3, 1, 3, 1, 4, 3, 1, 3, 2, 2, 8, 8, 8, 3, 8, 8, 8,       /* 0x20 */
+    8, 8, 5, 1, 5, 5, 5, 5, 3, 5, 5, 3, 3, 3, 3, 7, 9, 3, 5, 3, 5, 3, 5, 7, 5, 5, 1, 4, 0, 1, 1, 1,       /* 0x40 */
+    3, 3, 3, 7, 3, 4, 1, 5, 1, 1, 1, 1, 1, 1, 3, 5, 6, 6, 1, 5, 5, 5, 1, 2, 5, 15, 3, 5, 3, 4, 2, 4,      /* 0x60 */
+    4, 4, 4, 4, 4, 6, 5, 5, 5, 3, 4, 1, 1, 1, 1, 3, 6, 6, 6, 4, 1, 4, 3, 2, 3, 3, 2, 5, 3, 4, 3, 3,       /* 0x80 */
+    1, 5, 9, 1, 3, 1, 2, 3, 5, 4, 9, 3, 5, 5, 1, 5, 5, 8, 1, 3, 3, 3, 6, 1, 5, 5, 5, 6, 6, 5, 5, 6,       /* 0xA0 */
+    3, 3, 3, 2, 8, 1, 4, 2, 5, 1, 1, 1, 6, 3, 3, 1, 3, 8, 4, 5, 6};                                       /* 0xC0 */
+
+/* A var as a script being read sees it: one it set itself, else the game's; under 0x4000 it's a plain number. */
+static int scriptVar(FR *fr, int v, int set[][2], int count) {
+    for (int i = count - 1; i >= 0; i--)
+        if (set[i][0] == v) return set[i][1];
+    return v < 0x4000 ? v : frVar(fr, v);
+}
+
+/* Runs a script as the game would now, following its branches on the game's flags and vars as they stand, and YES at
+   every question: visit sees each command reached (its address and opcode) and says whether to stop there. Returns where
+   it stopped, or 0 if the script ended first. */
+static uint32_t scriptRun(FR *fr, uint32_t script, bool (^visit)(uint32_t a, int op)) {
+    static const bool test[6][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 0}, {0, 1, 1}, {1, 0, 1}}; /* <, ==, >, <=, >=, != */
+    uint32_t stack[8], a = script;
+    int depth = 0, result = 1, setVars[16][2], setCount = 0;
+    for (int steps = 0; steps < 2000 && inROM(a); steps++) {
+        int op = frRead(fr, a, 1);
+        if (visit(a, op)) return a;
+        switch (op) {
+        case 0x5C: return 0; /* trainerbattle: its length varies */
+        case 0x02: return 0; /* end */
+        case 0x03: /* return */
+            if (!depth) return 0;
+            a = stack[--depth];
+            continue;
+        case 0x04: case 0x05: /* call, goto */
+            if (op == 0x04 && depth < 8) stack[depth++] = a + 5;
+            a = frRead(fr, a + 1, 4);
+            continue;
+        case 0x06: case 0x07: { /* goto_if, call_if */
+            int cond = frRead(fr, a + 1, 1);
+            if (cond < 6 && result < 3 && test[cond][result]) {
+                if (op == 0x07 && depth < 8) stack[depth++] = a + 6;
+                a = frRead(fr, a + 2, 4);
+                continue;
+            }
+            break;
+        }
+        case 0x16: case 0x19: case 0x1A: /* setvar, copyvar, setorcopyvar */
+            if (setCount < 16) {
+                int value = op == 0x16 ? frRead(fr, a + 3, 2) : scriptVar(fr, frRead(fr, a + 3, 2), setVars, setCount);
+                setVars[setCount][0] = frRead(fr, a + 1, 2), setVars[setCount++][1] = value;
+            }
+            break;
+        case 0x17: case 0x18: /* addvar (a value), subvar (a value or a var): Rocket Hideout B4F counts its beaten grunts so */
+            if (setCount < 16) {
+                int v = frRead(fr, a + 1, 2), x = scriptVar(fr, v, setVars, setCount);
+                int value = (uint16_t)(op == 0x17 ? x + frRead(fr, a + 3, 2) : x - scriptVar(fr, frRead(fr, a + 3, 2), setVars, setCount));
+                setVars[setCount][0] = v, setVars[setCount++][1] = value;
+            }
+            break;
+        case 0x21: case 0x22: { /* compare var to a value, to a var */
+            int x = scriptVar(fr, frRead(fr, a + 1, 2), setVars, setCount);
+            int y = op == 0x21 ? frRead(fr, a + 3, 2) : scriptVar(fr, frRead(fr, a + 3, 2), setVars, setCount);
+            result = x < y ? 0 : x == y ? 1 : 2;
+            break;
+        }
+        case 0x2B: result = frFlag(fr, frRead(fr, a + 1, 2)); break; /* checkflag */
+        case 0x60: result = frTrainerBeaten(fr, frRead(fr, a + 1, 2)); break; /* checktrainerflag */
+        case 0x09: case 0x6E: /* callstd 5 (a YES/NO message), yesnobox: the bot says YES */
+            if ((op == 0x6E || frRead(fr, a + 1, 1) == 5) && setCount < 16) setVars[setCount][0] = 0x800D, setVars[setCount++][1] = 1;
+            break;
+        }
+        if (op >= 0xD5 || !commandLength[op]) return 0;
+        a += commandLength[op];
+    }
+    return 0;
+}
+
+/* Where a script would get to the first `want` command; 0 if it ends first. */
+static uint32_t scriptReach(FR *fr, uint32_t script, int want) {
+    return scriptRun(fr, script, ^bool(uint32_t a, int op) { return op == want; });
+}
+
+/* A map's ON_LOAD script (its header's map scripts at 8: a type byte and a pointer each, ending at type 0; ON_LOAD is
+   type 1), run on the ROM's layout: the tiles its setmetatile commands change (x, y, metatile, impassable), as they
+   would be on arriving now. Silph Co's card-key doors, the Pokémon Mansion, Victory Road's barriers. */
+void frMapOnLoad(FR *fr, FRMap *m, void (^tested)(int flag)) {
+    uint32_t header = headerOf(fr, m->group, m->num), scripts = header ? frRead(fr, header + 8, 4) : 0, onLoad = 0;
+    for (int i = 0; inROM(scripts) && i < 16; i++) {
+        int type = frRead(fr, scripts + 5 * i, 1);
+        if (!type) break;
+        if (type == 1) onLoad = frRead(fr, scripts + 5 * i + 1, 4);
+    }
+    if (!inROM(onLoad)) return;
+    uint32_t layout = frRead(fr, header, 4), primary = frRead(fr, frRead(fr, layout + 16, 4) + 0x14, 4),
+             secondary = frRead(fr, frRead(fr, layout + 20, 4) + 0x14, 4); /* their metatiles' attributes, as in readMap */
+    scriptRun(fr, onLoad, ^bool(uint32_t a, int op) {
+        if (op == 0x2B && tested) tested(frRead(fr, a + 1, 2));
+        if (op != 0xA2) return false;
+        int x = frRead(fr, a + 1, 2), y = frRead(fr, a + 3, 2), metatile = frRead(fr, a + 5, 2) & 0x3FF;
+        if (x >= m->width || y >= m->height) return false;
+        uint32_t table = metatile < 640 ? primary : secondary, attribute = inROM(table) ? frRead(fr, table + 4 * (metatile % 640), 4) : 0;
+        int i = y * m->width + x;
+        m->wall[i] = frRead(fr, a + 7, 2) != 0, m->behavior[i] = attribute & 0x1FF, m->terrain[i] = attribute >> 9 & 0x1F;
+        m->water[i] = frSurfable(fr, m->behavior[i]);
+        return false;
+    });
+}
+
+int frScriptTrainer(FR *fr, uint32_t script) {
+    uint32_t a = fr->trainers ? scriptReach(fr, script, 0x5C) : 0;
+    int id = a ? frRead(fr, a + 2, 2) : -1;
+    return a && frRead(fr, a + 1, 1) <= 9 && id > 0 && id < 743 && frRead(fr, fr->trainers + 40 * id + 4, 1) != 0xFF ? id : -1;
+}
+
+int frScriptWild(FR *fr, uint32_t script, int *level) {
+    uint32_t a = scriptReach(fr, script, 0xB6); /* setwildbattle species level item */
+    if (level) *level = a ? frRead(fr, a + 3, 1) : 0;
+    return a ? frRead(fr, a + 1, 2) : 0;
+}
+
+/* gTrainers: 40 bytes each, the class at 1, the name at 4, doubleBattle at 0x18; gTrainerClassNames: 13 bytes each. */
+bool frTrainerDouble(FR *fr, int id) { return fr->trainers && id > 0 && id < 743 && frRead(fr, fr->trainers + 40 * id + 0x18, 1); }
+
+void frTrainerName(FR *fr, int id, char out[32]) {
+    char cls[16] = "", name[16] = "";
+    if (fr->trainers && id > 0 && id < 743) {
+        decode(fr, fr->trainerClassNames + 13 * frRead(fr, fr->trainers + 40 * id + 1, 1), 12, cls);
+        decode(fr, fr->trainers + 40 * id + 4, 11, name);
+    }
+    snprintf(out, 32, "%s%s%s", cls, cls[0] ? " " : "", name);
+}
+
+/* A trainer's party: the count at 32 and a pointer at 36 into entries of iv, level and species (u16 each), 8 bytes
+   apiece, or 16 with custom moves (party flag bit 0). */
+int frTrainerParty(FR *fr, int id, int species[6], int levels[6]) {
+    if (!fr->trainers || id <= 0 || id >= 743) return 0;
+    uint32_t t = fr->trainers + 40 * id, party = frRead(fr, t + 36, 4);
+    int n = frRead(fr, t + 32, 1), size = frRead(fr, t, 1) & 1 ? 16 : 8;
+    if (!inROM(party) || n > 6) return 0;
+    for (int i = 0; i < n; i++) levels[i] = frRead(fr, party + size * i + 2, 2), species[i] = frRead(fr, party + size * i + 4, 2);
+    return n;
+}
+
+bool frTrainerBeaten(FR *fr, int id) { return id > 0 && frFlag(fr, 0x500 + id); } /* TRAINER_FLAGS_START */
+
+/* gSpeciesInfo: 28 bytes each: base HP, Attack, Defense, Speed, Sp. Atk, Sp. Def, the two types, then the growth
+   rate at 19. */
+bool frSpeciesInfo(FR *fr, int species, FRSpecies *out) {
+    memset(out, 0, sizeof *out);
+    if (!fr->speciesInfo || species <= 0 || species >= 412) return false;
+    uint32_t a = fr->speciesInfo + 28 * species;
+    int *stats[6] = {&out->hp, &out->attack, &out->defense, &out->speed, &out->spAttack, &out->spDefense};
+    for (int i = 0; i < 6; i++) *stats[i] = frRead(fr, a + i, 1);
+    out->types[0] = frRead(fr, a + 6, 1), out->types[1] = frRead(fr, a + 7, 1);
+    out->growth = frRead(fr, a + 19, 1), out->catchRate = frRead(fr, a + 8, 1), out->expYield = frRead(fr, a + 9, 1);
+    return out->hp > 0;
+}
+
+bool frMoveInfo(FR *fr, int move, FRMove *out) {
+    memset(out, 0, sizeof *out);
+    if (!fr->moveData || move <= 0 || move > 354) return false;
+    uint32_t a = fr->moveData + 12 * move;
+    out->effect = frRead(fr, a, 1), out->power = frRead(fr, a + 1, 1), out->type = frRead(fr, a + 2, 1);
+    out->accuracy = frRead(fr, a + 3, 1), out->pp = frRead(fr, a + 4, 1);
+    decode(fr, fr->moveNames + 13 * move, 12, out->name);
+    return true;
+}
+
+/* sTMHMLearnsets: 8 bytes per species, a bit per TM then HM. */
+bool frCanLearnTM(FR *fr, int species, int tm) {
+    return fr->tmhm && species > 0 && species < 412 && tm >= 0 && tm < 64 && frRead(fr, fr->tmhm + 8 * species + tm / 8, 1) >> (tm % 8) & 1;
+}
+
+/* gLevelUpLearnsets: a pointer per species to u16s of level << 9 | move, ending in 0xFFFF. */
+int frLearnset(FR *fr, int species, int moves[], int levels[], int max) {
+    if (!fr->learnsets || species <= 0 || species >= 412) return 0;
+    uint32_t list = frRead(fr, fr->learnsets + 4 * species, 4);
+    int n = 0;
+    for (int i = 0; inROM(list) && n < max && i < 64; i++) {
+        int entry = frRead(fr, list + 2 * i, 2);
+        if (entry == 0xFFFF) break;
+        moves[n] = entry & 0x1FF, levels[n++] = entry >> 9;
+    }
+    return n;
+}
+
+/* gEvolutionTable: 5 of {method, parameter, target, padding} per species; methods 4 and 8-14 go by level. */
+int frEvolution(FR *fr, int species, int *into) {
+    for (int i = 0; fr->evolutions && species > 0 && species < 412 && i < 5; i++) {
+        uint32_t e = fr->evolutions + 40 * species + 8 * i;
+        int method = frRead(fr, e, 2);
+        if (method == 4 || (method >= 8 && method <= 14)) return *into = frRead(fr, e + 4, 2), frRead(fr, e + 2, 2);
+    }
+    return 0;
+}
+
+uint32_t frExperience(FR *fr, int growth, int level) { /* gExperienceTables[growth][level] */
+    return fr->experience && growth >= 0 && growth < 6 && level >= 0 && level <= 100 ? frRead(fr, fr->experience + 4 * (101 * growth + level), 4) : 0;
+}
+
+/* gPokemonStoragePtr: the box it opens on, then 14 boxes of 30 BoxPokemon (80 bytes, the first 80 of a party one). */
+int frBox(FR *fr) { return frRead(fr, frRead(fr, fr->storage, 4), 1); }
+
+/* sChooseBoxMenu (depositing: which box to put it in): its curBox at 0x244. */
+int frChosenBox(FR *fr) {
+    uint32_t menu = frRead(fr, frSym(fr, "sChooseBoxMenu"), 4);
+    return menu ? frRead(fr, menu + 0x244, 1) : -1;
+}
+
+int frStored(FR *fr, FRStored *out, int max) {
+    uint32_t storage = frRead(fr, fr->storage, 4);
+    int n = 0;
+    if (!inRAM(storage)) return 0;
+    for (int box = 0; box < 14; box++)
+        for (int slot = 0; slot < 30 && n < max; slot++) {
+            uint32_t mon = storage + 4 + 80 * (30 * box + slot);
+            if (!frRead(fr, mon, 4) || !(frRead(fr, mon + 19, 1) & 2)) continue; /* no one there (flags at 19: bit 1, has a species) */
+            FRStored *o = &out[n];
+            memset(o, 0, sizeof *o);
+            o->box = box, o->slot = slot;
+            o->speciesId = speciesOf(fr, mon);
+            if (o->speciesId <= 0 || o->speciesId >= 412 || substruct(fr, mon, 'M', 4) >> 30 & 1) continue; /* an egg */
+            decode(fr, fr->speciesNames + o->speciesId * NAME_SIZE, NAME_SIZE - 1, o->species);
+            FRSpecies sp;
+            frSpeciesInfo(fr, o->speciesId, &sp);
+            uint32_t exp = substruct(fr, mon, 'G', 4);
+            o->level = 1;
+            while (o->level < 100 && frExperience(fr, sp.growth, o->level + 1) <= exp) o->level++;
+            movesOf(fr, mon, o->moves);
+            n++;
+        }
+    return n;
+}
+
+/* A party entry: iv (0-255) and level at 2, species at 4, then (with the custom moves flag) a held item and moves. A
+   trainer's Pokémon without its own moves know the last four they'd have learned by that level. */
+int frTrainerTeam(FR *fr, int id, FRTrainerMon out[6]) {
+    if (!fr->trainers || id <= 0 || id >= 743) return 0;
+    uint32_t t = fr->trainers + 40 * id, party = frRead(fr, t + 36, 4);
+    int flags = frRead(fr, t, 1), n = frRead(fr, t + 32, 1), size = flags & 1 ? 16 : 8;
+    if (!inROM(party) || n > 6) return 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t e = party + size * i;
+        FRTrainerMon *m = &out[i];
+        memset(m, 0, sizeof *m);
+        m->iv = frRead(fr, e, 2) * 31 / 255, m->level = frRead(fr, e + 2, 1), m->species = frRead(fr, e + 4, 2);
+        if (flags & 1) {
+            for (int k = 0; k < 4; k++) m->moves[k] = frRead(fr, e + (flags & 2 ? 8 : 6) + 2 * k, 2);
+            continue;
+        }
+        int moves[64], levels[64], count = frLearnset(fr, m->species, moves, levels, 64), known = 0;
+        for (int k = 0; k < count && levels[k] <= m->level; k++) {
+            bool has = false;
+            for (int j = 0; j < known; j++) has |= m->moves[j] == moves[k];
+            if (has) continue;
+            if (known == 4) memmove(m->moves, m->moves + 1, 3 * sizeof *m->moves), known = 3;
+            m->moves[known++] = moves[k];
+        }
+    }
+    return n;
+}
+
+int frTrainerItems(FR *fr, int id, int items[4]) { /* the items a trainer uses in battle, at 16 */
+    int n = 0;
+    for (int i = 0; fr->trainers && id > 0 && id < 743 && i < 4; i++)
+        if ((items[n] = frRead(fr, fr->trainers + 40 * id + 16 + 2 * i, 2))) n++;
+    return n;
+}
+
+void frMenuCursor(FR *fr, int *cursor, int *count) {
+    *cursor = (int8_t)frRead(fr, fr->menu + 2, 1);
+    *count = (int8_t)frRead(fr, fr->menu + 4, 1) + 1;
+}
+
+/* Which of the menus the bot works through is up, by the task running it, and where its cursor is. sMenu (menu.c's):
+   left, top, then the cursor at 2 and the last row at 4. sPartyMenuInternal: the actions at 15, their count at 23. */
+int frMenu(FR *fr, FRMenu *out) {
+    memset(out, 0, sizeof *out);
+    for (int m = FR_MENU_START; m <= FR_MENU_REPLACE_MOVE && !out->menu; m++)
+        if (findTask(fr, fr->menuTasks[m]) >= 0) out->menu = m;
+    out->cursor = (int8_t)frRead(fr, fr->menu + 2, 1);
+    out->count = (int8_t)frRead(fr, fr->menu + 4, 1) + 1;
+    if (out->menu == FR_MENU_START) {
+        out->cursor = frRead(fr, fr->startCursor, 1);
+        out->count = frRead(fr, fr->startCount, 1);
+        for (int i = 0; i < out->count && i < 9; i++) out->items[i] = frRead(fr, fr->startOrder + i, 1);
+    } else if (out->menu == FR_MENU_PARTY) { /* gPartyMenu.action 8: SWITCH picked, choosing where to with slotId2 */
+        out->switching = frRead(fr, fr->partyMenu + 11, 1) == 8;
+        out->cursor = out->switching ? (int8_t)frRead(fr, fr->partyMenu + 10, 1) : frPartyCursor(fr);
+    } else if (out->menu == FR_MENU_PARTY_ACTIONS) {
+        uint32_t internal = frRead(fr, fr->partyInternal, 4);
+        out->count = inRAM(internal) ? frRead(fr, internal + 23, 1) : 0;
+        for (int i = 0; i < out->count && i < 9; i++) out->items[i] = frRead(fr, internal + 15 + i, 1);
+    } else if (out->menu == FR_MENU_BOXES) {
+        out->area = frRead(fr, fr->boxArea, 1);
+        out->cursor = frRead(fr, fr->boxSlot, 1);
+    } else if (out->menu == FR_MENU_FORGET_MOVE)
+        out->cursor = frRead(fr, fr->forgetCursor, 1);
+    else if (out->menu == FR_MENU_TM_CASE) { /* a ListMenu in its task's data: the template (24 bytes), then the scroll and the row */
+        int list = findTask(fr, fr->listMenuTask);
+        uint32_t data = fr->tasks + 0x28 * list + 8;
+        out->cursor = list >= 0 ? frRead(fr, data + 24, 2) + frRead(fr, data + 26, 2) : 0;
+    }
+    uint32_t screen = frRead(fr, fr->main + 4, 4) & ~1u; /* the party screen, opening or up, whatever it's doing */
+    if (screen == fr->partyMenuCallback || screen == fr->partyMenuInit || out->menu == FR_MENU_PARTY || out->menu == FR_MENU_PARTY_ACTIONS)
+        out->battle = (frRead(fr, fr->partyMenu + 8, 1) & 15) == 1; /* gPartyMenu.menuType: PARTY_MENU_TYPE_IN_BATTLE */
+    return out->menu;
+}
+
+int frOpponent(FR *fr) { return frRead(fr, fr->opponent, 2); }
+
+/* An item ball runs finditem: setorcopyvar (0x1A) VAR_0x8000 (00 80), the item. */
+int frScriptItem(FR *fr, uint32_t script) {
+    if (!inROM(script) || frRead(fr, script, 1) != 0x1A || frRead(fr, script + 1, 2) != 0x8000) return -1;
+    return frRead(fr, script + 3, 2);
+}
+
+void frItemName(FR *fr, int item, char out[16]) {
+    out[0] = 0;
+    if (fr->items && item > 0 && item < 375) decode(fr, fr->items + 44 * item, 13, out);
+}
+
+void frSeed(FR *fr, uint32_t seed) { frWrite(fr, fr->rng, seed, 4); }
+
+int frPartyCursor(FR *fr) { return (int8_t)frRead(fr, fr->partyMenu + 9, 1); } /* gPartyMenu.slotId, after two pointers and a bitfield */
+
+bool frBootNewGame(FR *fr, int maxFrames, void (*each)(FR *, void *), void *context) {
+    long start = fr->frames;
+    for (int tap = 0; fr->frames - start < maxFrames; tap++) {
+        FRState s;
+        frState(fr, &s);
+        if (s.overworld) {
+            frTap(fr, FR_B); /* closes the start menu if a START press landed on arrival */
+            frRun(fr, 0, 60);
+            return true;
+        }
+        /* A gets through the title, menus and Oak's speech (naming the player and rival AAAAAAA); START jumps the
+           naming keyboard to OK. */
+        frTap(fr, tap % 16 == 15 ? FR_START : FR_A);
+        if (each) each(fr, context);
+    }
+    return false;
+}
+
+bool frSaveState(FR *fr, const char *path) {
+    struct VFile *vf = VFileOpen(path, O_CREAT | O_TRUNC | O_RDWR);
+    if (!vf) return false;
+    bool ok = mCoreSaveStateNamed(fr->core, vf, SAVESTATE_SAVEDATA | SAVESTATE_RTC);
+    vf->close(vf);
+    return ok;
+}
+
+bool frLoadState(FR *fr, const char *path) {
+    struct VFile *vf = VFileOpen(path, O_RDONLY);
+    if (!vf) return false;
+    bool ok = mCoreLoadStateNamed(fr->core, vf, SAVESTATE_SAVEDATA | SAVESTATE_RTC);
+    vf->close(vf);
+    return ok;
+}
+
+#pragma mark Pictures
+
+/* The screen, scaled up with hard pixel edges. mGBA's 32-bit pixels are R, G, B, unused. */
+static CGImageRef screen(FR *fr, int scale) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, fr->video, WIDTH * HEIGHT * 4, NULL);
+    CGImageRef raw = CGImageCreate(WIDTH, HEIGHT, 8, 32, WIDTH * 4, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast, data, NULL, false, kCGRenderingIntentDefault);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, WIDTH * scale, HEIGHT * scale, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, WIDTH * scale, HEIGHT * scale), raw);
+    CGImageRef image = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGImageRelease(raw);
+    CGDataProviderRelease(data);
+    CGColorSpaceRelease(cs);
+    return image;
+}
+
+static CGImageDestinationRef destination(const char *path, CFStringRef type, size_t count) {
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+    CGImageDestinationRef d = CGImageDestinationCreateWithURL(url, type, count, NULL);
+    CFRelease(url);
+    return d;
+}
+
+bool frScreenshot(FR *fr, const char *path) {
+    CGImageDestinationRef d = destination(path, CFSTR("public.png"), 1);
+    if (!d) return false;
+    CGImageRef image = screen(fr, 2);
+    CGImageDestinationAddImage(d, image, NULL);
+    bool ok = CGImageDestinationFinalize(d);
+    CGImageRelease(image);
+    CFRelease(d);
+    return ok;
+}
+
+struct FRGif {
+    char *path;
+    int scale;
+    CFMutableArrayRef frames, delays;
+};
+
+FRGif *frGifOpen(const char *path, int scale) {
+    FRGif *g = calloc(1, sizeof *g);
+    g->path = strdup(path);
+    g->scale = scale;
+    g->frames = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    g->delays = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    return g;
+}
+
+void frGifAdd(FRGif *g, FR *fr, double delay) {
+    CGImageRef image = screen(fr, g->scale);
+    CFArrayAppendValue(g->frames, image);
+    CGImageRelease(image);
+    CFNumberRef d = CFNumberCreate(NULL, kCFNumberDoubleType, &delay);
+    CFArrayAppendValue(g->delays, d);
+    CFRelease(d);
+}
+
+/* Written all at once at the end, since a GIF needs its frame count up front. */
+bool frGifClose(FRGif *g) {
+    CFIndex n = CFArrayGetCount(g->frames);
+    CGImageDestinationRef d = n ? destination(g->path, CFSTR("com.compuserve.gif"), (size_t)n) : NULL;
+    bool ok = false;
+    if (d) {
+        int forever = 0;
+        CFNumberRef loop = CFNumberCreate(NULL, kCFNumberIntType, &forever);
+        const void *lk[] = {kCGImagePropertyGIFLoopCount}, *lv[] = {loop};
+        CFDictionaryRef gifLoop = CFDictionaryCreate(NULL, lk, lv, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        const void *fk[] = {kCGImagePropertyGIFDictionary}, *fv[] = {gifLoop};
+        CFDictionaryRef fileProps = CFDictionaryCreate(NULL, fk, fv, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CGImageDestinationSetProperties(d, fileProps);
+        for (CFIndex i = 0; i < n; i++) {
+            const void *dk[] = {kCGImagePropertyGIFDelayTime}, *dv[] = {CFArrayGetValueAtIndex(g->delays, i)};
+            CFDictionaryRef gifDelay = CFDictionaryCreate(NULL, dk, dv, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            const void *pk[] = {kCGImagePropertyGIFDictionary}, *pv[] = {gifDelay};
+            CFDictionaryRef props = CFDictionaryCreate(NULL, pk, pv, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            CGImageDestinationAddImage(d, (CGImageRef)CFArrayGetValueAtIndex(g->frames, i), props);
+            CFRelease(props);
+            CFRelease(gifDelay);
+        }
+        ok = CGImageDestinationFinalize(d);
+        CFRelease(fileProps);
+        CFRelease(gifLoop);
+        CFRelease(loop);
+        CFRelease(d);
+    }
+    CFRelease(g->frames);
+    CFRelease(g->delays);
+    free(g->path);
+    free(g);
+    return ok;
+}

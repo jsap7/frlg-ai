@@ -1,0 +1,293 @@
+// fr.h: Pokémon FireRed (US 1.0) running headless in mGBA, driven from code.
+// Reads the game's memory by symbol name (data/pokefirered.sym, from the pret/pokefirered decomp).
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Buttons, as bits for frRun. */
+enum {
+    FR_A = 1 << 0, FR_B = 1 << 1, FR_SELECT = 1 << 2, FR_START = 1 << 3,
+    FR_RIGHT = 1 << 4, FR_LEFT = 1 << 5, FR_UP = 1 << 6, FR_DOWN = 1 << 7,
+    FR_R = 1 << 8, FR_L = 1 << 9,
+};
+
+typedef struct FR FR;
+
+typedef struct {
+    char nickname[11], species[13];
+    int speciesId, level, hp, maxHp;
+    int moves[4];
+} FRMon;
+
+typedef struct {
+    bool overworld;    /* on the field (which includes field dialogue), not in a menu screen or battle */
+    bool locked;       /* a cutscene or dialogue has the controls */
+    bool battle, bag;  /* in a battle; the bag screen is open */
+    bool partyMenu;    /* the party screen is open (in battle: choosing who goes out next) */
+    bool evolving;     /* the evolution scene is playing */
+    bool whiteout;     /* blacking out: every Pokémon fainted, back to the last Pokémon Center */
+    bool surfing;      /* on the water (gPlayerAvatar.flags bit 3) */
+    bool forced;       /* being carried along (spinning floor, a current): bit 6 */
+    bool naming;       /* the naming keyboard is up (a nickname for a Pokémon just received) */
+    int x, y;          /* tile position on the current map */
+    int mapGroup, mapNum;
+    char player[8];
+    int badges;        /* bit i: badge i + 1 */
+    int hours, minutes, seconds;
+    int partyCount;
+    FRMon party[6];
+} FRState;
+
+FR *frOpen(const char *rom, const char *symbols); /* NULL if either won't load */
+void frClose(FR *fr);
+uint32_t frSym(FR *fr, const char *name);         /* a symbol's address, 0 if unknown */
+uint32_t frRead(FR *fr, uint32_t address, int bytes);
+void frWrite(FR *fr, uint32_t address, uint32_t value, int bytes); /* for tests: setting up a situation by hand */
+void frReset(FR *fr);                             /* power off and on */
+const uint32_t *frPixels(FR *fr);                 /* the 240 x 160 screen, one R, G, B, unused byte each */
+void frRun(FR *fr, uint32_t keys, int frames);    /* holds keys for that many frames */
+void frTap(FR *fr, uint32_t keys);                /* a short press and release */
+long frFrames(FR *fr);
+void frState(FR *fr, FRState *out);
+/* The current map, from memory: walls from the live map grid, plus its doors, trigger tiles and people.
+   Coordinates are tiles, (0, 0) at the map's top left, the same ones FRState.x and .y use. */
+enum { FR_MAX_EVENTS = 64 };
+/* A movement type (an object template's) that never leaves its tile: none, looking around, facing one way or turning
+   between some. Wanderers and walkers (2-6, 25 up) do. */
+static inline bool frStanding(int movement) { return movement <= 1 || (movement >= 7 && movement <= 10) || (movement >= 13 && movement <= 24); }
+
+/* Water you can't surf: fast water (the Sevii seas), waterfalls and currents (Seafoam) push you along or turn you back. */
+static inline bool frRough(int behavior) { return behavior == 0x11 || behavior == 0x13 || (behavior >= 0x50 && behavior <= 0x53); }
+
+/* Whether a step between two tiles' elevations is allowed (the game's IsElevationMismatchAt): one of them at 0 or 15,
+   or the same level. Also who you can talk to: someone on a level of their own is out of reach from another. */
+static inline bool frLevels(int a, int b) { return a == 0 || b == 0 || a == 15 || b == 15 || a == b; }
+
+typedef struct {
+    int group, num, width, height;
+    char name[24];
+    uint8_t wall[128 * 128]; /* [y * width + x]: 1 where the map grid's collision bits block walking */
+    uint16_t behavior[128 * 128]; /* each tile's metatile behavior: FR_GRASS, the FR_LEDGE_* codes... */
+    uint8_t water[128 * 128];     /* 1 where you'd need Surf */
+    uint8_t elevation[128 * 128]; /* the grid's bits 12-15: 3 for most ground, 1 water, 4 raised platforms; 0 (stairs, slopes)
+                                     and 15 join any level (see frLevels) */
+    uint8_t terrain[128 * 128];   /* the metatile's terrain attribute: 2 is water you can start surfing onto */
+    bool surf;                    /* (set by whoever plans on it) water counts as a way: Surf can be used, or the player's on it */
+    int warpCount, coordCount, templateCount, liveCount, signCount;
+    struct { int x, y, group, num, warp; } warps[FR_MAX_EVENTS];          /* doors, stairs and mats, and where they go (warp: the
+                                                                             destination's door with this index) */
+    struct { int x, y; bool active; uint32_t script; } coords[FR_MAX_EVENTS]; /* tiles that start a script when stepped on
+                                                                             (if active: while a story variable says so) */
+    struct { int x, y, localId, flag; uint32_t script; int trainerType, movement; } templates[FR_MAX_EVENTS]; /* the map's people
+                                                                                  and items as placed; hidden while their flag is
+                                                                                  set; trainerType: nonzero for trainers;
+                                                                                  movement: how they move (frStanding) */
+    struct { int x, y, localId; } live[64];                               /* who's there now, not counting the player; the game
+                                                                             only spawns people near the camera */
+    struct { int x, y, kind; uint32_t script; } signs[FR_MAX_EVENTS];     /* things you face and press A at (signs, PCs); kind 1:
+                                                                             only from below; 7: a hidden item */
+} FRMap;
+bool frMap(FR *fr, FRMap *map);
+bool frMapAt(FR *fr, int group, int num, FRMap *map); /* any map as the ROM lays it out: no one live, and nothing the
+                                                          game has changed since */
+void frMapOnLoad(FR *fr, FRMap *map, void (^tested)(int flag)); /* ...with its ON_LOAD script's tile changes made, as they'd be
+                                                                  on arriving now (Silph's card-key doors); tested: each flag
+                                                                  the script looks at */
+enum { FR_GRASS = 0x02, FR_LEDGE_EAST = 0x38, FR_LEDGE_WEST = 0x39, FR_LEDGE_NORTH = 0x3A, FR_LEDGE_SOUTH = 0x3B }; /* behaviors: hop a ledge only its way */
+/* Tiles whose edge is a wall on some sides (behaviors 0x30-0x37: a cliff's rim, a fence's end): the sides, as bits by the
+   bot's directions (1 south, 2 north, 4 west, 8 east). Stepping from a tile one way needs that side of it open, and the
+   other side of the tile stepped onto. */
+static inline int frShutSides(int behavior) {
+    static const int sides[8] = {8, 4, 2, 1, 2 | 8, 2 | 4, 1 | 8, 1 | 4};
+    return behavior >= 0x30 && behavior <= 0x37 ? sides[behavior - 0x30] : 0;
+}
+static inline bool frCanStep(int fromBehavior, int toBehavior, int way) { /* way: 0 south, 1 north, 2 west, 3 east */
+    static const int back[4] = {1, 0, 3, 2};
+    return !(frShutSides(fromBehavior) >> way & 1) && !(frShutSides(toBehavior) >> back[way] & 1);
+}
+/* Spinning floor (the Rocket Hideout, Viridian Gym): stepping on it carries you its way (as the bot's directions: 0
+   south, 1 north, 2 west, 3 east), turning on the next spinning tile, until a stop tile or something in the way.
+   frSpinWay: -1 for any other tile. frSpinLanding: where a ride starting on (x, y) ends; blocked says what's in the way. */
+enum { FR_SPIN_STOP = 0x58 };
+static inline int frSpinWay(int behavior) { return behavior == 0x54 ? 3 : behavior == 0x55 ? 2 : behavior == 0x56 ? 1 : behavior == 0x57 ? 0 : -1; }
+static inline void frSpinLanding(const FRMap *m, int x, int y, bool (^blocked)(int x, int y), int *lx, int *ly) {
+    static const int dx[4] = {0, 0, -1, 1}, dy[4] = {1, -1, 0, 0};
+    int way = frSpinWay(m->behavior[y * m->width + x]);
+    for (int steps = 0; way >= 0 && steps < 256; steps++) {
+        int nx = x + dx[way], ny = y + dy[way];
+        if (nx < 0 || ny < 0 || nx >= m->width || ny >= m->height || blocked(nx, ny)) break;
+        x = nx, y = ny;
+        int behavior = m->behavior[y * m->width + x];
+        if (behavior == FR_SPIN_STOP) break;
+        if (frSpinWay(behavior) >= 0) way = frSpinWay(behavior);
+    }
+    *lx = x, *ly = y;
+}
+bool frSurfable(FR *fr, int behavior); /* water you'd need Surf for */
+bool frCounter(FR *fr, int behavior);  /* a shop or Pokémon Center counter, which you can talk across */
+bool frIsPC(FR *fr, int behavior);     /* a Pokémon Center's PC: face it and press A */
+
+/* The world, from the map headers in ROM: any map's doors and edge connections, so routes can span maps.
+   A map's label is its header's name in the decomp, such as "ViridianCity_Mart". */
+enum { FR_SOUTH = 1, FR_NORTH, FR_WEST, FR_EAST }; /* connection directions */
+typedef struct {
+    bool edge;      /* walk off the map's edge (dir, with the neighbor starting at offset along it) or through a door (x, y) */
+    int x, y, dir, offset, group, num;
+    int warp;       /* a door's arrival: the destination's door with this index */
+} FRExit;
+int frExits(FR *fr, int group, int num, FRExit *out, int max); /* a door with group -1 leads back where you came from */
+bool frDynamicWarp(FR *fr, int *group, int *num, int *x, int *y); /* ...which is here, arriving at (x, y) */
+bool frMapSize(FR *fr, int group, int num, int *width, int *height);
+const char *frMapLabel(FR *fr, int group, int num);
+bool frFindMap(FR *fr, const char *label, int *group, int *num);
+const char *frSymName(FR *fr, uint32_t address); /* the symbol at exactly that address, or NULL */
+
+int frItemId(FR *fr, const char *name); /* by its in-game name, e.g. "OAK'S PARCEL"; -1 if none */
+bool frHasItem(FR *fr, int item);
+bool frFlag(FR *fr, int flag);         /* a story flag: */
+int frVar(FR *fr, int var);            /* a story variable, 0x4000 and up */
+enum { FR_FLAG_GOT_POKEMON = 0x828, FR_FLAG_GOT_POKEDEX = 0x829 };
+int frItemCount(FR *fr, int item);     /* how many, over every bag pocket (quantities are stored encrypted) */
+int frMoney(FR *fr);
+bool frBagCursor(FR *fr, int *pocket, int *index); /* while the bag screen is open: the pocket (0 items, 1 key items,
+                                                       2 Poké Balls) and the highlighted slot in it */
+int frBagSlot(FR *fr, int pocket, int item);       /* where an item sits in a pocket, or -1 */
+int frItemPrice(FR *fr, int item);
+
+/* A Poké Mart's screens, read from the game's running tasks: BUY / SELL / SEE YA, the list of what's for sale (row:
+   its cursor), and the quantity box (quantity: what it shows). Messages and YES / NO in between count as none. */
+enum { FR_SHOP_NONE, FR_SHOP_MENU, FR_SHOP_LIST, FR_SHOP_QUANTITY };
+typedef struct {
+    int phase, row, quantity;
+    int itemCount, items[16];
+} FRShop;
+int frShop(FR *fr, FRShop *shop); /* the phase */
+
+/* The Pokédex, by national number (the same as the species number for the first 251). */
+int frNational(FR *fr, int species);
+bool frOwned(FR *fr, int national);
+bool frSeen(FR *fr, int national);
+void frSpeciesName(FR *fr, int species, char out[13]);
+bool frMonIcon(FR *fr, int species, int frame, uint32_t out[32 * 32]); /* its party-menu icon (two frames), 32 x 32,
+                                                                          R, G, B, A bytes each, clear around it */
+
+/* Species and moves, from the ROM's tables. */
+typedef struct { int hp, attack, defense, speed, spAttack, spDefense, types[2], growth, catchRate, expYield; } FRSpecies; /* base
+                                                                                                                stats */
+bool frSpeciesInfo(FR *fr, int species, FRSpecies *out);
+typedef struct { int effect, power, type, accuracy, pp; char name[13]; } FRMove;
+bool frMoveInfo(FR *fr, int move, FRMove *out);
+int frLearnset(FR *fr, int species, int moves[], int levels[], int max); /* what leveling up teaches it, in order */
+int frEvolution(FR *fr, int species, int *into);   /* the level it evolves at by leveling up (into what), 0 if it doesn't */
+uint32_t frExperience(FR *fr, int growth, int level); /* the total EXP a Pokémon of that growth rate has at that level */
+
+/* The PC's 14 boxes of 30. */
+typedef struct {
+    int box, slot, speciesId, level, moves[4];
+    char species[13];
+} FRStored;
+int frStored(FR *fr, FRStored *out, int max); /* everyone stored, box by box */
+int frBox(FR *fr);                            /* the box the PC opens on */
+int frChosenBox(FR *fr);                      /* depositing: the box the chooser shows */
+
+/* Wild encounters, from the ROM's tables: what lives where, and how often. */
+enum { FR_LAND, FR_WATER, FR_ROCK_SMASH, FR_FISHING };
+typedef struct {
+    int species, minLevel, maxLevel, percent; /* the chance a given encounter there is this species */
+} FRWild;
+int frWild(FR *fr, int group, int num, int habitat, FRWild *out, int max); /* species merged; 0 if none */
+
+/* A single battle, from memory. Battler 0 is yours, battler 1 the opponent's. */
+enum { FR_WATCHING, FR_CHOOSE_ACTION, FR_CHOOSE_MOVE, FR_LEARN_MOVE, FR_STOP_LEARNING, FR_CHOOSE_TARGET }; /* learning: "Make it
+                                                       forget another move?" and "Stop learning it?"; target: which foe (doubles) */
+typedef struct {
+    char name[11];
+    int species, level, hp, maxHp, attack, defense, speed, spAttack, spDefense, types[2];
+    int stages[8];                                     /* stat stages, 6 = unchanged: HP, Atk, Def, Speed, SpAtk, SpDef, Acc, Evasion */
+    int moves[4], pp[4], power[4], moveType[4], accuracy[4];
+    char moveNames[4][13];
+    int disabled; /* a move Disable has shut off, 0 if none */
+} FRBattler;
+typedef struct {
+    bool active, trainer, doubles; /* doubles: mon[0] is whichever of yours is choosing, mon[1] the first of theirs standing */
+    bool ghost;                    /* Pokémon Tower's ghosts: without the Silph Scope, nothing works on them */
+    bool once;                     /* a wild battle that won't come again: a legendary, Snorlax, the Power Plant's Electrode */
+    bool safari;                   /* the Safari Zone's: the menu is BALL, BAIT, ROCK, RUN (in FIGHT, BAG, POKéMON, RUN's places) */
+    int eating;                    /* ...turns the bait has left; */
+    bool fleeing;                  /* ...and the wild one has already chosen to run once this turn's done */
+    int phase;                    /* what the game is waiting for: FR_CHOOSE_ACTION (FIGHT, BAG...), FR_CHOOSE_MOVE, or nothing */
+    int actionCursor, moveCursor; /* 0 1 / 2 3, left to right then top to bottom */
+    int outcome;                  /* 1 won, 2 lost, 0 not over */
+    FRBattler mon[2];
+    int partySlot, foeSlot;       /* yours: its party slot; and the foe's in its party (while the battle's party screen is
+                                     open, the game keeps the party in that screen's order instead: the one out first) */
+} FRBattle;
+bool frBattle(FR *fr, FRBattle *battle); /* false outside a battle, or with a menu up over one (the battlers are still read) */
+int frLearner(FR *fr, int *move);        /* a level-up's new move in battle: the party slot learning it, and the move */
+int frPartyCursor(FR *fr); /* while the party screen is open: the highlighted slot */
+uint32_t frBattlerStatus(FR *fr, int battler); /* its status: sleep turns left in bits 0-2, then poison, burn, freeze,
+                                                  paralysis, bad poison (bits 3-7) */
+
+/* The menus the bot works through, by which is up: */
+enum {
+    FR_MENU_NONE,
+    FR_MENU_START,         /* START's menu: items are FR_START_... in order */
+    FR_MENU_PARTY,         /* the party screen, choosing a Pokémon (cursor: its slot); battle: from a battle */
+    FR_MENU_PARTY_ACTIONS, /* ...and what to do with it: items are FR_ACTION_... */
+    FR_MENU_CHOICE,        /* a script's list of choices ("Which PC should be accessed?") */
+    FR_MENU_PC,            /* the storage system's: WITHDRAW, DEPOSIT, MOVE, MOVE ITEMS, SEE YA! */
+    FR_MENU_BOXES,         /* the box screen: area 0 the box (cursor: its slot, 6 across), 1 the party (cursor: its slot) */
+    FR_MENU_BOX_ACTIONS,   /* a Pokémon picked there: STORE or WITHDRAW, SUMMARY, MARK, RELEASE, CANCEL */
+    FR_MENU_BOX_DEPOSIT,   /* "Deposit in which BOX?" */
+    FR_MENU_BOX_EXIT,      /* "Continue BOX operations?" YES / NO */
+    FR_MENU_FORGET_MOVE,   /* picking a move to forget (cursor 4: the new one) */
+    FR_MENU_BAG,           /* the bag (frBagCursor says where) */
+    FR_MENU_ITEM_ACTIONS,  /* an item picked in it, from the field: USE first */
+    FR_MENU_TM_CASE,       /* the TM Case's list (HMs first, then TMs, by number) */
+    FR_MENU_TM_ACTIONS,    /* a TM or HM picked there: USE, GIVE, EXIT */
+    FR_MENU_REPLACE_MOVE,  /* teaching one: "Should a move be deleted and replaced with X?" YES / NO */
+};
+enum { FR_START_POKEDEX, FR_START_POKEMON, FR_START_BAG }; /* START menu items */
+bool frCanLearnTM(FR *fr, int species, int tm); /* tm: 0 for TM01 ... 49 for TM50, 50 for HM01 ... */
+enum { FR_ACTION_SUMMARY, FR_ACTION_SWITCH, FR_ACTION_CANCEL };  /* party actions */
+typedef struct {
+    int menu, cursor, count, items[9];
+    int area;    /* the box screen's */
+    bool battle;    /* the party screen (up whether or not one of these is): opened in a battle */
+    bool switching; /* ...SWITCH is picked: the cursor is choosing who to swap with */
+} FRMenu;
+int frMenu(FR *fr, FRMenu *out); /* returns the menu */
+void frMenuCursor(FR *fr, int *cursor, int *count); /* the standard menu's (sMenu): its highlighted row and how many rows, for
+                                                        menus no task names (an elevator's floors) */
+int frEnemyParty(FR *fr, FRMon out[6]); /* in battle: the other side's whole team; returns how many */
+
+/* Trainers, by their id in gTrainers (a trainer's object runs a script with a trainerbattle command naming it). */
+int frTrainerId(FR *fr, uint32_t script);              /* -1 if the script starts no trainer battle (its trainerbattle command) */
+int frScriptTrainer(FR *fr, uint32_t script); /* the trainer a script would battle now, following its branches on the game's
+                                                 flags and vars as they stand (a rival's, by your starter); -1 if none */
+int frScriptWild(FR *fr, uint32_t script, int *level); /* ...the species it would start a scripted wild battle with (Snorlax's,
+                                                          once woken), 0 if none */
+void frTrainerName(FR *fr, int trainer, char out[32]); /* "BUG CATCHER RICK" */
+bool frTrainerBeaten(FR *fr, int trainer);
+bool frTrainerDouble(FR *fr, int trainer); /* a double battle (two of theirs out at once, and two of yours) */
+int frTrainerParty(FR *fr, int trainer, int species[6], int levels[6]); /* their team, as the game data has it */
+typedef struct { int species, level, iv, moves[4]; } FRTrainerMon; /* iv: 0-31, for every stat */
+int frTrainerTeam(FR *fr, int trainer, FRTrainerMon out[6]);   /* ...with their moves */
+int frTrainerItems(FR *fr, int trainer, int items[4]);         /* the items they use in battle (Potions...) */
+int frOpponent(FR *fr);                                /* in a trainer battle: whose */
+int frScriptItem(FR *fr, uint32_t script);             /* an item ball's item, -1 if the script isn't one */
+void frItemName(FR *fr, int item, char out[16]);
+void frSeed(FR *fr, uint32_t seed);                    /* the game's random number state: runs from one save diverge */
+double frTypeEffect(FR *fr, int moveType, int type1, int type2); /* 0, 0.25 ... 4 */
+const char *frTypeName(FR *fr, int type);
+
+bool frBootNewGame(FR *fr, int maxFrames, void (*each)(FR *, void *), void *context); /* title screen to the bedroom; each runs after every press */
+bool frSaveState(FR *fr, const char *path);
+bool frLoadState(FR *fr, const char *path);
+bool frScreenshot(FR *fr, const char *path);      /* PNG */
+
+/* An animated GIF of the screen, one frame per frGifAdd. */
+typedef struct FRGif FRGif;
+FRGif *frGifOpen(const char *path, int scale);
+void frGifAdd(FRGif *gif, FR *fr, double delay);
+bool frGifClose(FRGif *gif);

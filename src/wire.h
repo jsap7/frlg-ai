@@ -1,0 +1,26 @@
+// wire.h: how ./fr serve (playing the runs on one Mac) and ./fr watch --remote (showing them on another) talk, over a
+// Unix socket on the serving Mac that the viewer reaches through ssh. Each message is a type byte, a little-endian u32
+// length, and that many bytes. Both ends are the same build, so snapshots travel as their raw structs.
+//   serve to watch: 'H' hello: WireHello
+//                   'V' a run's snapshot up to its map: the run's index (u8), then zlib
+//                   'M' that run's map: index, then zlib(FRMap); only for the run being watched up close
+//                   'P' its screen: index, its frame number (i64), then zlib(240 x 160 x u16 RGB555, each XORed with
+//                       the last one sent for that run), whenever the run has a new frame
+//                   'E' the feed, newest first: zlib(FleetEvent[n])
+//                   'L' the lessons file
+//   watch to serve: 'F' the run open up close (i32, -1: none), 'S' speed (i32), 'Z' paused (i32), 'N' new game (i32 run)
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+enum { WIRE_VERSION = 6 };
+typedef struct {
+    uint32_t version, runs, viewSize, speed, paused;
+    char host[64];
+} WireHello;
+
+bool wireSend(int fd, char type, const void *data, uint32_t length);
+bool wireReceive(int fd, char *type, void **data, uint32_t *length); /* data is malloc'd; free it */
+
+/* ./fr serve: plays `runs` runs here and streams them to whoever connects to `socket`, until killed. */
+int fleetServe(int runs, int speed, const char *roms[2], const char *socket, const char *lessons);

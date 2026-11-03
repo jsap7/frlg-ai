@@ -1,0 +1,2218 @@
+// bot.c: see bot.h. Each decision looks at the game's memory and picks one press:
+//   title screen, menus, naming keyboard: A (START now and then, which jumps the keyboard to OK)
+//   in battle, when the game wants a choice: FIGHT, then the move with the most expected damage; otherwise B to
+//   read on
+//   a cutscene or dialogue has the controls: A to read on and say YES; once it has a Pokémon, B to say NO to a nickname
+//   free to walk: plan a route over the map's walkable tiles to the next goal and take one step along it
+// The opening, by where it is: upstairs, the stairs; downstairs, the front door; in town, the tiles at the north
+// exit that make Professor Oak stop you; in his lab, the Poké Ball for the chosen starter, then the way out, where
+// the rival picks a fight. After that, errands: a destination (a map, by its label in the decomp) and maybe
+// someone to talk to there, reached by planning across the world's doors and map edges.
+#include "bot.h"
+#include "world.h"
+#include <ctype.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *NAMES[] = {"Bulbasaur", "Squirtle", "Charmander"};
+static const char *SCRIPTS[] = {"PalletTown_ProfessorOaksLab_EventScript_BulbasaurBall", "PalletTown_ProfessorOaksLab_EventScript_SquirtleBall",
+                                "PalletTown_ProfessorOaksLab_EventScript_CharmanderBall"};
+static const int DX[4] = {0, 0, -1, 1}, DY[4] = {1, -1, 0, 0};
+static const uint32_t KEY[4] = {FR_DOWN, FR_UP, FR_LEFT, FR_RIGHT};
+static const char *DIR[4] = {"down", "up", "left", "right"};
+
+const char *botStarterName(int starter) { return NAMES[starter]; }
+
+const char *botMissionName(int mission) { return (const char *[]){"starter", "rival", "viridian", "parcel", "catch", "brock", "play"}[mission]; }
+
+static void lessonKey(const Bot *b, char key[48]) { /* "play.charmander" */
+    int n = snprintf(key, 48, "%s.", botMissionName(b->mission));
+    for (const char *c = NAMES[b->starter]; *c && n < 47; c++) key[n++] = tolower(*c);
+    key[n] = 0;
+}
+
+/* A lessons line: "play.charmander 3 2 50 35": runs so far, levels to train past each gym's and trainer's mark, the HP
+   (in percent) to go heal at and to run from a wild battle at. */
+typedef struct { char key[48]; int runs, trainBonus, healAt, runAt; } Lesson;
+
+static bool readLesson(const char *line, Lesson *l) {
+    l->healAt = 40, l->runAt = 25;
+    return sscanf(line, "%47s %d %d %d %d", l->key, &l->runs, &l->trainBonus, &l->healAt, &l->runAt) >= 3 && strchr(l->key, '.');
+}
+
+void botRecall(Bot *b, const char *path) {
+    FILE *f = fopen(path, "r");
+    char line[128], key[48];
+    Lesson l;
+    lessonKey(b, key);
+    while (f && fgets(line, sizeof line, f))
+        if (readLesson(line, &l) && !strcmp(l.key, key)) {
+            b->run = l.runs + 1;
+            if (l.trainBonus > b->trainBonus) b->trainBonus = l.trainBonus;
+            if (l.healAt > b->healAt) b->healAt = l.healAt;
+            if (l.runAt > b->runAt) b->runAt = l.runAt;
+        }
+    if (f) fclose(f);
+}
+
+/* Rewrites its own line and keeps the others. Runs played side by side each add theirs: the count goes up by one and
+   the lessons only ever get stricter. */
+void botRemember(const Bot *b, const char *path) {
+    char lines[32][128], key[48];
+    int n = 0;
+    Lesson mine = {"", b->run, b->trainBonus, b->healAt, b->runAt}, l;
+    lessonKey(b, key);
+    FILE *f = fopen(path, "r");
+    while (f && n < 31 && fgets(lines[n], sizeof lines[n], f)) {
+        if (!readLesson(lines[n], &l)) continue; /* an old or broken line */
+        if (strcmp(l.key, key)) {
+            n++;
+            continue;
+        }
+        if (l.runs + 1 > mine.runs) mine.runs = l.runs + 1;
+        if (l.trainBonus > mine.trainBonus) mine.trainBonus = l.trainBonus;
+        if (l.healAt > mine.healAt) mine.healAt = l.healAt;
+        if (l.runAt > mine.runAt) mine.runAt = l.runAt;
+    }
+    if (f) fclose(f);
+    snprintf(lines[n++], sizeof lines[0], "%s %d %d %d %d\n", key, mine.runs, mine.trainBonus, mine.healAt, mine.runAt);
+    if ((f = fopen(path, "w"))) {
+        for (int i = 0; i < n; i++) fputs(lines[i], f);
+        fclose(f);
+    }
+}
+
+void botInit(Bot *b, int starter, int mission) {
+    memset(b, 0, sizeof *b);
+    b->starter = starter;
+    b->mission = mission;
+    b->startOwned = b->huntMap = -1;
+    b->todoAt = -100000, b->healShopAt = -30 * 3600;
+    b->run = 1;
+    b->healAt = 40, b->runAt = 25;
+    b->lastMap = b->facing = -1;
+    snprintf(b->goal, sizeof b->goal, "Start the game");
+}
+
+static void because(Bot *b, const char *format, ...) {
+    va_list a;
+    va_start(a, format);
+    vsnprintf(b->why, sizeof b->why, format, a);
+    va_end(a);
+}
+
+static int press(Bot *b, uint32_t keys, int hold, int rest, const char *action) {
+    b->keys = keys;
+    b->hold = hold;
+    b->rest = rest;
+    snprintf(b->action, sizeof b->action, "%s", action);
+    return 0;
+}
+
+static bool avoided(const Bot *b, int x, int y) {
+    for (int i = 0; i < b->avoidCount; i++)
+        if (b->avoid[i][0] == x && b->avoid[i][1] == y) return true;
+    return false;
+}
+
+static void avoid(Bot *b, int x, int y) {
+    if (b->avoidCount < 16 && !avoided(b, x, y)) b->avoid[b->avoidCount][0] = x, b->avoid[b->avoidCount++][1] = y;
+}
+
+static bool blocked(const FRMap *m, const Bot *b, int x, int y) {
+    if (x < 0 || y < 0 || x >= m->width || y >= m->height || m->wall[y * m->width + x]) return true;
+    if (m->water[y * m->width + x] && (!m->surf || frRough(m->behavior[y * m->width + x]))) return true; /* water: with Surf */
+    for (int i = 0; i < m->liveCount; i++)
+        if (m->live[i].x == x && m->live[i].y == y) return true;
+    return avoided(b, x, y);
+}
+
+/* Which way a ledge tile can be hopped (an index into DX/DY), or -1. */
+static int ledge(const FRMap *m, int i) {
+    int b = m->behavior[i];
+    return b == FR_LEDGE_SOUTH ? 0 : b == FR_LEDGE_NORTH ? 1 : b == FR_LEDGE_WEST ? 2 : b == FR_LEDGE_EAST ? 3 : -1;
+}
+
+/* Breadth-first search to the nearest goal tile, filling b->path with the steps (not counting where it stands).
+   Goal tiles count as walkable even when the grid says wall, since doors and stairs often do; other doors don't (a
+   cave's ladders are floor you'd fall through). A ledge can only be hopped its own way, and you land on the tile past it.
+   Of the shortest ways, it takes the one that goes up or down first, or (sideways) left or right first: toward someone
+   pacing back and forth, the way that closes the bigger gap, or it would only ever mirror them. */
+static int route(Bot *b, const FRMap *m, int sx, int sy, const uint8_t *goal, bool sideways) {
+    static _Thread_local int prev[128 * 128], queue[128 * 128], via[128 * 128]; /* thread-local: each run plays on its own
+                                                                                   thread. via: a spinning tile stepped onto */
+    int w = m->width, n = w * m->height, head = 0, tail = 0, found = -1;
+    for (int i = 0; i < n; i++) prev[i] = -2, via[i] = -1;
+    for (int i = 0; i < m->warpCount; i++) /* -3: a door, only ever a destination */
+        if (m->warps[i].x >= 0 && m->warps[i].y >= 0 && m->warps[i].x < w && m->warps[i].y < m->height && !goal[m->warps[i].y * w + m->warps[i].x])
+            prev[m->warps[i].y * w + m->warps[i].x] = -3;
+    prev[sy * w + sx] = -1;
+    queue[tail++] = sy * w + sx;
+    while (head < tail) {
+        int c = queue[head++], cx = c % w, cy = c / w;
+        if (goal[c]) {
+            found = c;
+            break;
+        }
+        for (int k = 0; k < 4; k++) {
+            int d = sideways ? (k + 2) % 4 : k;
+            int nx = cx + DX[d], ny = cy + DY[d], ni = ny * w + nx;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= m->height) continue;
+            int hop = ledge(m, ni);
+            if (hop >= 0) {
+                if (hop != d) continue;
+                nx += DX[d], ny += DY[d], ni = ny * w + nx;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= m->height) continue;
+            }
+            if (frSpinWay(m->behavior[ni]) >= 0 && hop < 0) { /* spinning floor: on to wherever the ride ends */
+                int lx, ly;
+                if (blocked(m, b, nx, ny)) continue;
+                frSpinLanding(m, nx, ny, ^bool(int x, int y) { return blocked(m, b, x, y); }, &lx, &ly);
+                int li = ly * w + lx;
+                if (li == c || prev[li] != -2) continue;
+                prev[li] = c, via[li] = ni;
+                queue[tail++] = li;
+                continue;
+            }
+            if (prev[ni] != -2) continue; /* seen, or a door it isn't heading for */
+            if (hop < 0 && !frCanStep(m->behavior[c], m->behavior[ni], d)) continue; /* a cliff's rim, a fence's end */
+            if (hop < 0 && m->water[c] == m->water[ni] && !frLevels(m->elevation[c], m->elevation[ni])) continue; /* up onto a
+                                                                                                   platform only by its stairs */
+            if (hop < 0 && !m->water[c] && m->water[ni] && /* onto the water: Surf, from ground at level 3, onto water for it */
+                (m->elevation[c] != 3 || m->terrain[ni] != 2 || m->elevation[ni] == 0 || m->elevation[ni] == 15 || m->elevation[ni] == 3)) continue;
+            if (hop < 0 && m->water[c] && !m->water[ni] && m->elevation[ni] != 3) continue; /* off it: onto ground at level 3 */
+            if (!goal[ni] && blocked(m, b, nx, ny)) continue;
+            prev[ni] = c;
+            queue[tail++] = ni;
+        }
+    }
+    b->pathLength = 0;
+    if (found < 0) return -1;
+    int length = 0;
+    for (int c = found; prev[c] != -1; c = prev[c]) length++;
+    int i = length;
+    for (int c = found; prev[c] != -1; c = prev[c]) { /* a ride's step is onto its first spinning tile */
+        int at = via[c] >= 0 ? via[c] : c;
+        if (--i < BOT_MAX_PATH) b->path[i][0] = at % w, b->path[i][1] = at / w;
+    }
+    b->pathLength = length < BOT_MAX_PATH ? length : BOT_MAX_PATH;
+    return length;
+}
+
+/* Gen 3 damage, on average: ((2L/5 + 2) x power x Atk / Def / 50 + 2) x same-type bonus x type matchup x the
+   0.85-1 random roll, times the chance to hit. A move's type decides physical or special: Fire and up are special.
+   Moves that only change stats score 0 here. */
+enum { EFFECT_SUPER_FANG = 40, EFFECT_DRAGON_RAGE = 41, EFFECT_LEVEL_DAMAGE = 87, EFFECT_PSYWAVE = 88, EFFECT_SONICBOOM = 130 };
+
+double botExpectedDamage(FR *fr, const FRBattler *me, const FRBattler *foe, int i) {
+    /* The odds it lands: the move's accuracy, by the user's accuracy stage less the target's evasion (Double Team,
+       Sand-Attack), as the game's table has it; 0 accuracy never misses (Swift, Shock Wave). */
+    static const double ratio[13] = {0.33, 0.36, 0.43, 0.5, 0.6, 0.75, 1, 1.33, 1.66, 2, 2.33, 2.66, 3};
+    if (!me->moves[i] || !me->pp[i]) return 0;
+    int type = me->moveType[i], at = me->stages[6] + 6 - foe->stages[7];
+    double hit = me->accuracy[i] ? fmin(1, me->accuracy[i] / 100.0 * ratio[at < 0 ? 0 : at > 12 ? 12 : at]) : 1;
+    double effect = frTypeEffect(fr, type, foe->types[0], foe->types[1]);
+    if (me->power[i] <= 1) { /* a set amount, whatever the stats (immunities aside): SonicBoom's 20, Seismic Toss's level */
+        FRMove m;
+        if (!effect || !frMoveInfo(fr, me->moves[i], &m)) return 0;
+        double fixed = m.effect == EFFECT_SONICBOOM ? 20 : m.effect == EFFECT_DRAGON_RAGE ? 40
+                     : m.effect == EFFECT_LEVEL_DAMAGE || m.effect == EFFECT_PSYWAVE ? me->level : m.effect == EFFECT_SUPER_FANG ? foe->hp / 2.0 : 0;
+        return fixed * hit;
+    }
+    bool special = type >= 10;
+    double (^stage)(int) = ^double(int s) { return s >= 6 ? (2 + s - 6) / 2.0 : 2.0 / (2 + 6 - s); };
+    double attack = special ? me->spAttack * stage(me->stages[4]) : me->attack * stage(me->stages[1]);
+    double defense = special ? foe->spDefense * stage(foe->stages[5]) : foe->defense * stage(foe->stages[2]);
+    double damage = (2.0 * me->level / 5 + 2) * me->power[i] * attack / fmax(defense, 1) / 50 + 2;
+    double sameType = type == me->types[0] || type == me->types[1] ? 1.5 : 1;
+    return damage * sameType * effect * 0.925 * hit;
+}
+
+/* One step of a 2 x 2 menu cursor toward a target (0 1 / 2 3), or A once it's there. */
+static int pickInGrid(Bot *b, int cursor, int target, const char *what);
+
+/* Who'd do better out there against the foe: the standing Pokémon (not the one out, bt->partySlot) whose strongest hit
+   knocks it out in the fewest turns. Forced (the one out fainted): whoever's best. Otherwise only someone else who'd take 2 turns at most and can
+   take the free hit the foe gets while they switch in. -1 if no one. */
+static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced) {
+    const FRBattler *foe = &bt->mon[1];
+    int best = -1;
+    double bestTurns = 1e9;
+    for (int i = 0; i < s->partyCount; i++) {
+        const FRMon *m = &s->party[i];
+        if (!m->speciesId || m->hp <= 0 || i == bt->partySlot) continue;
+        double taken, hit = teamHit(fr, m->speciesId, m->level, m->moves, foe, &taken), turns = hit > 0 ? ceil(foe->hp / hit) : 1e6;
+        if (!forced && (turns > 2 || m->hp <= taken * (turns + 1))) continue;
+        if (turns < bestTurns || (turns == bestTurns && m->hp > s->party[best].hp)) best = i, bestTurns = turns;
+    }
+    return best;
+}
+
+/* Healing items, weakest first, and what each restores. */
+static const char *HEALS[4] = {"POTION", "SUPER POTION", "HYPER POTION", "FULL RESTORE"};
+static const int HEALS_HP[4] = {20, 50, 200, 999};
+enum { SHOP_RESERVE = 3000 }; /* money kept back when buying them (a Safari trip, balls later) */
+
+static int healsHeld(FR *fr) {
+    int held = 0;
+    for (int k = 0; k < 4; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
+    return held;
+}
+
+/* Balls of every kind: how many it has, and the best one to throw (Ultra, then Great, then Poké). */
+static int ballsHeld(Bot *b, FR *fr) {
+    static const char *names[3] = {"ULTRA BALL", "GREAT BALL", "POKé BALL"};
+    int held = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!b->balls[i]) b->balls[i] = frItemId(fr, names[i]);
+        held += frItemCount(fr, b->balls[i]);
+    }
+    return held;
+}
+
+static int bestBall(Bot *b, FR *fr) {
+    ballsHeld(b, fr);
+    for (int i = 0; i < 3; i++)
+        if (frItemCount(fr, b->balls[i])) return b->balls[i];
+    return b->balls[2];
+}
+
+static int battle(Bot *b, FR *fr) {
+    FRBattle bt;
+    frBattle(fr, &bt);
+    if (!b->inBattle) b->trainerBattle = bt.trainer, b->switchTo = b->forget = b->moveTried = -1, b->switched = b->running = b->cantRun = false, b->refused = b->foeSeen = b->switchTries = b->throws = b->healItem = 0, b->throwing = false;
+    if (!b->inBattle && (b->activity == BOT_HUNT || b->activity == BOT_TRAIN)) b->progressAt = frFrames(fr); /* one sought out
+                                                                      is progress (a long hunt); one met on the way, run from, isn't */
+    b->inBattle = true;
+    /* A move the game won't take (Disable, Torment, Taunt...) sends it back to choosing a move without a new turn: leave
+       that one out until the next. Disable is also read directly. */
+    if (bt.phase == FR_CHOOSE_ACTION) b->refused = 0, b->moveTried = -1, b->cantRun |= b->running, b->running = false; /* back here after RUN: it failed */
+    if (bt.phase == FR_CHOOSE_MOVE && b->moveTried >= 0) b->refused |= 1 << b->moveTried, b->moveTried = -1;
+    if (bt.outcome) b->outcome = bt.outcome;
+    const FRBattler *me = &bt.mon[0], *foe = &bt.mon[1];
+    int foeSpecies = foe->species; /* a wild one's own species, from its party slot: Ditto's Transform puts the one it copied
+                                      in its battle slot, which would pass for one already caught */
+    FRMon wild[6];
+    if (!bt.trainer && frEnemyParty(fr, wild) > 0 && wild[0].speciesId) foeSpecies = wild[0].speciesId;
+    b->bestMove = 0;
+    for (int i = 0; i < 4; i++) {
+        bool usable = me->moves[i] && me->pp[i] && me->moves[i] != me->disabled && !(b->refused >> i & 1);
+        b->moveScore[i] = usable ? botExpectedDamage(fr, me, foe, i) : -1;
+        if (b->moveScore[i] > b->moveScore[b->bestMove]) b->bestMove = i;
+    }
+    double bestScore = b->moveScore[b->bestMove];
+    /* Spare the strong moves' PP: of the moves that knock it out in as few hits as the strongest (on a low roll), the one
+       with the most PP left. Spending Flamethrower on everything left a Lv 84 Charizard with Ember for Agatha's ghosts:
+       two hits each instead of one, and time for Hypnosis. */
+    if (bestScore > 0 && foe->hp > 0) {
+        int hits = (int)ceil(foe->hp / (bestScore * 0.85)), spare = b->bestMove;
+        for (int i = 0; i < 4; i++)
+            if (b->moveScore[i] > 0 && (int)ceil(foe->hp / (b->moveScore[i] * 0.85)) <= hits && me->pp[i] > me->pp[spare]) spare = i;
+        b->bestMove = spare;
+    }
+    if (me->name[0] && foe->name[0] && (foe->hp || bt.outcome)) snprintf(b->goal, sizeof b->goal, "%s: %s vs %s", bt.trainer ? "Battle" : "Wild battle", me->name, foe->name);
+    if (foe->name[0] && bt.active) {
+        char trainer[32] = "wild";
+        if (bt.trainer) frTrainerName(fr, frOpponent(fr), trainer);
+        snprintf(b->foe, sizeof b->foe, "%s%s %s Lv %d", trainer, bt.trainer ? "'s" : "", foe->name, foe->level);
+    }
+    else snprintf(b->goal, sizeof b->goal, "Battle starting");
+    /* PP left in moves that do damage, and in the strong ones (within 3/4 of its best, counting the same-type bonus):
+       Scratch's PP doesn't count once Ember and Metal Claw are spent. Pokémon Centers refill it. */
+    int attackPP = 0, strongPP = 0;
+    double strongest = 0, strength[4] = {0};
+    for (int i = 0; i < 4; i++) {
+        if (!me->power[i]) continue;
+        attackPP += me->pp[i];
+        strength[i] = me->power[i] * (me->moveType[i] == me->types[0] || me->moveType[i] == me->types[1] ? 1.5 : 1);
+        strongest = fmax(strongest, strength[i]);
+    }
+    for (int i = 0; i < 4; i++) strongPP += strength[i] >= strongest * 0.75 ? me->pp[i] : 0;
+    if (me->species) b->lowPP = attackPP < 8 || strongPP < 6;
+    b->activity = BOT_BATTLE;
+    if (me->moves[b->bestMove] && b->moveScore[b->bestMove] > 0) {
+        double effect = frTypeEffect(fr, me->moveType[b->bestMove], foe->types[0], foe->types[1]);
+        because(b, "%s does ~%.0f HP%s", me->moveNames[b->bestMove], b->moveScore[b->bestMove],
+                effect > 1 ? ": super effective" : effect < 1 ? ": the best of a weak set" : ", its strongest hit");
+    }
+    if (bt.phase == FR_LEARN_MOVE) { /* a fifth move: YES and pick one to forget if it's better; else NO, then YES to stop */
+        FRState s;
+        frState(fr, &s);
+        int move, who = frLearner(fr, &move);
+        b->forget = who >= 0 && who < s.partyCount ? teamForget(fr, s.party[who].speciesId, s.party[who].moves, move) : -1;
+        FRMove learn, old;
+        frMoveInfo(fr, move, &learn);
+        if (b->forget >= 0 && frMoveInfo(fr, s.party[who].moves[b->forget], &old)) {
+            snprintf(b->goal, sizeof b->goal, "%s learns %s, forgetting %s", s.party[who].species, learn.name, old.name);
+            return press(b, FR_A, 4, 12, "YES");
+        }
+        snprintf(b->goal, sizeof b->goal, "Keep %s's four moves", who >= 0 && who < s.partyCount ? s.party[who].species : me->name);
+        return press(b, FR_B, 4, 12, "NO");
+    }
+    if (bt.phase == FR_STOP_LEARNING) return press(b, FR_A, 4, 12, "YES");
+    /* Doubles: both of ours on the same one of theirs, the first still standing (battler 1, else 3: the one its moves were
+       sized up against), so it goes down a turn sooner. Right steps through the targets; a few presses and it takes
+       whichever's up (a move that can't aim at it). */
+    static _Thread_local int aimed;
+    if (bt.phase != FR_CHOOSE_TARGET) aimed = 0;
+    if (bt.phase == FR_CHOOSE_TARGET) {
+        int foe = frRead(fr, frSym(fr, "gBattleMons") + 0x58 * 1 + 0x28, 2) ? 1 : 3;
+        if (frRead(fr, frSym(fr, "gMultiUsePlayerCursor"), 1) != foe && aimed++ < 4) return press(b, FR_RIGHT, 4, 12, "next target");
+        return press(b, FR_A, 4, 12, "target");
+    }
+    b->ball = bestBall(b, fr);
+    b->throwing = false;
+    if (bt.safari) { /* no fighting here: run from what's owned; for the rest, bait the hard ones (it halves their catch odds
+                        but cuts the chance they run by four) while they aren't eating, else throw; and always throw on a
+                        turn it's going to run after. Rocks never pay. */
+        FRSpecies sp;
+        frSpeciesInfo(fr, foeSpecies, &sp);
+        bool want = foeSpecies && !frOwned(fr, frNational(fr, foeSpecies));
+        int choice = !want ? 3 : !bt.fleeing && sp.catchRate <= 76 && bt.eating <= 1 ? 1 : 0;
+        static const char *names[4] = {"BALL", "BAIT", "ROCK", "RUN"};
+        b->activity = want ? BOT_CATCHING : BOT_BATTLE;
+        snprintf(b->goal, sizeof b->goal, want ? "Catch %s: %s" : "Run from %s", foe->name, names[choice]);
+        if (want) because(b, "%s isn't in the Pokédex%s", foe->name, choice == 1 ? ": bait first, it's hard to catch and quick to run" : "");
+        if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, choice, names[choice]);
+        return press(b, FR_B, 4, 8, "B"); /* the text (and NO to a nickname) */
+    }
+    bool unseen = bt.ghost && !frHasItem(fr, frItemId(fr, "SILPH SCOPE")); /* a ghost it can't see: no catching, no hitting */
+    /* No running from one that won't come again, nor from the Marowak (its scene starts over until it's beaten). */
+    bool stay = bt.once || (bt.ghost && !unseen);
+    /* With the scope, the only ghost battle left is Pokémon Tower's Marowak: it dodges every ball, so it's fought. */
+    bool wanted = (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
+                  !frOwned(fr, frNational(fr, foeSpecies)) && ballsHeld(b, fr) && (b->throws < 8 || bt.once);
+    if (unseen && !bt.trainer) { /* run: it can't be beaten without the Silph Scope */
+        snprintf(b->goal, sizeof b->goal, "Run from the ghost");
+        because(b, "Without the Silph Scope it can't be hit or caught");
+        if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
+        if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
+        return press(b, FR_B, 4, 8, "B");
+    }
+    if (wanted && (bt.once || me->hp * 100 >= me->maxHp * b->runAt)) { /* (hurt, in a once-only battle: straight to the balls) */
+        /* Weaken it with the strongest move whose best roll (the average is 0.925 of that) still leaves it standing;
+           throw once it's down to a third (the ball's odds climb as its HP drops), or if any hit might knock it out. */
+        int weaken = -1;
+        for (int i = 0; i < 4; i++)
+            if (b->moveScore[i] > 0 && b->moveScore[i] / 0.925 < foe->hp && (weaken < 0 || b->moveScore[i] > b->moveScore[weaken])) weaken = i;
+        b->activity = BOT_CATCHING;
+        if (weaken < 0 || foe->hp * 3 <= foe->maxHp || me->hp * 100 < me->maxHp * b->runAt) {
+            b->throwing = true;
+            because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
+            snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
+            if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
+            if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
+            return press(b, FR_B, 4, 8, "B");
+        }
+        b->bestMove = weaken;
+        snprintf(b->goal, sizeof b->goal, "Catch %s: weaken it first", foe->name);
+        because(b, "Balls work better at low HP: %s won't knock it out", me->moveNames[weaken]);
+    }
+    /* On the way somewhere, a wild battle only costs HP and PP: run (catching a new one aside). */
+    if (!bt.trainer && !wanted && !stay && b->passing && !b->cantRun && me->hp > 0 && foe->hp > 0) {
+        snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
+        because(b, "On the way somewhere: wild battles just cost HP and PP");
+        if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
+        if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
+    }
+    /* A trainer battle, one each: the one out low (under 40%), about to go down, or asleep for more than a turn (or
+       frozen), with the foe still standing: a healing item from the bag, unless it knocks the foe out first this turn.
+       Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down; a Full Restore wakes it. healItem: the item, while
+       it's on its way (the bag and the party screen below use it). */
+    if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0) {
+        uint32_t status = frBattlerStatus(fr, 0);
+        double theirs = 0;
+        for (int k = 0; k < 4; k++) theirs = fmax(theirs, botExpectedDamage(fr, foe, me, k));
+        bool firstKO = me->speed > foe->speed && b->moveScore[b->bestMove] * 0.85 >= foe->hp;
+        bool ailing = (status & 7) > 1 || status & 0x20, low = me->hp * 100 < me->maxHp * 40 || theirs * 1.1 >= me->hp;
+        b->healItem = 0;
+        for (int k = 3; k >= 0 && !firstKO && (low || ailing); k--) { /* the smallest that covers what's missing, a Full
+                                                                          Restore for a status; else the strongest held */
+            int item = frItemId(fr, HEALS[k]);
+            if (!frItemCount(fr, item) || (ailing && k != 3)) continue;
+            if (!b->healItem || HEALS_HP[k] >= me->maxHp - me->hp) b->healItem = item;
+        }
+        if (b->healItem) {
+            char name[16];
+            frItemName(fr, b->healItem, name);
+            b->throwing = false;
+            snprintf(b->goal, sizeof b->goal, "Use a %s on %s", name, me->name);
+            because(b, ailing ? "%s can't fight like this, and %s is still standing" : "%s is low, and %s is still standing", me->name, foe->name);
+            return pickInGrid(b, bt.actionCursor, 1, "BAG");
+        }
+    }
+    /* Outmatched (one in training, or a bad matchup): bring in someone who'd win quickly; they share the EXP. Out of
+       its depth means it can't knock the foe out in 3 turns, or (against a trainer, with no running) it'd go down first.
+       Once per wild battle; once per foe against a trainer. */
+    if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer;
+    bool outmatched = bestScore * 3 < foe->hp;
+    if (bt.trainer && me->hp > 0) {
+        double theirs = 0, mine = bestScore;
+        for (int k = 0; k < 4; k++) theirs = fmax(theirs, botExpectedDamage(fr, foe, me, k));
+        int myTurns = mine > 0 ? (int)ceil(foe->hp / mine) : 99, theirTurns = theirs > 0 ? (int)ceil(me->hp / theirs) : 99;
+        outmatched |= theirTurns < myTurns || (theirTurns == myTurns && foe->speed >= me->speed);
+    }
+    if (!wanted && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
+        FRState s;
+        frState(fr, &s);
+        b->switchTo = bench(fr, &s, &bt, !attackPP); /* nothing to hit with (a Metapod being raised): whoever's best */
+        b->switched = b->switchTo >= 0;
+        if (b->switchTo >= 0) b->switchSpecies = s.party[b->switchTo].speciesId, b->switchLevel = s.party[b->switchTo].level;
+    }
+    if (b->switchTo == bt.partySlot) b->switchTo = -1, b->switchTries = 0; /* it's out */
+    if (b->switchTo >= 0 && b->switchTries && bt.phase == FR_CHOOSE_ACTION) b->switchTo = -1, b->switchTries = 0; /* back here: it wouldn't go */
+    if (b->switchTo >= 0) {
+        FRState s;
+        frState(fr, &s);
+        snprintf(b->goal, sizeof b->goal, "Switch to %s", s.party[b->switchTo].species);
+        because(b, "%s is outmatched by %s; they share the EXP", me->name, foe->name);
+        if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 2, "POKéMON");
+        return press(b, FR_B, 4, 8, "B");
+    }
+    if (!bt.trainer && !stay && !b->cantRun && me->maxHp && me->hp > 0 && (me->hp * 100 < me->maxHp * b->runAt || (me->species && !attackPP))) { /* hurt, or nothing left to hit
+                                                                                                                with, in a wild fight: get
+                                                                                                                out (RUN is bottom right) */
+        snprintf(b->goal, sizeof b->goal, attackPP ? "Run away: %s is hurt" : "Run away: %s is out of PP", me->name);
+        if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
+        if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
+    }
+    if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 0, "FIGHT");
+    if (bt.phase == FR_CHOOSE_MOVE) {
+        if (bt.moveCursor == b->bestMove) b->moveTried = b->bestMove;
+        return pickInGrid(b, bt.moveCursor, b->bestMove, me->moveNames[b->bestMove]);
+    }
+    return press(b, FR_B, 4, 8, "B");
+}
+
+static int pickInGrid(Bot *b, int cursor, int target, const char *what) {
+    if (cursor == target) return press(b, FR_A, 4, 12, what);
+    uint32_t key = cursor / 2 != target / 2 ? (target / 2 > cursor / 2 ? FR_DOWN : FR_UP) : target % 2 > cursor % 2 ? FR_RIGHT : FR_LEFT;
+    return press(b, key, 4, 8, key == FR_DOWN ? "down" : key == FR_UP ? "up" : key == FR_RIGHT ? "right" : "left");
+}
+
+/* At a Poké Mart's counter: BUY, balls (the best kind it sells that the money buys ten of, else the cheapest), as many
+   as wanted, YES, and out again, by what's on screen. A press the game wasn't ready for (the list fades in) just gets
+   made again. A says YES and reads on; B only leaves. */
+static int shop(Bot *b, FR *fr, const FRShop *sh) {
+    b->activity = BOT_SHOP;
+    int balls = ballsHeld(b, fr), heals = healsHeld(fr), row = -1, item = 0, want = 0, keep = 0;
+    for (int k = 0; k < 3 && row < 0; k++)
+        for (int i = 0; i < sh->itemCount; i++)
+            if (sh->items[i] == b->balls[k] && (k == 2 || frMoney(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
+    for (int k = 1; k >= 0 && row < 0; k--) /* only pricier ones on sale: the cheaper of those */
+        for (int i = 0; i < sh->itemCount; i++)
+            if (sh->items[i] == b->balls[k]) row = i, b->ball = b->balls[k];
+    if (balls < b->shopFor && row >= 0) item = b->ball, want = b->shopFor - balls;
+    else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
+        row = -1, keep = SHOP_RESERVE;
+        for (int k = 3; k >= 0 && !item; k--)
+            for (int i = 0; i < sh->itemCount; i++)
+                if (sh->items[i] == frItemId(fr, HEALS[k]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
+        want = b->healFor - heals;
+        int revives = frItemCount(fr, frItemId(fr, "REVIVE"));
+        for (int i = 0; i < sh->itemCount && (!item || want <= 0) && revives < 3; i++) /* and a few Revives */
+            if (sh->items[i] == frItemId(fr, "REVIVE") && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
+                row = i, item = sh->items[i], want = 3 - revives;
+    }
+    int price = item ? frItemPrice(fr, item) : 0;
+    bool enough = !item || want <= 0 || !price || frMoney(fr) - keep < price;
+    if (enough) snprintf(b->goal, sizeof b->goal, "Done shopping: %d balls, %d healing items", balls, heals);
+    else snprintf(b->goal, sizeof b->goal, "Buy %d %s", want, item == b->ball ? "balls" : "healing items");
+    if (sh->phase == FR_SHOP_MENU) return enough ? press(b, FR_B, 4, 12, "SEE YA") : press(b, FR_A, 4, 12, "BUY");
+    if (sh->phase == FR_SHOP_LIST) {
+        if (enough || row < 0) return press(b, FR_B, 4, 12, "B");
+        if (sh->row != row) return press(b, sh->row < row ? FR_DOWN : FR_UP, 4, 8, sh->row < row ? "down" : "up");
+        return press(b, FR_A, 4, 12, "A");
+    }
+    if (sh->phase == FR_SHOP_QUANTITY) {
+        if (enough) return press(b, FR_B, 4, 12, "B");
+        int afford = (frMoney(fr) - keep) / price;
+        if (want > afford) want = afford;
+        if (sh->quantity != want) return press(b, sh->quantity < want ? FR_UP : FR_DOWN, 4, 6, sh->quantity < want ? "up" : "down");
+        return press(b, FR_A, 4, 12, "A");
+    }
+    return press(b, FR_A, 4, 12, "A");
+}
+
+/* Getting the gym's pick (b->pick) to lead the party: from the PC, storing someone first if the party's full, then the
+   party screen's SWITCH. Each menu is read from memory and stepped through one press at a time. */
+enum { TEAM_NONE, TEAM_FETCH, TEAM_LEAD, TEAM_PARTNER }; /* PARTNER: the strongest after the lead to slot 1 (doubles) */
+
+/* A double battle sends out the first two: the strongest standing after the lead (by level) should be the second, not
+   whoever was caught last. Its slot, or -1. */
+static int partnerFor(const FRState *s) {
+    int best = -1;
+    for (int i = 1; i < s->partyCount; i++)
+        if (s->party[i].speciesId && s->party[i].hp > 0 && (best < 0 || s->party[i].level > s->party[best].level)) best = i;
+    return best;
+}
+
+static int pickRow(Bot *b, int cursor, int target, const char *what) {
+    if (cursor == target) return press(b, FR_A, 4, 12, what);
+    return press(b, cursor < target ? FR_DOWN : FR_UP, 4, 8, cursor < target ? "down" : "up");
+}
+
+static bool stillStored(FR *fr, const TeamPick *p) {
+    FRStored st[64];
+    int n = frStored(fr, st, 64);
+    for (int i = 0; i < n; i++)
+        if (st[i].box == p->box && st[i].slot == p->boxSlot && st[i].speciesId == p->species) return true;
+    return false;
+}
+
+static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
+    const TeamPick *p = b->raising ? &b->raise : &b->pick;
+    int members = 0; /* the party's count only catches up once the box screen closes */
+    for (int i = 0; i < s->partyCount; i++) members += s->party[i].speciesId != 0;
+    bool fetch = b->teamOp == TEAM_FETCH && p->partySlot < 0 && stillStored(fr, p), store = fetch && members == 6;
+    int slot = -1; /* the pick's party slot, if it's in the party */
+    for (int i = 0; i < s->partyCount && b->teamOp == TEAM_LEAD; i++)
+        if (s->party[i].speciesId == p->species && s->party[i].level >= p->level && (slot < 0 || i == p->partySlot)) slot = i;
+    bool lead = b->teamOp == TEAM_LEAD && slot > 0;
+    int partner = b->teamOp == TEAM_PARTNER ? partnerFor(s) : -1;
+    bool pair = partner > 1 && s->party[partner].level > s->party[1].level; /* (a tie: it's as good where it is) */
+    b->activity = BOT_TEAM;
+    if (store) snprintf(b->goal, sizeof b->goal, "Make room: store a Pokémon in the PC");
+    else if (fetch) snprintf(b->goal, sizeof b->goal, "Take %s out of the PC", p->name);
+    else if (lead) snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
+    else if (pair) snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s->party[partner].species);
+    else snprintf(b->goal, sizeof b->goal, "Close the menus");
+    switch (mu->menu) {
+    case FR_MENU_CHOICE: /* "Which PC should be accessed?": someone's (later Bill's) PC is first; B logs off */
+        return fetch ? pickRow(b, mu->cursor, 0, "SOMEONE'S PC") : press(b, FR_B, 4, 12, "LOG OFF");
+    case FR_MENU_PC:
+        return fetch ? pickRow(b, mu->cursor, store ? 1 : 0, store ? "DEPOSIT" : "WITHDRAW") : press(b, FR_B, 4, 12, "SEE YA!");
+    case FR_MENU_BOXES: {
+        int target = -1;
+        if (store && mu->area == 1) { /* the lowest-level Pokémon after the lead, not one with a field move (Cut, Surf...:
+                                         they only work from the party) unless all are */
+            bool (^field)(int) = ^bool(int i) {
+                for (int k = 0; k < 4; k++)
+                    if (teamHM(s->party[i].moves[k])) return true;
+                return false;
+            };
+            for (int pass = 0; pass < 2 && target < 0; pass++)
+                for (int i = 1; i < s->partyCount; i++)
+                    if (s->party[i].speciesId && (pass || !field(i)) && (target < 0 || s->party[i].level <= s->party[target].level)) target = i;
+        } else if (fetch && !store && mu->area == 0)
+            target = p->boxSlot;
+        if (target < 0) return press(b, FR_B, 4, 12, "B");
+        if (mu->area == 1) return pickRow(b, mu->cursor, target, store ? "STORE" : "A");
+        if (mu->cursor / 6 != target / 6) return press(b, mu->cursor / 6 < target / 6 ? FR_DOWN : FR_UP, 4, 8, mu->cursor / 6 < target / 6 ? "down" : "up");
+        if (mu->cursor != target) return press(b, mu->cursor < target ? FR_RIGHT : FR_LEFT, 4, 8, mu->cursor < target ? "right" : "left");
+        return press(b, FR_A, 4, 12, p->name);
+    }
+    case FR_MENU_BOX_ACTIONS: return fetch ? pickRow(b, mu->cursor, 0, store ? "STORE" : "WITHDRAW") : press(b, FR_B, 4, 12, "CANCEL");
+    case FR_MENU_BOX_DEPOSIT: { /* the first box with room, from the one it opens on ("The BOX is full.") */
+        static _Thread_local FRStored stored[420];
+        int count = frStored(fr, stored, 420), held[14] = {0}, at = frChosenBox(fr), want = -1;
+        for (int i = 0; i < count; i++)
+            if (stored[i].box >= 0 && stored[i].box < 14) held[stored[i].box]++;
+        for (int k = 0; k < 14 && want < 0; k++)
+            if (held[(frBox(fr) + k) % 14] < 30) want = (frBox(fr) + k) % 14;
+        if (at < 0 || want < 0 || at == want) return press(b, FR_A, 4, 12, "this box");
+        return press(b, FR_RIGHT, 4, 12, "next box");
+    }
+    case FR_MENU_BOX_EXIT: return pickRow(b, mu->cursor, 1, "NO"); /* "Continue BOX operations?" no: the PC's menu decides what's next */
+    case FR_MENU_START: {
+        int row = -1;
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_START_POKEMON) row = i;
+        return (lead || pair) && row >= 0 ? pickRow(b, mu->cursor, row, "POKéMON") : press(b, FR_B, 4, 12, "B");
+    }
+    case FR_MENU_PARTY:
+        if (pair) return pickRow(b, mu->cursor, mu->switching ? 1 : partner, mu->switching ? "here" : s->party[partner].species);
+        if (!lead) return press(b, FR_B, 4, 12, "B");
+        return pickRow(b, mu->cursor, mu->switching ? 0 : slot, mu->switching ? "here" : p->name);
+    case FR_MENU_PARTY_ACTIONS: {
+        int row = -1;
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_ACTION_SWITCH) row = i;
+        if ((!lead && !pair) || row < 0) return press(b, FR_B, 4, 12, "B");
+        return pickRow(b, mu->cursor, row, "SWITCH");
+    }
+    }
+    return press(b, FR_B, 4, 12, "B");
+}
+
+/* Where the object placed with that script stands (a person, or the starters' Poké Balls): where it is now if it's
+   spawned, or where it was placed if it's just too far from the camera to be, unless its flag hides it. */
+static bool findPerson(FR *fr, const FRMap *m, uint32_t script, int *x, int *y) {
+    for (int i = 0; script && i < m->templateCount; i++) {
+        if (m->templates[i].script != script) continue;
+        for (int j = 0; j < m->liveCount; j++)
+            if (m->live[j].localId == m->templates[i].localId) return *x = m->live[j].x, *y = m->live[j].y, true;
+        if (!m->templates[i].flag || !frFlag(fr, m->templates[i].flag)) return *x = m->templates[i].x, *y = m->templates[i].y, true;
+    }
+    return false;
+}
+
+/* Tiles to talk from: next to them, or across a counter (Pokémon Centers, shops). */
+static void talkGoals(FR *fr, const FRMap *m, const Bot *b, int tx, int ty, uint8_t *goal) {
+    int level = tx >= 0 && ty >= 0 && tx < m->width && ty < m->height ? m->elevation[ty * m->width + tx] : 0;
+    for (int d = 0; d < 4; d++) {
+        int x = tx + DX[d], y = ty + DY[d];
+        if (!blocked(m, b, x, y) && frLevels(level, m->elevation[y * m->width + x])) goal[y * m->width + x] = 1; /* (not from a
+                                                                                       platform beside them, or below one) */
+        else if (x >= 0 && y >= 0 && x < m->width && y < m->height && frCounter(fr, m->behavior[y * m->width + x]) && !blocked(m, b, x + DX[d], y + DY[d]))
+            goal[(y + DY[d]) * m->width + x + DX[d]] = 1;
+    }
+}
+
+/* A door as a goal, unless it was crossed off as one that does nothing, or it's on plain floor (behavior 0: only an
+   arrival spot, like the dead tiles either side of an exit mat's arrow). */
+static void doorGoal(const FRMap *m, const Bot *b, int i, uint8_t *goal) {
+    int x = m->warps[i].x, y = m->warps[i].y;
+    if (x < 0 || y < 0 || x >= m->width || y >= m->height || !m->behavior[y * m->width + x]) return;
+    if (!avoided(b, x, y)) goal[y * m->width + x] = 1;
+}
+
+/* The tiles along a map edge that lead onto the connected map (it starts `offset` tiles along the edge) and into the
+   area the route wants there; returns the direction to push off it. */
+static int edgeGoal(FR *fr, const FRMap *m, const Bot *b, const FRExit *e, int toArea, uint8_t *goal) {
+    int nw = 0, nh = 0;
+    frMapSize(fr, e->group, e->num, &nw, &nh);
+    bool across = e->dir == FR_NORTH || e->dir == FR_SOUTH;
+    int length = across ? m->width : m->height, first = e->offset > 0 ? e->offset : 0, last = (across ? nw : nh) + e->offset;
+    if (last > length) last = length;
+    for (int i = first; i < last; i++) {
+        int x = across ? i : e->dir == FR_WEST ? 0 : m->width - 1, y = across ? (e->dir == FR_NORTH ? 0 : m->height - 1) : i;
+        int k = i - e->offset, nx = across ? k : e->dir == FR_WEST ? nw - 1 : 0, ny = across ? (e->dir == FR_NORTH ? nh - 1 : 0) : k;
+        if (!blocked(m, b, x, y) && worldArea(fr, e->group << 8 | e->num, nx, ny, false) == toArea) goal[y * m->width + x] = 1;
+    }
+    return e->dir == FR_SOUTH ? 0 : e->dir == FR_NORTH ? 1 : e->dir == FR_WEST ? 2 : 3;
+}
+
+static bool labelEndsWith(FR *fr, int map, const char *suffix) {
+    const char *label = frMapLabel(fr, map >> 8, map & 255);
+    size_t a = strlen(label), b = strlen(suffix);
+    return a >= b && !strcmp(label + a - b, suffix);
+}
+
+/* The grass Pokémon you don't have yet on a map, as their summed encounter odds, and their names. */
+static _Thread_local bool ghostsHidden; /* no Silph Scope: Pokémon Tower's ghosts can't be caught (set as each decision starts) */
+
+static int missingThere(FR *fr, int map, char *names, size_t size) {
+    FRWild wild[16];
+    if (names) names[0] = 0;
+    if (ghostsHidden && strstr(frMapLabel(fr, map >> 8, map & 255), "PokemonTower")) return 0;
+    int n = frWild(fr, map >> 8, map & 255, FR_LAND, wild, 16), odds = 0;
+    size_t used = 0;
+    for (int i = 0; i < n; i++) {
+        if (frOwned(fr, frNational(fr, wild[i].species))) continue;
+        if (wild[i].percent <= 5 && teamRaisable(fr, wild[i].species)) continue; /* a rare one (Haunter) is quicker raised */
+        odds += wild[i].percent;
+        char name[13];
+        frSpeciesName(fr, wild[i].species, name);
+        if (names && used < size) used += snprintf(names + used, size - used, "%s%s", used ? ", " : "", name);
+    }
+    return odds;
+}
+
+/* The story, in order. A step is done with its badge, its item, its flag, or (teach) once someone knows the move its
+   item teaches; until then, once everything in reach is done, the bot goes to its map and talks to the first of its targets
+   that's there (a person, or a sign-like thing such as Bill's computer). A gym's leader gets a fighter first (team.h),
+   trained to the level it'd win at; levels: the lead's level to fall back on if no one can, by starter. */
+enum { STEP_TALK, STEP_GYM, STEP_TEACH, STEP_BOULDER, STEP_GO }; /* STEP_GO: just get there (what happens on arriving does the rest) */
+static const struct {
+    int kind;
+    const char *name, *map, *targets[4];
+    int badge;
+    const char *item, *move;
+    int levels[3], flag;
+    int boulder, toX, toY, var, value; /* STEP_BOULDER: push that boulder (its local id) onto that tile with Strength; done
+                                          once the var has that value (its switch's), or the flag's set (into a hole) */
+} STORY[] = {
+    {STEP_GYM, "Pewter Gym · Brock", "PewterCity_Gym", {"_EventScript_Brock"}, 1, NULL, NULL, {14, 14, 18}},
+    {STEP_GYM, "Cerulean Gym · Misty", "CeruleanCity_Gym", {"_EventScript_Misty"}, 2, NULL, NULL, {21, 22, 25}},
+    {STEP_TALK, "Bill · the S.S. Ticket", "Route25_SeaCottage", {"_EventScript_Bill", "_EventScript_Computer"}, 0, "S.S. TICKET"},
+    {STEP_TALK, "S.S. Anne · HM01 Cut", "SSAnne_CaptainsOffice", {"_EventScript_Captain"}, 0, "HM01"},
+    {STEP_TEACH, "Teach Cut", NULL, {NULL}, 0, "HM01", "CUT"},
+    {STEP_GYM, "Vermilion Gym · Lt. Surge", "VermilionCity_Gym", {"_EventScript_LtSurge"}, 3, NULL, NULL, {24, 30, 28}},
+    {STEP_GYM, "Celadon Gym · Erika", "CeladonCity_Gym", {"_EventScript_Erika"}, 4, NULL, NULL, {32, 36, 30}},
+    /* the Poké Flute, to wake the Snorlax on the way to Fuchsia: the Game Corner's poster opens the Rocket Hideout; a
+       grunt there drops the Lift Key for the elevator down to Giovanni and the Silph Scope; with it, Pokémon Tower's ghosts
+       show themselves and Mr. Fuji can be rescued; he gives the Flute at home */
+    {STEP_TALK, "Game Corner · the poster's switch", "CeladonCity_GameCorner", {"_EventScript_RocketGrunt", "_EventScript_Poster"}, 0, NULL, NULL, {0}, 0x26D}, /* he guards it */
+    {STEP_TALK, "Rocket Hideout · the Lift Key", "RocketHideout_B4F", {"_EventScript_LiftKey", "_EventScript_Grunt1"}, 0, "LIFT KEY"}, /* he drops it */
+    {STEP_TALK, "Rocket Hideout · Giovanni", "RocketHideout_B4F", {"_EventScript_Grunt2", "_EventScript_Grunt3", "_EventScript_Giovanni", "_EventScript_SilphScope"},
+     0, "SILPH SCOPE"}, /* the two guard his door */
+    {STEP_TALK, "Pokémon Tower · Mr. Fuji", "PokemonTower_7F", {"_EventScript_MrFuji"}, 0, NULL, NULL, {0}, 0x34},
+    {STEP_TALK, "Mr. Fuji · the Poké Flute", "LavenderTown_VolunteerPokemonHouse", {"_EventScript_MrFuji"}, 0, "POKé FLUTE"},
+    {STEP_TALK, "Route 16 · HM02 Fly", "Route16_House", {"_EventScript_Woman"}, 0, NULL, NULL, {0}, 0x238}, /* a gift, past
+                                                                                         Celadon's Cut tree */
+    {STEP_TALK, "Route 12 gate · TM27 Return", "Route12_NorthEntrance_2F", {"_EventScript_Lass"}, 0, NULL, NULL, {0}, 0x25B},
+    {STEP_TALK, "Route 12 · Snorlax", "Route12", {"_EventScript_Snorlax"}, 0, NULL, NULL, {0}, 0x54},
+    {STEP_GYM, "Fuchsia Gym · Koga", "FuchsiaCity_Gym", {"_EventScript_Koga"}, 5, NULL, NULL, {40, 40, 40}},
+    /* The Safari Zone ($500 and 600 steps a trip): the Gold Teeth (done by its ball's flag: the Warden takes them) and HM03
+       in the West area's Secret House; the Warden swaps the teeth for HM04. */
+    {STEP_TALK, "Safari Zone · the Gold Teeth", "SafariZone_West", {"_EventScript_ItemGoldTeeth"}, 0, NULL, NULL, {0}, 0x189},
+    {STEP_TALK, "Safari Zone · HM03 Surf", "SafariZone_SecretHouse", {"_EventScript_Attendant"}, 0, "HM03"},
+    {STEP_TALK, "The Warden · HM04 Strength", "FuchsiaCity_WardensHouse", {"_EventScript_Warden"}, 0, "HM04"},
+    {STEP_TEACH, "Teach Strength", NULL, {NULL}, 0, "HM04", "STRENGTH"},
+    /* Saffron: the gate guards want a drink; the old lady in Celadon Mansion has Tea (stepping on a gate's trigger with it
+       opens all four). Silph Co: the Card Key on 5F (through the 5F-9F warp pad), 3F's card-key door to the pad up to 7F
+       (the rival's waiting), Lapras there, 7F's pad to 11F, its card-key door, Giovanni, the President's Master Ball. */
+    {STEP_TALK, "Celadon Mansion · Tea", "CeladonCity_Condominiums_1F", {"_EventScript_TeaWoman"}, 0, NULL, NULL, {0}, 0x2A6},
+    {STEP_TALK, "Mr. Psychic · TM29", "SaffronCity_MrPsychicsHouse", {"_EventScript_MrPsychic"}, 0, NULL, NULL, {0}, 0x245},
+    {STEP_TALK, "Fighting Dojo · Hitmonlee", "SaffronCity_Dojo", {"_EventScript_MasterKoichi", "_EventScript_HitmonleeBall",
+                                                                   "_EventScript_HitmonchanBall"}, 0, NULL, NULL, {0}, 0x278},
+    {STEP_TALK, "Silph Co · the Card Key", "SilphCo_5F", {"_EventScript_ItemCardKey"}, 0, "CARD KEY"},
+    {STEP_TALK, "Silph Co 3F · the card-key door", "SilphCo_3F", {"_EventScript_Door2"}, 0, NULL, NULL, {0}, 0x27D},
+    {STEP_TALK, "Silph Co 7F · Lapras", "SilphCo_7F", {"_EventScript_LaprasGuy"}, 0, NULL, NULL, {0}, 0x246},
+    {STEP_TEACH, "Teach Surf", NULL, {NULL}, 0, "HM03", "SURF"}, /* Lapras can, if no one else */
+    {STEP_TALK, "Silph Co 11F · the card-key door", "SilphCo_11F", {"_EventScript_Door"}, 0, NULL, NULL, {0}, 0x28D},
+    {STEP_TALK, "Silph Co · Giovanni", "SilphCo_11F", {"_EventScript_President"}, 0, NULL, NULL, {0}, 0x3E},
+    {STEP_TALK, "Silph Co · the Master Ball", "SilphCo_11F", {"_EventScript_President"}, 0, NULL, NULL, {0}, 0x250},
+    {STEP_GYM, "Saffron Gym · Sabrina", "SaffronCity_Gym", {"_EventScript_Sabrina"}, 6, NULL, NULL, {47, 44, 44}},
+    /* Cinnabar, by Surf south from Pallet (Seafoam's currents need a boulder puzzle): the Secret Key is in the Pokémon
+       Mansion's basement, through its statue switches (mansionStatue); it opens Blaine's gym. Then Giovanni's, which opens
+       once you come into Viridian with badges 2 to 7. */
+    {STEP_TALK, "Pokémon Mansion · the Secret Key", "PokemonMansion_B1F", {"_EventScript_ItemSecretKey"}, 0, "SECRET KEY"},
+    {STEP_GYM, "Cinnabar Gym · Blaine", "CinnabarIsland_Gym", {"_EventScript_Blaine"}, 7, NULL, NULL, {52, 46, 49}},
+    {STEP_GYM, "Viridian Gym · Giovanni", "ViridianCity_Gym", {"_EventScript_Giovanni"}, 8, NULL, NULL, {48, 48, 53}},
+    /* Route 22's rival waits on the only way (the ambush check sizes him up); Route 23's guards check the badges. Victory
+       Road's barriers come down as boulders are pushed onto their switches (solved: 1F's, 2F's, 3F's, then 3F's down
+       the hole, falling after it to 2F for the last). Leaving for Route 23 sets them all back. */
+    {STEP_BOULDER, "Victory Road 1F · a boulder to the switch", "VictoryRoad_1F", {NULL}, 0, NULL, NULL, {0}, 0, 5, 20, 16, 0x4064, 100},
+    {STEP_BOULDER, "Victory Road 2F · a boulder to the switch", "VictoryRoad_2F", {NULL}, 0, NULL, NULL, {0}, 0, 11, 2, 19, 0x4065, 100},
+    {STEP_BOULDER, "Victory Road 3F · a boulder to the switch", "VictoryRoad_3F", {NULL}, 0, NULL, NULL, {0}, 0, 10, 7, 7, 0x4067, 100},
+    {STEP_BOULDER, "Victory Road 3F · a boulder down the hole", "VictoryRoad_3F", {NULL}, 0, NULL, NULL, {0}, 0x59, 8, 34, 18},
+    {STEP_BOULDER, "Victory Road 2F · a boulder to the other switch", "VictoryRoad_2F", {NULL}, 0, NULL, NULL, {0}, 0, 12, 14, 19, 0x4066, 100},
+    /* The League: the Elite Four one room after another, no way out till the Champion's beaten (a loss sets them all back,
+       and so do their flags), whose battle starts as you walk in. The game's beaten: 0x82C. */
+    {STEP_GYM, "Elite Four · Lorelei", "PokemonLeague_LoreleisRoom", {"_EventScript_Lorelei"}, 0, NULL, NULL, {58, 55, 57}, 0x4B8},
+    {STEP_GYM, "Elite Four · Bruno", "PokemonLeague_BrunosRoom", {"_EventScript_Bruno"}, 0, NULL, NULL, {57, 56, 57}, 0x4B9},
+    {STEP_GYM, "Elite Four · Agatha", "PokemonLeague_AgathasRoom", {"_EventScript_Agatha"}, 0, NULL, NULL, {59, 59, 59}, 0x4BA},
+    {STEP_GYM, "Elite Four · Lance", "PokemonLeague_LancesRoom", {"_EventScript_Lance"}, 0, NULL, NULL, {62, 62, 60}, 0x4BB},
+    {STEP_GO, "The Champion", "PokemonLeague_ChampionsRoom", {NULL}, 0, NULL, NULL, {64, 64, 64}, 0x82C},
+};
+enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
+
+int botStoryCount(void) { return STORY_COUNT; }
+const char *botStoryName(int step) { return step >= 0 && step < STORY_COUNT ? STORY[step].name : NULL; }
+
+static bool knows(FR *fr, const FRState *s, const char *move) {
+    for (int i = 0; i < s->partyCount; i++)
+        for (int k = 0; k < 4; k++) {
+            FRMove m;
+            if (s->party[i].moves[k] && frMoveInfo(fr, s->party[i].moves[k], &m) && !strcmp(m.name, move)) return true;
+        }
+    return false;
+}
+
+static _Thread_local int storyFrom; /* tests: the steps before this one count as done (Bot.storyFrom) */
+
+/* Through Victory Road: the Indigo Plateau's been reached (its fly flag, 0x899), or it's in reach from here. Leaving by
+   the north exit sets the boulder switches back just as leaving south does, so without this the steps come undone on the
+   plateau's doorstep and it turns back for 1F's boulder. */
+static bool pastVictoryRoad(FR *fr, const FRState *s) {
+    if (frFlag(fr, 0x899)) return true;
+    const char *label = frMapLabel(fr, s->mapGroup, s->mapNum);
+    int g, n;
+    if ((strcmp(label, "Route23") && strncmp(label, "VictoryRoad_", 12)) || !frFindMap(fr, "IndigoPlateau_Exterior", &g, &n)) return false;
+    WorldRoute r;
+    return worldRoute(fr, s->mapGroup << 8 | s->mapNum, s->x, s->y, 3, ^bool(int map, int area) { return map == (g << 8 | n); }, &r);
+}
+
+static bool stepDone(FR *fr, const FRState *s, int step) {
+    if (step < storyFrom) return true;
+    if (STORY[step].kind == STEP_BOULDER && !strncmp(STORY[step].map, "VictoryRoad_", 12) && pastVictoryRoad(fr, s)) return true;
+    if (STORY[step].badge) return s->badges >> (STORY[step].badge - 1) & 1;
+    if (STORY[step].var) return frVar(fr, STORY[step].var) == STORY[step].value;
+    if (STORY[step].flag) return frFlag(fr, STORY[step].flag);
+    if (STORY[step].move) return knows(fr, s, STORY[step].move);
+    return frHasItem(fr, frItemId(fr, STORY[step].item));
+}
+
+/* Teaching a TM or HM: to whoever in the party can learn it and gives up the least for it (a free slot, or a move
+   that doesn't hit), the strongest of them if that's a tie. Opens START; teachMenus does the rest. -1: no one in the
+   party can, so b->pick is someone in the PC who can, to fetch. */
+static int teach(Bot *b, FR *fr, const FRState *s, const char *item, const char *move) {
+    int tm = frItemId(fr, item) - frItemId(fr, "TM01");
+    b->teachMove = 0;
+    for (int id = 1; id <= 354 && !b->teachMove; id++) {
+        FRMove m;
+        if (frMoveInfo(fr, id, &m) && !strcmp(m.name, move)) b->teachMove = id;
+    }
+    double least = 1e9;
+    b->learner = -1;
+    for (int i = 0; i < s->partyCount; i++) {
+        const FRMon *mon = &s->party[i];
+        if (!mon->speciesId || !frCanLearnTM(fr, mon->speciesId, tm)) continue;
+        bool room = false; /* a free slot: no move to forget */
+        for (int k = 0; k < 4; k++) room |= !mon->moves[k];
+        int forget = room ? -1 : teamForget(fr, mon->speciesId, mon->moves, b->teachMove);
+        if (!room && forget < 0) /* nothing it'd rather drop: its weakest (never an HM move: the game won't have it) */
+            for (int k = 0; k < 4; k++)
+                if (!teamHM(mon->moves[k]) && (forget < 0 || teamWorth(fr, mon->speciesId, mon->moves[k]) < teamWorth(fr, mon->speciesId, mon->moves[forget]))) forget = k;
+        if (!room && forget < 0) continue; /* all HMs: it can't take another */
+        double loss = forget >= 0 ? teamWorth(fr, mon->speciesId, mon->moves[forget]) : 0;
+        if (loss < least || (loss == least && mon->level > s->party[b->learner].level)) b->learner = i, b->forget = forget, least = loss;
+    }
+    if (b->learner < 0) {
+        FRStored st[64];
+        int n = frStored(fr, st, 64), box = frBox(fr);
+        for (int i = 0; i < n; i++)
+            if (st[i].box == box && frCanLearnTM(fr, st[i].speciesId, tm)) {
+                b->pick = (TeamPick){true, -1, st[i].box, st[i].slot, st[i].speciesId, st[i].level, st[i].level, 0, ""};
+                memcpy(b->pick.name, st[i].species, sizeof b->pick.name);
+                b->teamOp = TEAM_FETCH;
+                return -1;
+            }
+        snprintf(b->goal, sizeof b->goal, "No one can learn %s", move);
+        b->done = true;
+        return press(b, 0, 0, 1, "-");
+    }
+    b->teaching = true;
+    snprintf(b->goal, sizeof b->goal, "Teach %s to %s", move, s->party[b->learner].species);
+    because(b, "%s opens the way on", move);
+    return press(b, FR_START, 4, 12, "START");
+}
+
+/* Healing from the bag rather than walking back to a Pokémon Center: when none is within 2 doors, or there's no leaving
+   (Victory Road, the League). A fainted one gets a Revive; then whoever's worst off of those standing gets the smallest
+   item that makes up what they're missing. */
+static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y) {
+    const char *label = frMapLabel(fr, here >> 8, here & 255);
+    WorldRoute near;
+    bool stuckHere = strstr(label, "VictoryRoad") || strstr(label, "PokemonLeague") || strstr(label, "IndigoPlateau");
+    int revive = frHasItem(fr, frItemId(fr, "REVIVE")) ? frItemId(fr, "REVIVE") : frHasItem(fr, frItemId(fr, "MAX REVIVE")) ? frItemId(fr, "MAX REVIVE") : 0;
+    if ((!healsHeld(fr) && !revive) || (!stuckHere && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near)))
+        return false;
+    for (int i = 0; revive && i < s->partyCount; i++) /* a fainted one first, with a Revive */
+        if (s->party[i].speciesId && s->party[i].hp == 0) {
+            b->healing = true, b->healItem = revive, b->healTarget = i, b->healFrom = 0;
+            return true;
+        }
+    int target = -1;
+    for (int i = 0; i < s->partyCount; i++)
+        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * b->healAt &&
+            (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp)) target = i;
+    if (target < 0) return false;
+    int missing = s->party[target].maxHp - s->party[target].hp, item = 0;
+    for (int k = 0; k < 4 && !item; k++)
+        if (frHasItem(fr, frItemId(fr, HEALS[k])) && HEALS_HP[k] >= missing) item = frItemId(fr, HEALS[k]);
+    for (int k = 3; k >= 0 && !item; k--) /* none makes it all up: the strongest there is */
+        if (frHasItem(fr, frItemId(fr, HEALS[k]))) item = frItemId(fr, HEALS[k]);
+    if (!item) return false; /* (only a Revive, and no one's fainted) */
+    b->healing = true, b->healItem = item, b->healTarget = target, b->healFrom = s->party[target].hp;
+    return true;
+}
+
+/* START, BAG, the Items pocket, the item, USE, the Pokémon; once its HP's up, B back out of it all. */
+static int healMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
+    bool done = b->healTarget >= s->partyCount || s->party[b->healTarget].hp > b->healFrom || !frHasItem(fr, b->healItem);
+    char name[16];
+    frItemName(fr, b->healItem, name);
+    b->activity = BOT_HEAL;
+    snprintf(b->goal, sizeof b->goal, done ? "Close the menus" : "Use a %s on %s", name, s->party[b->healTarget].species);
+    if (done) return press(b, FR_B, 4, 12, "B");
+    switch (mu->menu) {
+    case FR_MENU_START:
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_START_BAG) return pickRow(b, mu->cursor, i, "BAG");
+        break;
+    case FR_MENU_BAG: {
+        int pocket, index, slot = frBagSlot(fr, 0, b->healItem);
+        if (!frBagCursor(fr, &pocket, &index) || slot < 0) break;
+        if (pocket != 0) return press(b, FR_LEFT, 4, 12, "left");
+        return pickRow(b, index, slot, name);
+    }
+    case FR_MENU_ITEM_ACTIONS: return pickRow(b, mu->cursor, 0, "USE");
+    case FR_MENU_PARTY: return pickRow(b, mu->cursor, b->healTarget, s->party[b->healTarget].species);
+    case FR_MENU_NONE: return press(b, FR_A, 4, 12, "A"); /* its message */
+    }
+    return press(b, FR_B, 4, 12, "B");
+}
+
+/* START, BAG, the Key Items pocket, the TM Case, USE, the TM or HM, USE, the learner, and a move to forget if it has
+   four; then B back out of it all. */
+static int teachMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu, const char *item, const char *move) {
+    bool done = knows(fr, s, move);
+    b->activity = BOT_TEAM;
+    snprintf(b->goal, sizeof b->goal, done ? "Close the menus" : "Teach %s to %s", move, b->learner >= 0 ? s->party[b->learner].species : "?");
+    if (done) return press(b, FR_B, 4, 12, "B");
+    switch (mu->menu) {
+    case FR_MENU_START:
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_START_BAG) return pickRow(b, mu->cursor, i, "BAG");
+        break;
+    case FR_MENU_BAG: {
+        int pocket, index, slot = frBagSlot(fr, 1, frItemId(fr, "TM CASE"));
+        if (!frBagCursor(fr, &pocket, &index) || slot < 0) break;
+        if (pocket != 1) return press(b, pocket < 1 ? FR_RIGHT : FR_LEFT, 4, 12, pocket < 1 ? "right" : "left");
+        return pickRow(b, index, slot, "TM CASE");
+    }
+    case FR_MENU_ITEM_ACTIONS:
+    case FR_MENU_TM_ACTIONS: return pickRow(b, mu->cursor, 0, "USE");
+    case FR_MENU_TM_CASE: { /* its row: the HMs come first, then the TMs, each by number */
+        int first = frItemId(fr, "TM01"), mine = frItemId(fr, item), hm = first + 50, row = 0;
+        for (int id = first; id < first + 58; id++)
+            if (frBagSlot(fr, 3, id) >= 0 && ((id >= hm) == (mine >= hm) ? id < mine : id >= hm)) row++;
+        return pickRow(b, mu->cursor, row, item);
+    }
+    case FR_MENU_PARTY:
+        if (mu->battle || b->learner < 0) break;
+        return pickRow(b, mu->cursor, b->learner, s->party[b->learner].species);
+    case FR_MENU_REPLACE_MOVE: return b->forget >= 0 ? press(b, FR_A, 4, 12, "YES") : press(b, FR_B, 4, 12, "NO");
+    case FR_MENU_FORGET_MOVE: {
+        int target = b->forget >= 0 ? b->forget : 4;
+        if (mu->cursor != target) return press(b, mu->cursor < target ? FR_DOWN : FR_UP, 4, 8, mu->cursor < target ? "down" : "up");
+        return press(b, FR_A, 4, 16, "A");
+    }
+    }
+    return press(b, FR_B, 4, 12, "B");
+}
+
+/* The area (see world.h) where a story target stands on its map, from the ROM's layout: a person or a sign-like thing.
+   0 if it can't tell, and then anywhere on the map will do. */
+typedef struct { int count, area[4]; } Areas;
+
+/* The areas a story target is reached from: its own tile's, or, on a blocked one (a sign, Snorlax lying across the
+   road), each beside it: only one side of Snorlax is the near one. */
+static Areas targetArea(FR *fr, int map, const char *label, const char *target) {
+    static _Thread_local FRMap m;
+    Areas out = {0};
+    char script[96];
+    snprintf(script, sizeof script, "%s%s", label, target);
+    uint32_t want = frSym(fr, script);
+    int tiles[8][2], count = 0;
+    if (map < 0 || !want || !frMapAt(fr, map >> 8, map & 255, &m)) return out;
+    for (int i = 0; i < m.templateCount && !count; i++)
+        if (m.templates[i].script == want) tiles[count][0] = m.templates[i].x, tiles[count++][1] = m.templates[i].y;
+    for (int i = 0; i < m.signCount && count < 8; i++) /* a sign may cover several tiles (a card-key door) */
+        if (m.signs[i].script == want) tiles[count][0] = m.signs[i].x, tiles[count++][1] = m.signs[i].y;
+    for (int t = 0; t < count; t++) {
+        int x = tiles[t][0], y = tiles[t][1], own = worldArea(fr, map, x, y, false);
+        for (int d = -1; d < 4; d++) {
+            int a = d < 0 ? own : own ? 0 : worldArea(fr, map, x + DX[d], y + DY[d], false), k = 0;
+            while (k < out.count && out.area[k] != a) k++;
+            if (a && k == out.count && out.count < 4) out.area[out.count++] = a;
+        }
+    }
+    return out;
+}
+
+/* Strength: the first move of a shortest way to get a boulder (local id, at bx, by) onto (tx, ty) or into the hole there,
+   from the player at (px, py), on the live map: breadth-first over where the player and the boulder are. Walking into
+   it pushes it a tile (the player stays put) if the tile past it is open floor on its level with nothing on it, or a
+   hole; everything else placed on the map is a wall, and so are doors. Returns the direction, -1 if there's no way. */
+static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int bx, int by, int tx, int ty, bool *push) {
+    int w = m->width, n = w * m->height, found = -1;
+    if (n > 2048) return -1;
+    /* An arrow mat (0x62-0x65: east, west, north, south) only sends you off when you press its way while on it: the
+       player can cross one. Other doors, never. */
+    int (^arrow)(int) = ^int(int i) { int v = m->behavior[i]; return v == 0x62 ? 3 : v == 0x63 ? 2 : v == 0x64 ? 1 : v == 0x65 ? 0 : -1; };
+    bool (^other)(int, int, bool) = ^bool(int x, int y, bool walking) { /* someone or something else there, or a door */
+        for (int i = 0; i < m->liveCount; i++)
+            if (m->live[i].x == x && m->live[i].y == y && m->live[i].localId != id) return true;
+        for (int i = 0; i < m->warpCount; i++)
+            if (m->warps[i].x == x && m->warps[i].y == y && !(walking && arrow(y * w + x) >= 0)) return true;
+        return avoided(b, x, y);
+    };
+    bool (^floor)(int, int, bool) = ^bool(int x, int y, bool walking) {
+        return x >= 0 && y >= 0 && x < w && y < m->height && !m->wall[y * w + x] && !m->water[y * w + x] && !other(x, y, walking);
+    };
+    uint8_t *first = calloc((size_t)n * n, 1); /* 1 + the first move's direction, + 4 if it pushed */
+    int *queue = malloc(sizeof(int) * (size_t)n * n), head = 0, tail = 0, start = (py * w + px) * n + by * w + bx;
+    first[start] = 0xFF, queue[tail++] = start;
+    while (head < tail && found < 0) {
+        int c = queue[head++], p = c / n, q = c % n;
+        for (int d = 0; d < 4; d++) {
+            int x = p % w + DX[d], y = p / w + DY[d], np = y * w + x, nq = q;
+            if (x < 0 || y < 0 || x >= w || y >= m->height) continue;
+            if (np == q) { /* a push */
+                int qx = x + DX[d], qy = y + DY[d], t = qy * w + qx;
+                bool hole = qx >= 0 && qy >= 0 && qx < w && qy < m->height && m->behavior[t] == 0x66;
+                if (!hole && (!floor(qx, qy, false) || !frLevels(m->elevation[q], m->elevation[t]))) continue;
+                nq = t, np = p;
+            } else if (!floor(x, y, true) || arrow(p) == d || !frCanStep(m->behavior[p], m->behavior[np], d) || !frLevels(m->elevation[p], m->elevation[np]))
+                continue;
+            int next = np * n + nq;
+            if (first[next]) continue;
+            first[next] = first[c] == 0xFF ? 1 + d + 4 * (nq != q) : first[c];
+            if (nq == ty * w + tx) { found = next; break; }
+            queue[tail++] = next;
+        }
+    }
+    int move = found >= 0 ? first[found] - 1 : -1;
+    if (getenv("FR_DEBUG_ROUTE")) fprintf(stderr, "boulder %d at (%d,%d) to (%d,%d) from (%d,%d): %d states, move %d\n", id, bx, by, tx, ty, px, py, tail, move); /* DEBUG */
+    free(first), free(queue);
+    if (move >= 0) *push = move >= 4;
+    return move >= 0 ? move % 4 : -1;
+}
+
+/* The Pokémon Mansion's statues all flip one switch (flag 0x26C) that opens some ways and shuts others on every floor,
+   so its way through was solved ahead: in, 2F's statue to off, up to 3F, its statue to on, down a hole to 1F, the stairs
+   to B1F, (24,29) to off and (27,5) to on for the Secret Key; out, (27,5) to off and (24,29) to on, and up and out.
+   With no way to where it's going: the furthest of those floors it can reach, or, on it, its statue, if the switch
+   isn't as the way needs it there. Each press changes the world's plan. */
+static bool inMansion(FR *fr, int map) { return map >= 0 && !strncmp(frMapLabel(fr, map >> 8, map & 255), "PokemonMansion_", 15); }
+
+static bool mansionStatue(FR *fr, int map, int *x, int *y) {
+    const char *label = frMapLabel(fr, map >> 8, map & 255);
+    if (!inMansion(fr, map)) return false;
+    bool on = frFlag(fr, 0x26C), key = frHasItem(fr, frItemId(fr, "SECRET KEY"));
+    if (!strcmp(label + 15, "2F") && on && !key) return *x = 2, *y = 16, true;
+    if (!strcmp(label + 15, "3F") && !on && !key) return *x = 12, *y = 5, true;
+    if (strcmp(label + 15, "B1F")) return false;
+    bool far = key ? on : !on; /* (27,5): off to on on the way in, back off on the way out */
+    return *x = far ? 27 : 24, *y = far ? 5 : 29, true;
+}
+
+/* Somewhere with wild Pokémon to train on: land encounters, and not the Safari Zone (no EXP there, and $500 a trip), nor
+   Pokémon Tower without the Silph Scope (ghosts that can't be fought: every battle's a run). */
+static bool trainingGround(FR *fr, int map) {
+    FRWild any[16];
+    const char *label = frMapLabel(fr, map >> 8, map & 255);
+    return frWild(fr, map >> 8, map & 255, FR_LAND, any, 16) > 0 && !strstr(label, "SafariZone") && !(ghostsHidden && strstr(label, "PokemonTower"));
+}
+
+/* Who to raise for the Pokédex: of the party and the box the PC opens on, the one that evolves (by leveling) into a
+   species not yet owned for the least EXP. Haunter from a Gastly beats finding a Haunter. Only if it's worth it where
+   the bot is: the EXP it needs should come from RAISE_BATTLES wild battles in the grass at hand (wild: map), at its
+   Pokémon's levels; one that can't fight them (no attack, or far below them) switches out and gets half. */
+enum { RAISE_BATTLES = 12 };
+static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, TeamPick *out) { /* keep: a species already being raised:
+                                                                                     that one, whatever it costs */
+    static _Thread_local FRStored stored[420];
+    FRWild there[16];
+    int count = frStored(fr, stored, 420), box = frBox(fr), kinds = wild >= 0 ? frWild(fr, wild >> 8, wild & 255, FR_LAND, there, 16) : 0;
+    double perBattle = 0, wildLevel = 0; /* a wild battle's EXP there, on average (base EXP x level / 7), and its level */
+    for (int i = 0; i < kinds; i++) {
+        FRSpecies sp;
+        frSpeciesInfo(fr, there[i].species, &sp);
+        double at = (there[i].minLevel + there[i].maxLevel) / 2.0;
+        perBattle += there[i].percent / 100.0 * sp.expYield * at / 7, wildLevel += there[i].percent / 100.0 * at;
+    }
+    uint32_t best = UINT32_MAX;
+    memset(out, 0, sizeof *out);
+    if (perBattle <= 0 && !keep) return false;
+    for (int i = 0; i < s->partyCount + count; i++) {
+        bool party = i < s->partyCount;
+        const FRStored *st = party ? NULL : &stored[i - s->partyCount];
+        if (st && st->box != box) continue;
+        int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into;
+        int at = frEvolution(fr, species, &into);
+        if (!at || frOwned(fr, frNational(fr, into)) || (keep && species != keep)) continue;
+        FRSpecies sp;
+        frSpeciesInfo(fr, species, &sp);
+        uint32_t exp = at > level ? frExperience(fr, sp.growth, at) - frExperience(fr, sp.growth, level) : 0;
+        const int *moves = party ? s->party[i].moves : st->moves;
+        bool fights = false;
+        for (int k = 0; k < 4; k++) fights |= moves[k] && teamWorth(fr, species, moves[k]) > 0;
+        double share = fights && level + 5 >= wildLevel ? 1 : 0.5;
+        if (exp >= best || (!keep && exp > RAISE_BATTLES * perBattle * share)) continue; /* too long a job here and now */
+        best = exp;
+        *out = (TeamPick){true, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, at, exp, "", 0};
+        memcpy(out->name, party ? s->party[i].species : st->species, sizeof out->name);
+    }
+    return out->found;
+}
+
+/* The next gym still to beat (a STORY index), or -1. */
+static int nextGym(FR *fr, const FRState *s) {
+    for (int i = 0; i < STORY_COUNT; i++)
+        if (STORY[i].kind == STEP_GYM && !stepDone(fr, s, i)) return i;
+    return -1;
+}
+
+/* Who fights that gym's leader (see team.h), worked out again when the party changes and now and then: whoever'd need
+   the least EXP to win. The lead keeps the job (it's been training for it) unless someone else would need a third
+   less. Margin: 2 levels' cushion, and a lesson's. */
+/* Sized up with the fight simulator (team.h), types and all, not just levels: ready if someone in the party who's
+   standing would beat their team as it stands, with margin levels to spare (whoever leads switches out to them if it's
+   outmatched). need: the level the lead would win at, or their top level plus the margin if it can't win at all. */
+static bool readyAgainst(FR *fr, const FRState *s, int trainer, int margin, int *need) {
+    int species[6], levels[6], n = frTrainerParty(fr, trainer, species, levels), top = 0;
+    for (int i = 0; i < n; i++) top = levels[i] > top ? levels[i] : top;
+    TeamPick c[6];
+    int count = teamCandidates(fr, trainer, margin, false, c, 6);
+    bool ready = false;
+    *need = top + margin;
+    for (int i = 0; i < count; i++) {
+        if (!c[i].found) continue;
+        ready |= s->party[c[i].partySlot].hp > 0 && c[i].need <= s->party[c[i].partySlot].level;
+        if (c[i].partySlot == 0) *need = c[i].need;
+    }
+    return ready;
+}
+
+/* Ready for a trainer whose scene starts on a step (a rival), as for any trainer (a lesson's levels to spare), or with
+   the lead already at the level it'd train to. Worked out again when the party changes, and now and then. */
+static bool ambushReady(Bot *b, FR *fr, const FRState *s, int trainer) {
+    int party = s->party[0].speciesId * 8 + s->partyCount;
+    if (b->ambushFor != trainer || b->ambushParty != party || frFrames(fr) - b->ambushAt > 1800) {
+        b->ambushReady = readyAgainst(fr, s, trainer, b->trainBonus, &b->ambushNeed);
+        b->ambushFor = trainer, b->ambushParty = party, b->ambushAt = frFrames(fr);
+    }
+    return b->ambushReady || s->party[0].level >= b->ambushNeed;
+}
+
+static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
+    if (step == b->pickGym && b->pickParty == s->party[0].speciesId * 8 + s->partyCount && frFrames(fr) - b->pickAt <= 1800) return;
+    static _Thread_local TeamPick all[48];
+    char script[64];
+    snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
+    int n = teamCandidates(fr, frTrainerId(fr, frSym(fr, script)), b->trainBonus + 2, true, all, 48), leadNeed = 0;
+    TeamPick pick = n && all[0].found ? all[0] : (TeamPick){0};
+    for (int i = 0; i < n; i++) {
+        if (all[i].partySlot != 0) continue;
+        leadNeed = all[i].need ? all[i].need - b->trainBonus - 2 : 0;
+        if (all[i].found && all[0].exp * 3 >= all[i].exp * 2) pick = all[i];
+    }
+    b->pick = pick, b->pick.leadNeed = leadNeed;
+    b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = s->party[0].speciesId * 8 + s->partyCount;
+}
+
+/* A sign-like event with that script on the map: where it is, and the side (FR_SOUTH...) it's used from, 0 for any. */
+static int signSide(const FRMap *m, int i) {
+    static const int sides[5] = {0, FR_SOUTH, FR_NORTH, FR_WEST, FR_EAST}; /* kind 1: the player faces north, from below */
+    return m->signs[i].kind < 5 ? sides[m->signs[i].kind] : 0;
+}
+
+static bool findSign(const FRMap *m, uint32_t script, int *x, int *y, int *side) {
+    for (int i = 0; script && i < m->signCount; i++)
+        if (m->signs[i].script == script && m->signs[i].kind < 5) return *x = m->signs[i].x, *y = m->signs[i].y, *side = signSide(m, i), true;
+    return false;
+}
+
+static bool skipped(const Bot *b, FR *fr, uint32_t script) {
+    for (int i = 0; i < 8; i++)
+        if (b->skip[i] == script && frFrames(fr) < b->skipUntil[i]) return true;
+    return false;
+}
+
+/* The nearest item ball or trainer of a kind still to do, and the way there. */
+static const FrontierItem *nearestTodo(Bot *b, FR *fr, int here, int x, int y, int kind, WorldRoute *r) {
+    Frontier *t = &b->todo;
+    for (int i = 0; i < t->count && b->sticky; i++) { /* the one it set out for, while there's still a way: two equally far
+                                                        would otherwise trade places as it walks */
+        const FrontierItem *it = &t->items[i];
+        if (it->script != b->sticky || it->kind != kind || it->done || skipped(b, fr, it->script)) continue;
+        int area = worldArea(fr, it->map, it->x, it->y, true);
+        if (worldRoute(fr, here, x, y, 8, ^bool(int map, int a) { return map == it->map && a == area; }, r)) return it;
+    }
+    if (!worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { /* past the scan's 5: what it kept from earlier scans */
+            for (int i = 0; i < t->count; i++) {
+                const FrontierItem *it = &t->items[i];
+                if (it->kind == kind && !it->done && it->map == map && !skipped(b, fr, it->script) && worldArea(fr, map, it->x, it->y, true) == area) return true;
+            }
+            return false;
+        }, r))
+        return NULL;
+    const FrontierItem *best = NULL;
+    for (int i = 0; i < t->count; i++) {
+        const FrontierItem *it = &t->items[i];
+        if (it->kind != kind || it->done || it->map != r->map || skipped(b, fr, it->script) || worldArea(fr, r->map, it->x, it->y, true) != r->area) continue;
+        if (!best || (r->map == here && abs(it->x - x) + abs(it->y - y) < abs(best->x - x) + abs(best->y - y))) best = it;
+    }
+    if (best) b->sticky = best->script;
+    return best;
+}
+
+static int decide(Bot *b, FR *fr) {
+    FRState s;
+    frState(fr, &s);
+    if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
+    ghostsHidden = !frHasItem(fr, b->scopeItem);
+    storyFrom = b->storyFrom;
+    if (!b->storyDone && b->mission == BOT_PLAY && s.partyCount) /* where the story's at from the start (the window shows the next
+                                                                    step), not only once the story's next */
+        while (b->storyDone < STORY_COUNT && stepDone(fr, &s, b->storyDone)) b->storyDone++;
+    if ((b->mission == BOT_CATCH || b->mission == BOT_PLAY) && s.overworld && !s.battle) {
+        int owned = 0;
+        for (int n = 1; n <= 386; n++) owned += frOwned(fr, n);
+        if (b->startOwned < 0) b->startOwned = owned;
+        b->caught = owned - b->startOwned;
+    }
+    b->hasTarget = false;
+    b->pathLength = 0;
+    if (s.whiteout && s.partyCount && !b->blackedOut) { /* blacked out: this run is over, and the next one learns from it */
+        b->blackedOut = b->done = true;
+        if (b->trainerBattle) { /* outfought: 2 levels more before gyms and trainers */
+            b->trainBonus += 2;
+            snprintf(b->goal, sizeof b->goal, "Blacked out! Next run trains %d levels more", b->trainBonus);
+        } else { /* worn down by wild Pokémon: heal and run sooner */
+            b->healAt = b->healAt + 10 < 80 ? b->healAt + 10 : 80;
+            b->runAt = b->runAt + 10 < 50 ? b->runAt + 10 : 50;
+            snprintf(b->goal, sizeof b->goal, "Blacked out! Next run heals at %d%% HP", b->healAt);
+        }
+        because(b, "Every Pokémon fainted");
+    }
+    if (b->done) return press(b, 0, 0, 30, "-");
+    if ((s.mapGroup << 8 | s.mapNum) != b->movedMap) b->repairs = 0;
+    /* Moved: off this map, or (unless it's walking the grass on purpose) more than 2 tiles from where it last counted as
+       moving; going round and round in a few tiles (the spinning floor) is standing still. */
+    int reach = b->activity == BOT_HUNT || b->activity == BOT_TRAIN ? 0 : 2;
+    if (s.battle || s.locked || !s.overworld || (s.mapGroup << 8 | s.mapNum) != b->movedMap || abs(s.x - b->movedX) + abs(s.y - b->movedY) > reach)
+        b->movedAt = frFrames(fr), b->movedMap = s.mapGroup << 8 | s.mapNum, b->movedX = s.x, b->movedY = s.y;
+    long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges); /* only what can't go back: wins,
+                                      not battles (crossing grass back and forth between two goals meets plenty, all run from) */
+    for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
+    if (progress != b->progress || !s.partyCount) b->progress = progress, b->progressAt = frFrames(fr);
+    if (frFrames(fr) - b->progressAt > 10 * 3600) { /* moving, maybe, but getting nowhere (two goals trading places, a
+                                                       loop through doors): count it, and start its plans over */
+        b->stuck++, b->progressAt = b->movedAt = frFrames(fr), b->repairs++;
+        snprintf(b->stuckWhy, sizeof b->stuckWhy, "No progress in 10 minutes: %s", b->goal);
+        worldForget(fr);
+        memset(b->skipUntil, 0, sizeof b->skipUntil);
+        if (b->object) b->skip[0] = b->object, b->skipUntil[0] = frFrames(fr) + 60 * 3600; /* but not whatever it was after: an
+                                                                                    hour on, with everything else tried first */
+        memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
+        b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000;
+    }
+    if (frFrames(fr) - b->movedAt > 2 * 3600) { /* self-repair: free to walk, yet still for two game minutes, whatever the reason
+                                                   (no plan, a way it thinks is shut): forget every way, target and tile it
+                                                   gave up on and plan afresh. Still stuck after that, it leaves this map by
+                                                   any door it can reach (below). */
+        worldForget(fr);
+        memset(b->skipUntil, 0, sizeof b->skipUntil);
+        b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000, b->movedAt = frFrames(fr), b->repairs++;
+        memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
+        b->stuck++;
+        snprintf(b->stuckWhy, sizeof b->stuckWhy, "Still for 2 minutes: %s", b->goal);
+        snprintf(b->goal, sizeof b->goal, "Stuck: starting its plans over");
+        because(b, "Two minutes on one tile");
+        return press(b, 0, 0, 20, "wait");
+    }
+    FRMenu mu;
+    if (b->healing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return healMenus(b, fr, &s, &mu);
+    if (b->teaching && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) {
+        if (!mu.menu) return press(b, FR_A, 4, 12, "A"); /* a message between screens ("Which move should be forgotten?") */
+        /* the step that opened them: once that move's known it backs out (not on to the next HM, with this learner) */
+        return teachMenus(b, fr, &s, &mu, STORY[b->teachStep].item, STORY[b->teachStep].move);
+    }
+    if (s.bag) { /* the bag, opened from a battle to throw a ball (Poké Balls pocket, 2) or heal (Items, 0): the pocket, the
+                    item's slot, A to pick, A to use */
+        bool heal = !b->throwing && b->healItem;
+        int pocket, index, want = heal ? 0 : 2, slot = frBagSlot(fr, want, heal ? b->healItem : b->ball);
+        if ((!b->throwing && !heal) || slot < 0 || !frBagCursor(fr, &pocket, &index)) return press(b, FR_B, 4, 12, "B");
+        snprintf(b->goal, sizeof b->goal, heal ? "Get a healing item out of the bag" : "Get a Poké Ball out of the bag");
+        if (pocket != want) return press(b, pocket < want ? FR_RIGHT : FR_LEFT, 4, 12, pocket < want ? "right" : "left");
+        if (index != slot) return press(b, index < slot ? FR_DOWN : FR_UP, 4, 8, index < slot ? "down" : "up");
+        return press(b, FR_A, 4, 16, "A");
+    }
+    /* the field's menus: START, the party screen, the PC, while sorting the team out (B out of them otherwise) */
+    if (s.partyCount && frMenu(fr, &mu) && !mu.battle && mu.menu <= FR_MENU_BOX_EXIT && (mu.menu != FR_MENU_CHOICE || b->teamOp == TEAM_FETCH))
+        return organize(b, fr, &s, &mu);
+    if (mu.menu == FR_MENU_FORGET_MOVE) { /* the move to forget (or the new one, 4: don't learn it) */
+        int target = b->forget >= 0 ? b->forget : 4;
+        snprintf(b->goal, sizeof b->goal, target < 4 ? "Forget a move for a stronger one" : "Don't learn the new move");
+        if (mu.cursor != target) return press(b, mu.cursor < target ? FR_DOWN : FR_UP, 4, 8, mu.cursor < target ? "down" : "up");
+        return press(b, FR_A, 4, 16, "A");
+    }
+    if (s.partyMenu && !mu.battle) return press(b, 0, 0, 4, "wait"); /* the field's party screen mid-swap */
+    if (s.partyMenu) { /* the battle's: who it's switching to, or (one fainted) whoever'd do best (A on them, A on SHIFT).
+                          While it's open the game keeps the party in the screen's order, the one out first. */
+        FRBattle bt;
+        frBattle(fr, &bt);
+        bt.partySlot = 0;
+        if (bt.doubles && s.partyCount > 1) s.party[1].hp = 0; /* in a double battle the two out come first: its partner's
+                                                                 "already in battle" */
+        if (b->healItem && !b->throwing && s.party[0].hp > 0) { /* a healing item from the bag: on the one out */
+            snprintf(b->goal, sizeof b->goal, "Heal %s", s.party[0].species);
+            int slot = frPartyCursor(fr);
+            return slot != 0 ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 16, "A");
+        }
+        int next = -1;
+        for (int i = 1; i < s.partyCount && b->switchTo >= 0 && next < 0; i++)
+            if (s.party[i].speciesId == b->switchSpecies && s.party[i].level == b->switchLevel && s.party[i].hp > 0) next = i;
+        if (next < 0) next = bench(fr, &s, &bt, true);
+        for (int i = 1; i < s.partyCount && next < 0; i++)
+            if (s.party[i].hp > 0) next = i;
+        if (next <= 0) return press(b, FR_B, 4, 12, "B");
+        int slot = frPartyCursor(fr);
+        snprintf(b->goal, sizeof b->goal, "Send out %s", s.party[next].species);
+        b->activity = BOT_BATTLE;
+        if (mu.menu != FR_MENU_PARTY) return press(b, FR_A, 4, 16, "A"); /* SHIFT (first of its actions), or a message to clear */
+        if (b->switchTo >= 0 && b->switchTries >= 2) return press(b, FR_B, 4, 16, "B"); /* "can't be switched out!": back to fighting */
+        if (slot != next) return press(b, slot < next ? FR_DOWN : FR_UP, 4, 8, slot < next ? "down" : "up");
+        if (b->switchTo >= 0) b->switchTries++;
+        return press(b, FR_A, 4, 16, "A");
+    }
+    if (s.evolving) { /* B would cancel it */
+        snprintf(b->goal, sizeof b->goal, "%s is evolving!", s.party[0].species);
+        b->activity = BOT_EVOLVE;
+        because(b, "Letting it happen: B would stop it");
+        return press(b, FR_A, 4, 16, "A");
+    }
+    if (s.battle) return battle(b, fr);
+    if (b->inBattle && s.overworld) { /* a battle just ended (back on the field: not just the screen between the party menu
+                                         and the battle); outcome 7 is "caught it" */
+        b->inBattle = false;
+        b->battles++;
+        b->trainerBattles += b->trainerBattle;
+        b->wins += b->outcome == 1;
+        b->outcome = 0; /* a lost battle is a blackout only if the game says so (losing the first rival battle isn't) */
+        b->todoAt = -100000;
+    }
+    if (b->shopping && b->talking) {
+        FRShop sh;
+        if (frShop(fr, &sh) || !s.overworld || s.locked) return shop(b, fr, &sh);
+    }
+    if (s.naming && s.partyCount) { /* a nickname: none (START puts the cursor on OK, A takes it; B would only rub letters out) */
+        snprintf(b->goal, sizeof b->goal, "No nickname, thanks");
+        return press(b, b->presses++ % 2 ? FR_A : FR_START, 4, 16, b->presses % 2 ? "START" : "OK");
+    }
+    if (!s.overworld && s.partyCount) {
+        snprintf(b->goal, sizeof b->goal, "Wait out the screen change");
+        return press(b, FR_B, 4, 8, "B");
+    }
+    if (!s.overworld) {
+        snprintf(b->goal, sizeof b->goal, "Get through the intro");
+        bool start = ++b->presses % 16 == 15;
+        return press(b, start ? FR_START : FR_A, 4, 8, start ? "START" : "A");
+    }
+    if (s.locked && !b->wasLocked) { /* did stepping somewhere start this? Count it against the map */
+        static _Thread_local FRMap here;
+        for (int i = 0; frMap(fr, &here) && i < here.coordCount; i++) {
+            if (!here.coords[i].active || here.coords[i].x != s.x || here.coords[i].y != s.y) continue;
+            const char *name = frSymName(fr, here.coords[i].script);
+            if (name && strstr(name, "SafariZone_Entrance_EventScript_EntryTrigger")) { /* the Safari Zone's desk: YES to going in
+                                                                                       if there's $500 (no scene to wall off) */
+                b->talking = frMoney(fr) >= 500;
+                break;
+            }
+            int key = (here.group << 8 | here.num) * FR_MAX_EVENTS + i, slot = 0; /* by the tile: a guard that turns you back fires
+                                                                         the same one again; Route 23's let you on, each its own */
+            while (slot < 7 && b->scenes[slot] && b->sceneMaps[slot] != key) slot++;
+            b->sceneMaps[slot] = key, b->scenes[slot]++;
+            break;
+        }
+    }
+    b->wasLocked = s.locked;
+    if (s.locked && b->elevatorTo) { /* an elevator's panel: its floors in map order, then EXIT */
+        int floors[16], count = worldFloors(fr, s.mapGroup << 8 | s.mapNum, floors, 16), row = -1, cursor, rows;
+        frMenuCursor(fr, &cursor, &rows);
+        for (int i = 0; i < count; i++)
+            if (floors[i] == b->elevatorTo) row = i;
+        if (count && rows == count + 1 && row >= 0 && cursor >= 0 && cursor < rows) { /* the floor list is up */
+            snprintf(b->goal, sizeof b->goal, "Take the elevator");
+            if (cursor == row) b->elevatorTo = 0;
+            return pickRow(b, cursor, row, "this floor");
+        }
+    }
+    if (s.locked) { /* A in conversations it started (so YES to the nurse); B otherwise (so NO to a nickname) */
+        const char *what = !s.partyCount ? "Listen to the story" : b->justPicked ? "No nickname, thanks" : b->talking ? "Talk it through"
+                         : b->trainerBattle && s.mapGroup == 4 && s.mapNum == 3 ? "Hear the rival out" : "Read on";
+        snprintf(b->goal, sizeof b->goal, "%s", what);
+        if (!b->talking) b->activity = BOT_SCENE;
+        /* Back at the Safari Zone's desk mid-trip, "leave early?": YES, since the bot only walks out meaning to (NO warps it
+           straight back in, and out again, forever) */
+        bool leaving = frVar(fr, 0x406E) == 2 && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "FuchsiaCity_SafariZone_Entrance");
+        bool a = !s.partyCount || b->talking || leaving;
+        return press(b, a ? FR_A : FR_B, 4, 8, a ? "A" : "B");
+    }
+    b->justPicked = b->talking = false;
+    if (s.forced) return press(b, 0, 0, 4, "wait"); /* carried along (the spinning floor): nothing to press till it stops */
+    FRMap m;
+    if (!frMap(fr, &m)) return press(b, 0, 0, 10, "wait");
+    m.surf = s.surfing || worldCanSurf(fr);
+    /* Everyone placed on the map is in the way, spawned or not (the game only spawns people near the camera), so a route
+       doesn't change just because the camera came closer: where they are if spawned, where they were placed if not. */
+    for (int i = 0; i < m.templateCount && m.liveCount < 64; i++) {
+        bool spawned = false;
+        for (int j = 0; j < m.liveCount; j++) spawned |= m.live[j].localId == m.templates[i].localId;
+        if (!spawned && !(m.templates[i].flag && frFlag(fr, m.templates[i].flag)))
+            m.live[m.liveCount++] = (typeof(m.live[0])){m.templates[i].x, m.templates[i].y, m.templates[i].localId};
+    }
+    /* Trees it can Cut aren't in the way: it walks up to them and cuts them down (see the step below). */
+    int trees[16][2], treeCount = 0, sceneWalls = 0;
+    for (int i = 0; i < m.templateCount; i++) {
+        if (!worldCuttable(fr, m.templates[i].script)) continue;
+        for (int j = 0; j < m.liveCount; j++)
+            if (m.live[j].localId == m.templates[i].localId) {
+                if (treeCount < 16) trees[treeCount][0] = m.live[j].x, trees[treeCount++][1] = m.live[j].y;
+                m.live[j--] = m.live[--m.liveCount];
+            }
+    }
+    const char *label = frMapLabel(fr, m.group, m.num);
+    bool dex = frFlag(fr, FR_FLAG_GOT_POKEDEX);
+    if (s.partyCount && (b->mission == BOT_GET_STARTER || (b->mission == BOT_BEAT_RIVAL && b->trainerBattles) ||
+                         (b->mission == BOT_REACH_VIRIDIAN && !strcmp(label, "ViridianCity")) || (b->mission == BOT_DELIVER_PARCEL && dex) ||
+                         (b->mission == BOT_CATCH && b->catchLimit && b->caught >= b->catchLimit) || (b->mission == BOT_BEAT_BROCK && s.badges & 1))) { /* BOT_PLAY ends after the last gym it knows (see its gym stage) */
+        b->done = true;
+        if (b->mission == BOT_BEAT_BROCK) snprintf(b->goal, sizeof b->goal, "Beat Brock! Got the Boulder Badge");
+        else if (b->mission == BOT_CATCH) snprintf(b->goal, sizeof b->goal, "Caught %d new Pokémon!", b->caught);
+        else if (b->mission == BOT_DELIVER_PARCEL) snprintf(b->goal, sizeof b->goal, "Got the Pokédex!");
+        else if (b->mission == BOT_REACH_VIRIDIAN) snprintf(b->goal, sizeof b->goal, "Made it to Viridian City!");
+        else if (b->trainerBattles) snprintf(b->goal, sizeof b->goal, b->wins ? "Beat the rival!" : "Lost to the rival");
+        else snprintf(b->goal, sizeof b->goal, "Got %s!", s.party[0].species);
+        return press(b, 0, 0, 1, "-");
+    }
+    int here = m.group << 8 | m.num, w = m.width;
+    if (here != b->lastMap) b->lastMap = here, b->avoidCount = b->idleOnTarget = b->sameSpot = b->noWay = 0, b->steppedOff = false;
+    b->sameSpot = s.x == b->lastX && s.y == b->lastY ? b->sameSpot + 1 : 0;
+    b->lastX = s.x, b->lastY = s.y;
+
+    /* Pick the goal tiles. */
+    b->huntMap = -1;
+    static _Thread_local uint8_t goal[128 * 128];
+    memset(goal, 0, sizeof goal);
+    enum { NONE, DOOR, TRIGGER, TALK, EDGE, WALK } kind = NONE;
+    int talkX = -1, talkY = -1, push = 1;
+    uint32_t sign = 0; /* talking to a sign-like event (it may cover several tiles) */
+    int statueX = -1, statueY = -1; /* the Pokémon Mansion: a switch to press */
+    int boulder = -1;               /* on a Strength puzzle's map: its STORY step */
+    FRExit leaving;   /* errands: the door or edge it's heading for */
+    bool away = false; /* ...if any */
+    if (!s.partyCount || b->mission == BOT_BEAT_RIVAL) { /* the opening (later missions meet the rival on their way out) */
+        b->activity = BOT_STORY;
+        because(b, s.partyCount ? "The rival is waiting" : "No Pokémon yet: Oak has three to choose from");
+        if (!b->ballScript) b->ballScript = frSym(fr, SCRIPTS[b->starter]);
+        if (!s.partyCount && findPerson(fr, &m, b->ballScript, &talkX, &talkY)) {
+            kind = TALK;
+            talkGoals(fr, &m, b, talkX, talkY, goal);
+            snprintf(b->goal, sizeof b->goal, "Pick %s's Poké Ball", NAMES[b->starter]);
+        } else if (m.group == 4) { /* inside a Pallet Town house: outside if a door goes there, else downstairs */
+            bool outside = false;
+            for (int i = 0; i < m.warpCount; i++) outside |= m.warps[i].group == 3;
+            for (int i = 0; i < m.warpCount; i++)
+                if (outside ? m.warps[i].group == 3 : m.warps[i].group == 4 && m.warps[i].num == 0) kind = DOOR, doorGoal(&m, b, i, goal);
+            snprintf(b->goal, sizeof b->goal, s.partyCount && m.num == 3 ? "Leave the lab" : outside ? "Head outside" : "Go downstairs");
+        } else {
+            int pick = -1; /* before the starter: the northmost trigger tile not already tried, so Oak stops you */
+            for (int i = 0; i < m.coordCount && !s.partyCount; i++)
+                if (!avoided(b, m.coords[i].x, m.coords[i].y) && (pick < 0 || m.coords[i].y < m.coords[pick].y)) pick = i;
+            if (pick >= 0) {
+                kind = TRIGGER;
+                goal[m.coords[pick].y * w + m.coords[pick].x] = 1;
+                snprintf(b->goal, sizeof b->goal, "Walk north, toward the tall grass");
+            } else {
+                kind = EDGE;
+                for (int x = 0; x < w; x++) goal[x] = !blocked(&m, b, x, 0);
+                snprintf(b->goal, sizeof b->goal, "Head north");
+            }
+        }
+    } else { /* errands: a place (by name, or the nearest of a kind) and maybe someone to talk to there */
+        static _Thread_local char who[96], wantedNames[96], text[96];
+        const char *person = NULL, *what = "Head for Viridian City", *kindOf = NULL; /* kindOf: a label ending, like "_Mart" */
+        bool shop = false, hunt = false, train = false, pc = false, gymStep = false;
+        int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0;
+        Areas destArea = {0};
+        for (int i = 0; i < s.partyCount; i++) hp += s.party[i].hp, maxHp += s.party[i].maxHp;
+        int stage = b->mission >= BOT_CATCH && !dex ? BOT_DELIVER_PARCEL : b->mission; /* no Pokédex, no Poké Balls for sale (and
+                                                                                          the old man blocks the way north) */
+        if (!b->ball) b->ball = frItemId(fr, "POKé BALL");
+        b->activity = BOT_TRAVEL;
+        b->why[0] = 0;
+        int leadHp = s.party[0].maxHp ? s.party[0].hp * 100 / s.party[0].maxHp : 0, teamHp = maxHp ? hp * 100 / maxHp : 0;
+        const FRMon *lead = &s.party[0], *ace = NULL; /* ace: the strongest after the lead, who comes in when the lead can't cope */
+        for (int i = 1; i < s.partyCount; i++)
+            if (!ace || s.party[i].level > ace->level) ace = &s.party[i];
+        bool aceHurt = ace && ace->level > lead->level && ace->hp * 100 < ace->maxHp * b->healAt;
+        WorldRoute toObject;
+        b->object = 0;
+        b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
+        bool trainFor = false; /* training for a trainer, not a gym */
+        char raiseInto[13] = ""; /* ...or raising one to evolve into this */
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = false;
+        if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
+            if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
+                static _Thread_local Frontier scan;
+                frontierScan(fr, here, s.x, s.y, 5, &scan);
+                frontierKeep(fr, &b->todo, &scan);
+                b->todo = scan, b->todoMap = here, b->todoAt = frFrames(fr);
+            }
+            if (strstr(frMapLabel(fr, s.mapGroup, s.mapNum), "VictoryRoad") || !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14))
+                b->lowPP = false; /* going back for PP (by Route 23) sets its boulders back: on to the League's Center; and
+                                     inside the League there's no Center to go back to: on with what's left */
+            bool hurt = hp * 100 < maxHp * b->healAt || lead->hp * 100 < lead->maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst;
+            /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
+               when it's outmatched), rather than only once everything else is done. */
+            int gym = nextGym(fr, &s), done = 0;
+            if (gym >= 0) planFighter(b, fr, &s, gym);
+            while (done < STORY_COUNT && stepDone(fr, &s, done)) done++;
+            if (done != b->storyDone) { /* the story moved on (a ticket, a badge): what was shut may be open now */
+                b->storyDone = done;
+                worldForget(fr);
+                memset(b->skipUntil, 0, sizeof b->skipUntil);
+                memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps); /* (the Silph Scope: Pokémon
+                                                                          Tower's Marowak can be beaten now, so its scene ends) */
+            }
+            const FrontierItem *item = hurt || b->rush ? NULL : nearestTodo(b, fr, here, s.x, s.y, FRONTIER_ITEM, &toObject), *trainer = NULL;
+            if (!item && !hurt && !b->rush) trainer = nearestTodo(b, fr, here, s.x, s.y, FRONTIER_TRAINER, &toObject);
+            /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
+               meanwhile; the gym's fighter takes over again once it's evolved. */
+            b->raising = false;
+            if (!hurt && !b->rush && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
+                WorldRoute near; /* the grass it'd train in: here, or the nearest */
+                int wild = trainingGround(fr, here) ? here : worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
+                    return (worldGrass(fr, map, area) || !worldGrass(fr, map, 0)) && trainingGround(fr, map);
+                }, &near) ? near.map : -1;
+                /* One being raised stays the job for 20 game minutes (judged from another spot, the cost can come out
+                   different, and it'd flip between that and something else at a map's edge) */
+                bool keep = b->raiseUntil > frFrames(fr) && b->raise.found && raiseCandidate(fr, &s, wild, b->raise.species, &b->raise);
+                if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
+                b->raising |= keep;
+            }
+            bool lineup = !hurt && !b->raising && b->pick.found && b->pick.partySlot != 0;
+            if (hurt) { /* before anything else: the catching stage heals first */
+                stage = BOT_CATCH;
+            } else if (lineup) {
+                const char *leader = strstr(STORY[gym].name, "· ") ? strstr(STORY[gym].name, "· ") + 3 : STORY[gym].name;
+                b->teamOp = b->pick.partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
+                because(b, "%s would beat %s at Lv %d: it leads and trains on the way", b->pick.name, leader, b->pick.need);
+                if (b->teamOp == TEAM_LEAD) {
+                    b->activity = BOT_TEAM;
+                    snprintf(b->goal, sizeof b->goal, "Put %s first in the party", b->pick.name);
+                    return press(b, FR_START, 4, 12, "START");
+                }
+                kindOf = "_PokemonCenter_1F", pc = true;
+                snprintf(text, sizeof text, "Take %s out of the PC", b->pick.name);
+                what = text;
+            } else if (b->rush) { /* tests: straight to the story */
+                stage = BOT_BEAT_BROCK;
+            } else if (item) {
+                b->object = item->script, b->activity = BOT_ITEM;
+                const char *sym = frSymName(fr, item->script);
+                snprintf(text, sizeof text, sym && strstr(sym, "_FossilScie") ? "Have the %s revived" : "Pick up the %s", item->name);
+                what = text;
+                because(b, "Every item in reach comes before the next gym");
+            } else if (trainer) {
+                int species[6], levels[6], n = frTrainerParty(fr, trainer->trainer, species, levels), top = 0;
+                for (int i = 0; i < n; i++) top = levels[i] > top ? levels[i] : top;
+                /* Ready with a lesson's levels to spare (see readyAgainst); if not, the lead trains toward the level it'd win at. */
+                if (b->readyFor != trainer->trainer || b->readyParty != s.party[0].speciesId * 8 + s.partyCount || frFrames(fr) - b->readyAt > 1800) {
+                    b->ready = readyAgainst(fr, &s, trainer->trainer, b->trainBonus + (frTrainerDouble(fr, trainer->trainer) ? 2 : 0), &b->readyNeed); /* (two of
+                                                                          theirs at once: 2 levels' cushion, as for a gym) */
+                    b->readyFor = trainer->trainer, b->readyParty = s.party[0].speciesId * 8 + s.partyCount, b->readyAt = frFrames(fr);
+                }
+                int need = b->readyNeed;
+                if (lead->hp * 100 < lead->maxHp * 70 || (ace && ace->hp * 100 < ace->maxHp * 70) || b->lowPP) {
+                    b->healFirst = true; /* until the nurse: a trainer kept from far off can drop out of reach a map back
+                                            (Route 4 to Route 3), and it'd turn round at the edge */
+                    kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up before the next trainer";
+                    because(b, b->lowPP ? "%s's attacks are nearly out of PP" : "There's no running from a trainer: %s is at %d%% HP", lead->species, leadHp);
+                } else if (!b->ready && lead->level < need) {
+                    hunt = train = trainFor = true, depth = 4;
+                    b->trainTo = need;
+                    snprintf(who, sizeof who, "%s", trainer->name);
+                    because(b, "No one would beat %s yet: %s would at Lv %d", trainer->name, lead->species, need);
+                } else if (frTrainerDouble(fr, trainer->trainer) && partnerFor(&s) > 1 && s.party[partnerFor(&s)].level > s.party[1].level) {
+                    b->teamOp = TEAM_PARTNER, b->activity = BOT_TEAM;
+                    snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s.party[partnerFor(&s)].species);
+                    because(b, "%s battle two at once: the strongest two go out first", trainer->name);
+                    return press(b, FR_START, 4, 12, "START");
+                } else {
+                    b->object = trainer->script, b->activity = BOT_TRAINER;
+                    snprintf(text, sizeof text, "Battle %s", trainer->name);
+                    what = text;
+                    because(b, "Every trainer in reach comes before the next gym: theirs go up to Lv %d", top);
+                }
+            } else if (b->raising) {
+                const TeamPick *r = &b->raise;
+                int evolved;
+                frEvolution(fr, r->species, &evolved);
+                frSpeciesName(fr, evolved, raiseInto);
+                because(b, "%s becomes %s at Lv %d, and the Pokédex lacks it: quicker than finding one", r->name, raiseInto, r->need);
+                if (r->partySlot == 0) {
+                    hunt = train = true, depth = 4;
+                    b->trainTo = r->need;
+                } else {
+                    b->teamOp = r->partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
+                    if (b->teamOp == TEAM_LEAD) {
+                        b->activity = BOT_TEAM;
+                        snprintf(b->goal, sizeof b->goal, "Put %s first in the party", r->name);
+                        return press(b, FR_START, 4, 12, "START");
+                    }
+                    kindOf = "_PokemonCenter_1F", pc = true;
+                    snprintf(text, sizeof text, "Take %s out of the PC", r->name);
+                    what = text;
+                }
+            } else if (b->ambush > 0 && !frTrainerBeaten(fr, b->ambush) && !ambushReady(b, fr, &s, b->ambush)) {
+                char name[32];
+                frTrainerName(fr, b->ambush, name);
+                hunt = train = trainFor = true, depth = 4;
+                b->trainTo = b->ambushNeed;
+                snprintf(who, sizeof who, "%s", name);
+                because(b, "%s is waiting up ahead, and there's no walking away: %s would win at Lv %d", name, lead->species, b->ambushNeed);
+            } else { /* catch what's left while there are balls (or money for them), then the gym */
+                WorldRoute probe;
+                /* where: anywhere the frontier has seen them (it keeps what it saw from elsewhere), so the answer doesn't
+                   flip as the horizon moves with the player; on its way to buy balls, it goes on buying */
+                bool armed = ballsHeld(b, fr) || frMoney(fr) >= 200, seen = b->wantBalls && !ballsHeld(b, fr);
+                for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
+                stage = armed && seen && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
+                    return (worldGrass(fr, map, area) || !worldGrass(fr, map, 0)) && missingThere(fr, map, NULL, 0) >= 1; /* rare ones too */
+                }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
+            }
+        }
+        if (stage == BOT_CATCH) {
+            int balls = ballsHeld(b, fr);
+            if (hp * 100 < maxHp * b->healAt || s.party[0].hp * 100 < s.party[0].maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst) { /* the team, its lead or its ace */
+                if (!b->lowPP && fieldHeal(b, fr, &s, here, s.x, s.y)) { /* far from a Center: the bag */
+                    snprintf(b->goal, sizeof b->goal, "Heal from the bag");
+                    because(b, "No Pokémon Center near: a healing item from the bag");
+                    return press(b, FR_START, 4, 12, "START");
+                }
+                kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";
+                if (b->healFirst) because(b, "A trainer or a scene's ahead: going in at full strength");
+                else if (b->lowPP) because(b, "%s's attacks are nearly out of PP", s.party[0].species);
+                else if (leadHp < b->healAt) because(b, "%s is down to %d%% HP", s.party[0].species, leadHp);
+                else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
+                else because(b, "The team is down to %d%% HP", teamHp);
+            } else if (!balls && frMoney(fr) >= 200) {
+                kindOf = "_Mart", person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true;
+                because(b, "Out of Poké Balls, with ₽%d to spend", frMoney(fr));
+            } else if (!balls) {
+                b->done = true;
+                snprintf(b->goal, sizeof b->goal, "Out of Poké Balls and money");
+                return press(b, 0, 0, 1, "-");
+            } else
+                hunt = true, depth = 8, b->wantBalls = false;
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && healsHeld(fr) < 3 && frMoney(fr) >= SHOP_RESERVE + 1000 &&
+                   frFrames(fr) - b->healShopAt > 30 * 3600) { /* low on healing items, with money: a Mart first (once in a while:
+                                                                  the nearest may not sell them) */
+            kindOf = "_Mart", person = "_EventScript_Clerk", what = "Stock up on healing items at the nearest Mart", shop = true;
+            because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
+        } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
+            int step = 0;
+            while (b->mission == BOT_PLAY && step < STORY_COUNT && stepDone(fr, &s, step)) step++;
+            if (step == STORY_COUNT) {
+                b->done = true;
+                snprintf(b->goal, sizeof b->goal, "%s: done! The story past here isn't built yet", STORY[step - 1].name);
+                return press(b, 0, 0, 1, "-");
+            }
+            snprintf(b->story, sizeof b->story, "%s", STORY[step].name);
+            if (STORY[step].map && frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;
+            depth = 24; /* the story goes further afield than errands do */
+            const char *leader = strstr(STORY[step].name, "· ") ? strstr(STORY[step].name, "· ") + 3 : STORY[step].name;
+            if (STORY[step].kind == STEP_TEACH) {
+                b->activity = BOT_TEAM;
+                b->teachStep = step;
+                int pressed = teach(b, fr, &s, STORY[step].item, STORY[step].move);
+                if (pressed >= 0) return pressed;
+                kindOf = "_PokemonCenter_1F", pc = true, depth = 8; /* no one in the party can learn it: fetch who can */
+                snprintf(text, sizeof text, "Take %s out of the PC", b->pick.name);
+                what = text;
+                because(b, "%s can learn %s", b->pick.name, STORY[step].move);
+            } else if (STORY[step].kind == STEP_GO) { /* there, and wait for it */
+                snprintf(text, sizeof text, "Story: %s", STORY[step].name);
+                what = text;
+                because(b, "Everything's done: on to the last battle");
+                if (here == destination) return press(b, 0, 0, 20, "wait");
+            } else if (STORY[step].kind == STEP_BOULDER) { /* to the boulder; on its map, Strength and the pushes (below) */
+                snprintf(text, sizeof text, "Story: %s", STORY[step].name);
+                what = text;
+                because(b, "Strength: a boulder on the switch brings a barrier down");
+                if (here == destination) boulder = step;
+                else { /* the way there: beside where it starts */
+                    static _Thread_local FRMap at;
+                    if (frMapAt(fr, destination >> 8, destination & 255, &at))
+                        for (int i = 0; i < at.templateCount; i++)
+                            for (int d = 0; at.templates[i].localId == STORY[step].boulder && d < 4; d++) {
+                                int a = worldArea(fr, destination, at.templates[i].x + DX[d], at.templates[i].y + DY[d], false), k = 0;
+                                while (k < destArea.count && destArea.area[k] != a) k++;
+                                if (a && k == destArea.count && k < 4) destArea.area[destArea.count++] = a;
+                            }
+                }
+            } else if (STORY[step].kind == STEP_TALK) { /* whoever of its targets is there, once it's on their map */
+                person = STORY[step].targets[0];
+                for (int i = 0; here == destination && i < 4 && STORY[step].targets[i]; i++) {
+                    int x, y, side, trainer;
+                    snprintf(who, sizeof who, "%s%s", label, STORY[step].targets[i]);
+                    if ((trainer = frTrainerId(fr, frSym(fr, who))) > 0 && frTrainerBeaten(fr, trainer)) continue; /* beaten: on to the next */
+                    if (findPerson(fr, &m, frSym(fr, who), &x, &y) || findSign(&m, frSym(fr, who), &x, &y, &side)) {
+                        person = STORY[step].targets[i];
+                        break;
+                    }
+                }
+                snprintf(text, sizeof text, "Story: %s", STORY[step].name);
+                what = text;
+                because(b, "Everything in reach is done: on with the story");
+                destArea = targetArea(fr, destination, STORY[step].map, person);
+                snprintf(who, sizeof who, "%s%s", STORY[step].map, person);
+                int level, wild = frScriptWild(fr, frSym(fr, who), &level);
+                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsHeld(b, fr) < 15 && frMoney(fr) >= 1200) {
+                    /* a battle there's no second go at (Snorlax): plenty of balls first */
+                    char name[16];
+                    frSpeciesName(fr, wild, name);
+                    kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 20, depth = 8;
+                    snprintf(text, sizeof text, "Stock up on balls for %s", name);
+                    because(b, "There's one chance to catch %s: running or knocking it out loses it", name);
+                }
+            } else {
+                /* Who fights the leader (see team.h): worked out again when the party changes, and now and then. It leads
+                   the party, fetched from the PC if need be, and trains to the level it'd win at. */
+                planFighter(b, fr, &s, step);
+                const TeamPick *p = &b->pick;
+                b->teamOp = !p->found || p->partySlot == 0 ? TEAM_NONE : p->partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
+                b->trainTo = p->found ? p->need : STORY[step].levels[b->starter] + b->trainBonus;
+                /* The League: once in, there's no leaving till it's won (or lost), so all the training's done before, to
+                   the level the hardest still ahead (up to the Champion) asks; inside, none, and healing's from the bag. */
+                bool league = STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14);
+                bool inLeague = league && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
+                for (int k = step; league && !inLeague && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
+                    if (STORY[k].levels[b->starter] + b->trainBonus > b->trainTo) b->trainTo = STORY[k].levels[b->starter] + b->trainBonus;
+                if (inLeague) {
+                    b->trainTo = 0;
+                    if ((lead->hp < lead->maxHp || aceHurt) && fieldHeal(b, fr, &s, here, s.x, s.y)) {
+                        because(b, "No leaving the League: a healing item from the bag before %s", leader);
+                        return press(b, FR_START, 4, 12, "START");
+                    }
+                }
+                char compare[48] = "";
+                if (b->teamOp != TEAM_NONE && p->leadNeed) snprintf(compare, sizeof compare, "; %s would need Lv %d", lead->species, p->leadNeed + b->trainBonus + 2);
+                else if (b->teamOp != TEAM_NONE) snprintf(compare, sizeof compare, "; %s can't win", lead->species);
+                destination = -1; /* until it's ready */
+                if (b->teamOp == TEAM_FETCH) {
+                    kindOf = "_PokemonCenter_1F", pc = true;
+                    snprintf(text, sizeof text, "Take %s out of the PC", p->name);
+                    what = text;
+                    because(b, "%s would beat %s at Lv %d%s", p->name, leader, p->need, compare);
+                } else if (b->teamOp == TEAM_LEAD) {
+                    b->activity = BOT_TEAM;
+                    snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
+                    because(b, "%s would beat %s at Lv %d%s", p->name, leader, p->need, compare);
+                    return press(b, FR_START, 4, 12, "START");
+                } else if (!inLeague && (lead->hp * 100 < lead->maxHp * (b->healAt + 10) || aceHurt || b->lowPP)) {
+                    kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";
+                    if (b->lowPP) because(b, "%s's attacks are nearly out of PP", lead->species);
+                    else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
+                    else because(b, "%s is down to %d%% HP", lead->species, leadHp);
+                } else if (lead->level < b->trainTo) {
+                    hunt = train = true, depth = 4;
+                    if (p->found) because(b, "%s would beat %s at Lv %d%s", lead->species, leader, b->trainTo, b->trainBonus ? " (with a lesson's levels)" : " (with 2 to spare)");
+                    else if (b->trainBonus) because(b, "A lesson from earlier runs: Lv %d before %s", b->trainTo, STORY[step].name);
+                    else because(b, "Everything in reach is done; Lv %d before %s", b->trainTo, STORY[step].name);
+                } else if (lead->hp < lead->maxHp && !inLeague) {
+                    kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up to full before the gym";
+                    because(b, "There's no running from a gym battle");
+                } else {
+                    if (frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;
+                    person = STORY[step].targets[0], gymStep = true;
+                    destArea = targetArea(fr, destination, STORY[step].map, person);
+                    snprintf(text, sizeof text, "Challenge %s", STORY[step].name);
+                    what = text;
+                    because(b, "%s is Lv %d and at full HP", lead->species, lead->level);
+                    if (here == destination && !strcmp(STORY[step].map, "VermilionCity_Gym") && !frFlag(fr, 0x264)) {
+                        /* Lt. Surge's door: two switches in the trash cans, the second next to the first; the game keeps
+                           which ones in variables 0x4000 and 0x4001 (flag 1: the first is found; 0x264: both) */
+                        static _Thread_local char can[48];
+                        snprintf(can, sizeof can, "_EventScript_TrashCan%d", frVar(fr, frFlag(fr, 1) ? 0x4001 : 0x4000));
+                        person = can;
+                        snprintf(text, sizeof text, "Find the %s switch in the trash cans", frFlag(fr, 1) ? "second" : "first");
+                        because(b, "Lt. Surge's door opens with two hidden switches");
+                    }
+                }
+            }
+        } else if (stage == BOT_DELIVER_PARCEL) {
+            if (!b->parcel) b->parcel = frItemId(fr, "OAK'S PARCEL");
+            const char *place = "PalletTown_ProfessorOaksLab";
+            because(b, "Oak's errand opens the way: no Pokédex, no Poké Balls for sale");
+            if (!frHasItem(fr, b->parcel))
+                place = "ViridianCity_Mart", person = "_EventScript_Clerk", what = "Pick up Oak's Parcel at the Viridian Mart";
+            else if (hp * 10 < maxHp * 7)
+                place = "ViridianCity_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up at the Pokémon Center";
+            else
+                person = "_EventScript_ProfOak", what = "Take the Parcel to Oak";
+            if (frFindMap(fr, place, &g, &n)) destination = g << 8 | n;
+        } else if (frFindMap(fr, "ViridianCity", &g, &n))
+            destination = g << 8 | n;
+
+        /* A scene that keeps starting on this map (a guard who walks you back) means its trigger tiles are a wall for
+           now. One that starts once (a tutorial, a rival) is just part of the way. */
+        bool repeats = false;
+        for (int i = 0; i < 8; i++) repeats |= b->sceneMaps[i] / FR_MAX_EVENTS == here && b->scenes[i] >= 2;
+        for (int i = 0; i < m.coordCount; i++) /* ...unless it stands on one (Pokémon Tower's healing zone): that would wall it in */
+            if (m.coords[i].active && m.coords[i].x == s.x && m.coords[i].y == s.y) repeats = false;
+        for (int i = 0; repeats && i < m.coordCount && m.liveCount < 64; i++)
+            if (m.coords[i].active) m.live[m.liveCount++] = (typeof(m.live[0])){m.coords[i].x, m.coords[i].y, -1}, sceneWalls++;
+        if (b->ambush > 0 && (frTrainerBeaten(fr, b->ambush) || ambushReady(b, fr, &s, b->ambush))) b->ambush = 0;
+        for (int i = 0; b->ambush > 0 && here == b->ambushMap && !repeats && i < m.coordCount && m.liveCount < 64; i++) /* not ready
+                                                                                                    for whoever's waiting: not yet */
+            if (m.coords[i].active && frScriptTrainer(fr, m.coords[i].script) == b->ambush)
+                m.live[m.liveCount++] = (typeof(m.live[0])){m.coords[i].x, m.coords[i].y, -1}, sceneWalls++;
+        b->nursing = person && strstr(person, "Nurse");
+        if (b->nursing) b->activity = BOT_HEAL;
+        if (shop) b->activity = BOT_SHOP;
+        if (pc) b->activity = BOT_TEAM;
+        if (gymStep) b->activity = BOT_GYM;
+        else if (person && destination >= 0 && stage == BOT_BEAT_BROCK && !b->nursing) b->activity = BOT_STORY;
+        WorldRoute r = toObject;
+        bool found = b->object != 0;
+        __block int best = 0; /* hunting: the best odds in reach, so a floor where they're 6% beats a nearer 1% one (Clefairy
+                                 in Mt. Moon: 1F 1%, B2F 6%) */
+        if (hunt && !train)
+            worldReach(fr, here, s.x, s.y, depth, ^(int map, int area, int d) {
+                if (worldGrass(fr, map, area) || !worldGrass(fr, map, 0)) best = missingThere(fr, map, NULL, 0) > best ? missingThere(fr, map, NULL, 0) : best;
+            });
+        for (int pass = 0; pass < 3 && !found; pass++) { /* hunting: somewhere they're common, else where the odds are within a
+                                                             third of the best; training: close by, else further (deep in the
+                                                             Safari Zone or Silph Co, the nearest grass is more than 4 doors off) */
+            int odds = pass ? (best * 2 / 3 > 1 ? best * 2 / 3 : 1) : 20, reach = train && pass ? 8 : depth;
+            if (pass == 2 && (!destArea.count || inMansion(fr, destination))) break; /* (the Mansion: its switches, below) */
+            if (pass == 2) destArea.count = 0; /* the story target's own area out of reach as the ROM lays it out (Lt. Surge behind
+                                            beams the switches take down): its map will do, and what's there gets solved on arrival */
+            found = worldRoute(fr, here, s.x, s.y, reach, ^bool(int map, int area) {
+                bool wild = worldGrass(fr, map, area) || !worldGrass(fr, map, 0); /* caves: anywhere */
+                if (train) return wild && trainingGround(fr, map);
+                if (hunt) return wild && missingThere(fr, map, NULL, 0) >= odds;
+                bool near = !destArea.count;
+                for (int k = 0; k < destArea.count; k++) near |= area == destArea.area[k];
+                return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination && near;
+            }, &r);
+        }
+        if (!found && hunt && !train) {
+            b->done = true;
+            snprintf(b->goal, sizeof b->goal, "Caught everything nearby! (%d new)", b->caught);
+            return press(b, 0, 0, 1, "-");
+        }
+        if (!found && (inMansion(fr, here) || inMansion(fr, destination))) { /* a floor further on the Mansion's way: the part of
+                                   it by its statue (3F's other stairs come up in a pocket with neither the statue nor the holes) */
+            static const struct { const char *label; int x, y; } floors[3] = {{"PokemonMansion_B1F", -1, -1}, {"PokemonMansion_3F", 12, 6},
+                                                                              {"PokemonMansion_2F", 2, 17}};
+            for (int i = 0; i < (frHasItem(fr, frItemId(fr, "SECRET KEY")) ? 1 : 3) && !found; i++) {
+                int g, n, spot = 0;
+                if (floors[i].x >= 0 && frFindMap(fr, floors[i].label, &g, &n)) spot = worldArea(fr, g << 8 | n, floors[i].x, floors[i].y, true);
+                if (!strcmp(label, floors[i].label) && (!spot || worldArea(fr, here, s.x, s.y, true) == spot)) break; /* there: its statue, if any */
+                const char *floor = floors[i].label;
+                found = worldRoute(fr, here, s.x, s.y, depth, ^bool(int map, int area) {
+                    return !strcmp(frMapLabel(fr, map >> 8, map & 255), floor) && (!spot || area == spot);
+                }, &r);
+            }
+            if (found) hunt = pc = false, person = NULL, b->object = 0;
+        }
+        if (!found && mansionStatue(fr, here, &statueX, &statueY)) { /* a switch first */
+            found = true, hunt = pc = false, person = NULL, b->object = 0, r.map = here, r.doors = 0;
+            snprintf(text, sizeof text, "Press the Mansion's statue switch (%s)", frFlag(fr, 0x26C) ? "it's on" : "it's off");
+            what = text;
+            because(b, "No way on with the switch as it is");
+        }
+        if (!found) {
+            /* The world is built from the ROM's layout, which can have this map wrong: walls the story has taken down
+               since (Lt. Surge's beams). If it sees no way off this map at all, leave by any door the live map shows;
+               from the next map, plans work again. */
+            WorldRoute out;
+            if (b->repairs < 2 && worldRoute(fr, here, s.x, s.y, 1, ^bool(int map, int area) { return map != here; }, &out)) {
+                snprintf(b->goal, sizeof b->goal, "%s (no way there from here)", what);
+                return press(b, 0, 0, 20, "wait");
+            }
+            static _Thread_local char escape[96];
+            snprintf(escape, sizeof escape, "%s: out of here first", what);
+            what = escape, hunt = pc = false, person = NULL, b->object = 0, r.map = here;
+            for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
+            kind = DOOR;
+        }
+        int dg, dn, dx, dy; /* an elevator set to the wrong floor: the panel first */
+        bool panel = r.doors && !r.hop.edge && r.hop.group < 0 && worldElevator(fr, here) && frDynamicWarp(fr, &dg, &dn, &dx, &dy) && (dg << 8 | dn) != r.hopMap;
+        const char *place = frMapLabel(fr, r.map >> 8, r.map & 255);
+        if (hunt && !train) b->huntMap = r.map;
+        b->passing = b->mission == BOT_PLAY && !train && !(b->pick.found && b->pick.partySlot == 0 && lead->level < b->pick.need); /* the
+                     fighter in training fights on the way; hunting, the rest are run from (a Lv 80 lead knocking out every Zubat
+                     in Mt. Moon only runs out of PP and walks back to the Center) */
+        if (hunt) {
+            char name[64];
+            worldPretty(place, name, sizeof name);
+            missingThere(fr, r.map, wantedNames, sizeof wantedNames);
+            if (raiseInto[0]) snprintf(text, sizeof text, "Raise %s into %s: Lv %d of %d", s.party[0].species, raiseInto, s.party[0].level, b->trainTo);
+            else if (trainFor) snprintf(text, sizeof text, "Train for %s: Lv %d of %d", who, s.party[0].level, b->trainTo);
+            else if (train) snprintf(text, sizeof text, "Train on %s: %s Lv %d of %d", name, s.party[0].species, s.party[0].level, b->trainTo);
+            else snprintf(text, sizeof text, "Hunt on %s: %s", name, wantedNames);
+            what = text;
+            b->activity = train ? BOT_TRAIN : BOT_HUNT;
+            if (!train) because(b, "%d%% of encounters there are new to the Pokédex", missingThere(fr, r.map, NULL, 0));
+        }
+        snprintf(b->goal, sizeof b->goal, "%s", what);
+        snprintf(b->plan, sizeof b->plan, "%s", r.plan);
+        if (r.doors) leaving = r.hop, away = true;
+        if (panel) { /* the panel, to send the elevator to the floor the route wants */
+            for (int i = 0; i < m.signCount; i++)
+                if (frSymName(fr, m.signs[i].script) && strstr(frSymName(fr, m.signs[i].script), "FloorSelect")) talkX = m.signs[i].x, talkY = m.signs[i].y;
+            kind = TALK, away = false, b->elevatorTo = r.hopMap;
+            talkGoals(fr, &m, b, talkX, talkY, goal);
+        } else if (r.doors && r.hop.edge) {
+            kind = EDGE;
+            push = edgeGoal(fr, &m, b, &r.hop, r.hopArea, goal);
+        } else if (r.doors) { /* the door, or any going the same way: to the same spot (a doormat's tiles; Mt. Moon's ladders
+                                 all go to the floor below, but each to its own spot), or right beside it */
+            int from = worldArea(fr, here, r.hop.x, r.hop.y, true);
+            for (int i = 0; i < m.warpCount; i++) {
+                bool same = r.hop.group < 0 ? m.warps[i].group == 0x7F : m.warps[i].group == r.hop.group && m.warps[i].num == r.hop.num;
+                same &= m.warps[i].warp == r.hop.warp || abs(m.warps[i].x - r.hop.x) + abs(m.warps[i].y - r.hop.y) <= 1;
+                if (same && worldArea(fr, here, m.warps[i].x, m.warps[i].y, true) == from) kind = DOOR, doorGoal(&m, b, i, goal);
+            }
+        } else if (hunt) { /* walk the grass (or, in a cave, anywhere) until something jumps out */
+            bool grass = worldGrass(fr, here, 0);
+            for (int y = 0; y < m.height; y++)
+                for (int x = 0; x < w; x++)
+                    if ((x != s.x || y != s.y) && !blocked(&m, b, x, y) && (grass ? m.behavior[y * w + x] == FR_GRASS : true)) goal[y * w + x] = 1;
+            for (int i = 0; i < w * m.height; i++) /* not onto spinning floor: that's a ride */
+                if (frSpinWay(m.behavior[i]) >= 0) goal[i] = 0;
+            for (int i = 0; i < m.warpCount; i++) /* not onto a ladder or stairs: that's leaving */
+                if (m.warps[i].x >= 0 && m.warps[i].y >= 0 && m.warps[i].x < w && m.warps[i].y < m.height) goal[m.warps[i].y * w + m.warps[i].x] = 0;
+            kind = WALK;
+        } else if (boulder >= 0) { /* Strength on (beside the boulder, A, YES: it's off on each new map), then the pushes */
+            int bx = -1, by = -1, d;
+            bool push = false;
+            for (int i = 0; i < m.liveCount; i++)
+                if (m.live[i].localId == STORY[boulder].boulder) bx = m.live[i].x, by = m.live[i].y;
+            if (bx < 0) b->todoAt = -100000; /* (gone: down the hole) */
+            else if (!frFlag(fr, 0x805)) kind = TALK, talkX = bx, talkY = by, talkGoals(fr, &m, b, bx, by, goal);
+            else if ((d = boulderMove(&m, b, STORY[boulder].boulder, s.x, s.y, bx, by, STORY[boulder].toX, STORY[boulder].toY, &push)) >= 0) {
+                b->lastDir = d, b->facing = -1;
+                b->activity = BOT_STORY;
+                return press(b, KEY[d], 16, push ? 24 : 0, push ? "push" : DIR[d]);
+            } else { /* stuck against something: out and back in puts every boulder back */
+                snprintf(b->goal, sizeof b->goal, "The boulder's stuck: out and back in to reset it");
+                for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
+                kind = DOOR;
+            }
+        } else if (statueX >= 0) { /* from below, facing it; A, and YES */
+            kind = TALK, talkX = statueX, talkY = statueY;
+            if (!blocked(&m, b, statueX, statueY + 1)) goal[(statueY + 1) * w + statueX] = 1;
+        } else if (b->object) { /* an item ball or a trainer, here: walk up and press A */
+            if (findPerson(fr, &m, b->object, &talkX, &talkY)) {
+                kind = TALK;
+                talkGoals(fr, &m, b, talkX, talkY, goal);
+                /* One pacing up and down (or side to side) keeps stepping off the tile beside it as the bot steps on, in
+                   lockstep: get into its line instead, where it walks up to the bot, or sees it on the bot's next step. */
+                if (b->paceObject != b->object) b->paceObject = b->object, b->paceAxis = b->trailCount = 0, b->paceSince = frFrames(fr);
+                else if (talkX != b->paceX || talkY != b->paceY) b->paceAxis = talkX != b->paceX ? 2 : 1;
+                b->paceX = talkX, b->paceY = talkY;
+                bool known = false; /* where it's walked */
+                for (int i = 0; i < b->trailCount; i++) known |= b->trail[i][0] == talkX && b->trail[i][1] == talkY;
+                if (!known && b->trailCount < 16) b->trail[b->trailCount][0] = talkX, b->trail[b->trailCount++][1] = talkY;
+                if (b->activity == BOT_TRAINER && b->paceAxis) memset(goal, 0, sizeof goal);
+                if (b->activity == BOT_TRAINER && b->paceAxis && b->trailCount >= 3 && frFrames(fr) - b->paceSince > 1500) {
+                    /* still not caught up with (one walking a loop): wait on its way, where it'll come up to the bot */
+                    for (int i = 0; i < b->trailCount; i++)
+                        if ((b->trail[i][0] != talkX || b->trail[i][1] != talkY) && !blocked(&m, b, b->trail[i][0], b->trail[i][1]))
+                            goal[b->trail[i][1] * w + b->trail[i][0]] = 1;
+                    b->waiting = true;
+                } else
+                    for (int d = b->paceAxis == 1 ? 0 : 2; b->activity == BOT_TRAINER && b->paceAxis && d < (b->paceAxis == 1 ? 2 : 4); d++)
+                        for (int k = 1, x = talkX + DX[d], y = talkY + DY[d]; k <= 4 && !blocked(&m, b, x, y); k++, x += DX[d], y += DY[d])
+                            goal[y * w + x] = 1;
+            } else
+                b->todoAt = -100000; /* gone: picked up or moved on; look again */
+        } else if (pc) { /* the PC: a tile to face (from below) and press A at */
+            for (int i = 0; i < w * m.height && talkX < 0; i++)
+                if (frIsPC(fr, m.behavior[i])) talkX = i % w, talkY = i / w;
+            if (talkX >= 0) kind = TALK, talkGoals(fr, &m, b, talkX, talkY, goal);
+        } else if (person) {
+            snprintf(who, sizeof who, "%s%s", place, person);
+            int side;
+            if (findPerson(fr, &m, frSym(fr, who), &talkX, &talkY)) {
+                kind = TALK;
+                b->shopping = shop;
+                talkGoals(fr, &m, b, talkX, talkY, goal);
+            } else if (findSign(&m, frSym(fr, who), &talkX, &talkY, &side)) { /* from the side it faces, or any; a sign
+                                                                           over several tiles (Silph's card-key doors), any of them */
+                kind = TALK, sign = frSym(fr, who);
+                for (int i = 0; i < m.signCount; i++) {
+                    if (m.signs[i].script != sign || m.signs[i].kind >= 5) continue;
+                    talkX = m.signs[i].x, talkY = m.signs[i].y, side = signSide(&m, i);
+                    if (!side) talkGoals(fr, &m, b, talkX, talkY, goal);
+                    else {
+                        int x = talkX + (side == FR_EAST) - (side == FR_WEST), y = talkY + (side == FR_SOUTH) - (side == FR_NORTH);
+                        if (!blocked(&m, b, x, y)) goal[y * w + x] = 1;
+                    }
+                }
+            }
+        }
+    }
+    if (b->repairs >= 2 && s.partyCount) { /* plans afresh didn't help: off this map by any door, and try again from there */
+        memset(goal, 0, sizeof goal);
+        for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
+        kind = DOOR;
+        snprintf(b->goal, sizeof b->goal, "Stuck: leaving by any door");
+    }
+    if (kind == NONE) return press(b, 0, 0, 20, "wait");
+
+    int length = route(b, &m, s.x, s.y, goal, kind == TALK && abs(talkX - s.x) > abs(talkY - s.y));
+    if (sign && length >= 0) { /* of a sign's tiles, the one beside where the way ends */
+        int ex = length ? b->path[b->pathLength - 1][0] : s.x, ey = length ? b->path[b->pathLength - 1][1] : s.y;
+        for (int i = 0; i < m.signCount; i++)
+            if (m.signs[i].script == sign && abs(m.signs[i].x - ex) + abs(m.signs[i].y - ey) == 1) talkX = m.signs[i].x, talkY = m.signs[i].y;
+    }
+    if (length < 0 && sceneWalls) { /* walling off a scene that repeats may shut it in (the S.S. Anne's ticket check, from
+                                       the gangway): if no door can be reached with it walled off, walk through it after all.
+                                       (Only something beyond it out of reach, like a ghost in Pokémon Tower: leave it shut.) */
+        static _Thread_local uint8_t doors[128 * 128];
+        memset(doors, 0, sizeof doors);
+        for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, doors);
+        if (route(b, &m, s.x, s.y, doors, false) < 0) {
+            m.liveCount -= sceneWalls, sceneWalls = 0;
+            length = route(b, &m, s.x, s.y, goal, kind == TALK && abs(talkX - s.x) > abs(talkY - s.y));
+        }
+    }
+    if (length < 0 && getenv("FR_DEBUG_ROUTE")) { /* DEBUG */
+        fprintf(stderr, "first try: kind %d talk (%d,%d) away %d object %x goals:", kind, talkX, talkY, away, b->object);
+        for (int i = 0; i < w * m.height; i++) if (goal[i]) fprintf(stderr, " (%d,%d)", i % w, i / w);
+        fprintf(stderr, "\n");
+    }
+    if (length < 0 && s.partyCount) { /* shut in? A trainer it can reach may be what opens the way (barriers in the Rocket
+                                         Hideout come down when the grunt by them is beaten): battle them first */
+        memset(goal, 0, sizeof goal);
+        int fx = -1, fy = -1;
+        for (int i = 0; i < m.templateCount; i++) {
+            int trainer = m.templates[i].trainerType ? frTrainerId(fr, m.templates[i].script) : -1, x, y;
+            if (trainer <= 0 || frTrainerBeaten(fr, trainer) || !findPerson(fr, &m, m.templates[i].script, &x, &y)) continue;
+            talkGoals(fr, &m, b, x, y, goal);
+            fx = x, fy = y;
+        }
+        if (fx >= 0 && (length = route(b, &m, s.x, s.y, goal, false)) >= 0) {
+            kind = TALK, talkX = b->path[b->pathLength ? b->pathLength - 1 : 0][0], talkY = b->path[b->pathLength ? b->pathLength - 1 : 0][1];
+            for (int i = 0; i < m.templateCount; i++) { /* whose tile the route ends beside */
+                int x, y, trainer = m.templates[i].trainerType ? frTrainerId(fr, m.templates[i].script) : -1;
+                if (trainer > 0 && !frTrainerBeaten(fr, trainer) && findPerson(fr, &m, m.templates[i].script, &x, &y) &&
+                    abs(x - (length ? b->path[b->pathLength - 1][0] : s.x)) + abs(y - (length ? b->path[b->pathLength - 1][1] : s.y)) == 1)
+                    talkX = x, talkY = y;
+            }
+            snprintf(b->goal, sizeof b->goal, "Battle the trainer in the way");
+            because(b, "No way on from here: beating them may open it");
+            b->activity = BOT_TRAINER;
+        }
+    }
+    if (frFrames(fr) - b->movedAt > 3600) { /* free to walk, yet on the same tile for a game minute: whatever it's after, it
+                                               isn't getting there. Leave it (the item or trainer, or the way out) for half an hour. */
+        if (b->object) {
+            int slot = 0;
+            for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+            b->skip[slot] = b->object, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+        }
+        if (away) worldBlock(fr, here, worldArea(fr, here, s.x, s.y, true), &leaving, frFrames(fr) + 30 * 3600);
+        b->avoidCount = b->noWay = 0, b->todoAt = -100000, b->movedAt = frFrames(fr);
+        snprintf(b->goal, sizeof b->goal, "Stuck for a minute: trying something else");
+        return press(b, 0, 0, 20, "wait");
+    }
+    if (length < 0) {
+        snprintf(b->goal, sizeof b->goal, "No way through, waiting");
+        if (getenv("FR_DEBUG_ROUTE")) { /* DEBUG */
+            fprintf(stderr, "no route from (%d,%d) kind %d avoid %d:", s.x, s.y, kind, b->avoidCount);
+            for (int i = 0; i < w * m.height; i++) if (goal[i]) fprintf(stderr, " goal(%d,%d)%s", i % w, i / w, blocked(&m, b, i % w, i / w) ? "blocked" : "");
+            for (int i = 0; i < b->avoidCount; i++) fprintf(stderr, " avoid(%d,%d)", b->avoid[i][0], b->avoid[i][1]);
+            for (int i = 0; i < m.liveCount; i++) fprintf(stderr, " live(%d,%d)", m.live[i].x, m.live[i].y);
+            fprintf(stderr, "\n");
+        }
+        b->avoidCount = 0; /* someone may have been standing in the way */
+        if (away && ++b->noWay >= 5) { /* still shut: plan around it for half an hour */
+            worldBlock(fr, here, worldArea(fr, here, s.x, s.y, true), &leaving, frFrames(fr) + 30 * 3600);
+            b->noWay = 0;
+        } else if (!away && b->object && ++b->noWay >= 5) { /* no way to that item or trainer: leave it for half an hour */
+            int slot = 0;
+            for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+            b->skip[slot] = b->object, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+            b->noWay = 0;
+        }
+        return press(b, 0, 0, 20, "wait");
+    } /* noWay only clears on reaching another map: a way that keeps opening and shutting (a door that doesn't work, then
+         one tried again) still counts up to giving up on it */
+    for (int i = 0; b->mission == BOT_PLAY && s.partyCount && dex && i < m.coordCount; i++) { /* a trainer's scene ahead (a rival by
+                                       the road): only when the party's ready for them. Not before the Pokédex: the rival's first
+                                       battle, on the way out of Oak's lab, can't be trained for (and losing it isn't a blackout) */
+        bool crossed = false;
+        for (int k = 0; k < b->pathLength && m.coords[i].active && !crossed; k++) crossed = b->path[k][0] == m.coords[i].x && b->path[k][1] == m.coords[i].y;
+        int trainer = crossed ? frScriptTrainer(fr, m.coords[i].script) : -1;
+        if (trainer <= 0 || frTrainerBeaten(fr, trainer) || ambushReady(b, fr, &s, trainer)) continue;
+        b->ambush = trainer, b->ambushMap = here;
+        return press(b, 0, 0, 1, "-");
+    }
+    if (b->mission == BOT_PLAY && s.partyCount && !b->nursing && !b->healFirst) { /* a scene ahead (a rival waiting): go in at full strength */
+        bool scene = false;
+        for (int i = 0; i < m.coordCount && !scene; i++)
+            for (int k = 0; k < b->pathLength && m.coords[i].active; k++) scene |= b->path[k][0] == m.coords[i].x && b->path[k][1] == m.coords[i].y;
+        if (scene && (s.party[0].hp * 10 < s.party[0].maxHp * 9 || b->lowPP)) {
+            b->healFirst = true;
+            return press(b, 0, 0, 1, "-");
+        }
+    }
+    b->hasTarget = true;
+    b->targetX = length ? b->path[b->pathLength - 1][0] : s.x;
+    b->targetY = length ? b->path[b->pathLength - 1][1] : s.y;
+    if (kind == TALK) b->targetX = talkX, b->targetY = talkY;
+
+    if (length == 0) { /* standing on the goal */
+        if (kind == TALK) { /* face them (they, or the counter, block the way, so this only turns) and press A */
+            if (b->waiting && abs(talkX - s.x) + abs(talkY - s.y) != 1) return press(b, 0, 0, 8, "wait for them");
+            int d = talkY > s.y ? 0 : talkY < s.y ? 1 : talkX < s.x ? 2 : 3;
+            if (b->facing != d) {
+                b->facing = d;
+                return press(b, KEY[d], 6, 6, DIR[d]);
+            }
+            b->facing = -1;
+            if (b->shopping) { /* ten, or what the money stretches to */
+                int count = frMoney(fr) / 200; /* ten, or what the money stretches to at a Poké Ball's price */
+                b->shopFor = ballsHeld(b, fr) + (count < 10 ? count : 10);
+                if (b->stockUp > b->shopFor) b->shopFor = b->stockUp;
+                b->healFor = 10, b->healShopAt = frFrames(fr);
+                b->stockUp = 0;
+            }
+            if (!s.partyCount) b->justPicked = true;
+            else b->talking = true;
+            if (b->nursing) b->lowPP = b->healFirst = false; /* she refills PP too */
+            return press(b, FR_A, 4, 12, "A");
+        }
+        if (kind == TRIGGER) { /* stepping on it should have started a scene; if not, try another */
+            if (++b->idleOnTarget > 2) avoid(b, s.x, s.y), b->idleOnTarget = 0;
+            return press(b, 0, 0, 8, "wait");
+        }
+        if (kind == EDGE) return press(b, KEY[push], 40, 0, DIR[push]);
+        /* Doors, stairs and mats warp when you push against them (the bedroom stairs: left). Pushing toward open
+           floor would just step off, so take turns pushing at each blocked side. */
+        int sides[4], n = 0;
+        for (int d = 0; d < 4; d++)
+            if (blocked(&m, b, s.x + DX[d], s.y + DY[d])) sides[n++] = d;
+        bool pad = m.behavior[s.y * w + s.x] == 0x67; /* a warp pad: no use pushing at all */
+        if ((pad || b->sameSpot >= 2 * n + 1) && !b->steppedOff && n < 4) { /* a ladder or hole only works when you step onto
+                                                                       it, not on the one you arrived on: step off, then back */
+            b->steppedOff = true, b->sameSpot = 0;
+            for (int d = 0; d < 4; d++)
+                if (!blocked(&m, b, s.x + DX[d], s.y + DY[d])) return press(b, KEY[d], 16, 4, DIR[d]);
+        }
+        if (b->sameSpot >= 2 * n + 1) { /* some listed doors do nothing (half of a doormat); cross it off */
+            avoid(b, s.x, s.y);
+            b->sameSpot = 0, b->steppedOff = false;
+            return press(b, 0, 0, 1, "-");
+        }
+        int d = n ? sides[b->sameSpot % n] : b->lastDir;
+        return press(b, KEY[d], 40, 0, DIR[d]);
+    }
+
+    int nx = b->path[0][0], ny = b->path[0][1], d = ny > s.y ? 0 : ny < s.y ? 1 : nx < s.x ? 2 : 3;
+    int gap = abs(nx - s.x) + abs(ny - s.y), mx = (nx + s.x) / 2, my = (ny + s.y) / 2;
+    bool hop = gap == 2 && (nx == s.x || ny == s.y) && ledge(&m, my * w + mx) >= 0; /* over a ledge: the step lands past it */
+    if (gap != 1 && !hop) return press(b, 0, 0, 4, "wait"); /* planned from mid-step: plan again once it's settled */
+    for (int i = 0; i < treeCount; i++)
+        if (trees[i][0] == nx && trees[i][1] == ny) { /* a tree in the way: face it, A, and YES to Cut */
+            snprintf(b->action, sizeof b->action, "Cut");
+            if (b->facing != d) {
+                b->facing = d;
+                return press(b, KEY[d], 6, 6, DIR[d]);
+            }
+            b->facing = -1, b->talking = true, b->sameSpot = 0;
+            return press(b, FR_A, 4, 12, "A: Cut");
+        }
+    if (!s.surfing && m.water[ny * w + nx] && !m.water[s.y * w + s.x]) { /* onto the water: face it, A, YES to Surf */
+        snprintf(b->action, sizeof b->action, "Surf");
+        if (b->facing != d) {
+            b->facing = d;
+            return press(b, KEY[d], 6, 6, DIR[d]);
+        }
+        b->facing = -1, b->talking = true, b->sameSpot = 0;
+        return press(b, FR_A, 4, 12, "A: Surf");
+    }
+    if (b->sameSpot >= 4) { /* something invisible to the grid is in the way, or a door that's really a wall */
+        avoid(b, nx, ny);
+        b->sameSpot = 0;
+    }
+    b->lastDir = d;
+    b->facing = -1;
+    return press(b, KEY[d], 16, 0, DIR[d]);
+}
+
+uint32_t botStep(Bot *b, FR *fr) {
+    if (b->hold > 0) return b->hold--, b->keys;
+    if (b->rest > 0) return b->rest--, 0;
+    decide(b, fr);
+    if (b->hold > 0) return b->hold--, b->keys;
+    if (b->rest > 0) b->rest--;
+    return 0;
+}

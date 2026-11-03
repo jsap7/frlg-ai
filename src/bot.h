@@ -1,0 +1,130 @@
+// bot.h: a scripted player for FireRed, deciding one frame at a time: from power-on to a starter, and on through
+// the rival's battle. It reads the map and battles from memory and plans its own routes and moves, so it doesn't
+// depend on a recorded button sequence.
+#pragma once
+#include "fr.h"
+#include "frontier.h"
+#include "team.h"
+
+enum { BOT_BULBASAUR, BOT_SQUIRTLE, BOT_CHARMANDER };
+enum { BOT_GET_STARTER, BOT_BEAT_RIVAL, BOT_REACH_VIRIDIAN, BOT_DELIVER_PARCEL, BOT_CATCH, BOT_BEAT_BROCK, BOT_PLAY };
+/* where it stops; each goes through the ones before up to the Parcel. BOT_CATCH then hunts for Pokémon you don't have
+   yet; BOT_BEAT_BROCK trains its lead and takes on the Pewter Gym; BOT_PLAY clears everything it can reach (item balls,
+   trainers, Pokémon to catch) before each next gym, Brock then Misty */
+enum { BOT_STORY, BOT_TRAVEL, BOT_HUNT, BOT_TRAIN, BOT_HEAL, BOT_SHOP, BOT_GYM, BOT_BATTLE, BOT_CATCHING, BOT_SCENE, BOT_EVOLVE, BOT_ITEM, BOT_TRAINER,
+       BOT_TEAM };
+/* what it's busy with, for showing */
+
+enum { BOT_MAX_PATH = 512 };
+
+typedef struct {
+    int starter, mission;
+    char goal[96], action[48]; /* what it's working toward, and what it just pressed */
+    char why[96];              /* the reason for that goal */
+    int activity;              /* BOT_HUNT... */
+    bool done;
+    bool hasTarget; /* the plan, for drawing: the tile it's heading to and the route there */
+    int targetX, targetY, pathLength, path[BOT_MAX_PATH][2];
+    double moveScore[4]; /* in battle: each move's expected damage to the foe, and the one it'll use */
+    int bestMove, battles, trainerBattles, wins, outcome;
+    bool inBattle, trainerBattle, justPicked, talking, throwing, shopping;
+    bool lowPP, nursing; /* its attacks are nearly out of PP (seen in its last battle); heading to a nurse */
+    bool healFirst;      /* its way crosses a scene's trigger tile: heal to full before stepping on it */
+    int ball, caught, catchLimit;    /* the ball to throw (the best it has), Pokémon caught this run, how many to stop at (0: none) */
+    int balls[3];                    /* the Ultra, Great and Poké Ball items */
+    int scopeItem;                   /* the Silph Scope's */
+    int startOwned;                  /* the Pokédex's caught count when it started, so `caught` comes from the game */
+    int shopFor;                     /* shopping: how many Poké Balls to have when done */
+    int stockUp;                     /* ...at least this many: a once-only catch is next (Snorlax) */
+    int healFor;                     /* ...and healing items, after the balls */
+    long healShopAt;                 /* when it last went shopping (it tries for healing items now and then) */
+    bool healing;                    /* using one from the bag, on the field: */
+    int healItem, healTarget, healFrom; /* ...which, on which party slot, and its HP before */
+    int paceX, paceY, paceAxis;      /* the trainer being walked up to, where it was last seen, and the way it paces (1: up and
+                                        down, 2: side to side, 0: it hasn't moved) */
+    uint32_t paceObject;
+    int trail[16][2], trailCount;    /* ...the tiles it's been seen on (one walking a loop) */
+    long paceSince;                  /* ...since when it's been followed: after a while, wait on its way for it */
+    bool waiting;                    /* standing on its way: talk only once it's beside the bot */
+    int teachStep;                   /* the STEP_TEACH being done in the menus */
+    int storyFrom;                   /* tests: start the story at this step, as if the ones before were done */
+    bool wantBalls;                  /* on its way to buy them (kept until it has some, so the trip isn't dropped halfway) */
+    int noWay;                       /* times it found no way to its next door, edge or object since reaching this map */
+    long movedAt;                    /* the last frame it changed tile or map, or wasn't free to walk (a watchdog for loops) */
+    int storyDone;                   /* story steps done when it last looked: more, and what it had given up on gets a retry */
+    bool rush;                       /* for tests: straight on with the story, leaving what's in reach */
+    int movedMap, movedX, movedY;
+    int repairs;                     /* times it started its plans over without getting off this map (see decide) */
+    long progress, progressAt;       /* a sum that only grows (battles, catches, story steps, badges, levels), and
+                                        when it last grew: 10 game minutes without, and it counts as stuck */
+    int stuck;                       /* times it found itself stuck (self-repair or no progress), for the fleet to report */
+    char stuckWhy[96];               /* ...and why, the last time */
+    int trainTo;                     /* the level to raise its lead to before the next gym */
+    int trainBonus;                  /* a lesson (see botRecall): levels more than that, before gyms and trainers */
+    int healAt, runAt;               /* lessons too: the HP, in percent, to go heal at, and to run from a wild battle at */
+    int run;                         /* which attempt at this mission (with this starter) this is, counting from 1 */
+    bool blackedOut;                 /* every Pokémon fainted: this run is over (done is set too) */
+    int sceneMaps[8], scenes[8];     /* trigger tiles that have started a scene (map * FR_MAX_EVENTS + its index), and how often */
+    bool wasLocked, steppedOff; /* steppedOff: tried stepping off a door that did nothing, to step back on */
+    int parcel;                 /* Oak's Parcel's item id */
+    int huntMap;                /* where it's hunting new Pokémon (group << 8 | num), or -1 */
+    char story[48];             /* the next story step: "Pewter Gym · Brock" */
+    Frontier todo;              /* BOT_PLAY: what's left in reach, rescanned as it goes */
+    int todoMap;
+    long todoAt;
+    uint32_t object;            /* the item ball or trainer it's heading for (its script), or 0 */
+    uint32_t sticky;            /* ...the last one it picked, kept while it's reachable and not done */
+    int elevatorTo;             /* in an elevator: the floor (map) to pick on its panel, 0 if none */
+    uint32_t skip[8];           /* ...ones it found no way to, left alone for a while */
+    long skipUntil[8];
+    char plan[160];             /* the whole route, for showing: "Viridian City → Route 1 → Pallet Town → ..." */
+    TeamPick pick;              /* who fights the next gym (see team.h), worked out now and then */
+    TeamPick raise;             /* ...or, with nothing else in reach, who's being raised to evolve into a species the Pokédex
+                                   lacks (need: the level it evolves at); raising: that's on, and it leads instead */
+    bool raising;
+    long raiseUntil;            /* ...and till when it sticks with that one */
+    long pickAt;
+    int pickGym, pickParty;     /* ...for which gym, and the party it saw (count and lead), to redo it when they change */
+    int teamOp;                 /* what it's doing about it: TEAM_NONE, TEAM_FETCH (from the PC), TEAM_LEAD (moving it first) */
+    int switchTo;               /* in battle: the party slot it's switching to, -1 if none (and which Pokémon that is, since
+                                   the party screen shows the party reordered: the one out first) */
+    int switchSpecies, switchLevel, switchTries; /* tries: picks of it on the party screen (trapped by Wrap, it won't go) */
+    bool switched;
+    int forget;                 /* learning a move: which of the four to forget for it, -1 not to learn it */
+    int moveTried, refused;     /* the move it picked this turn, and (bits) moves the game wouldn't take this turn */
+    bool running, cantRun;      /* it picked RUN; and that didn't work (Arena Trap, Mean Look, bad luck), so it fights */
+    int throws;                 /* Poké Balls thrown this battle: 8 and it stops (a ghost can't be caught) */
+    char foe[48];               /* the last battle's: "RIVAL's CHARMANDER Lv 9", "wild ZUBAT Lv 8" (for the blackout log) */
+    int foeSeen;                /* the foe out now (its party slot + 1): a trainer's next one allows another switch */
+    int readyFor, readyParty, readyNeed; /* the trainer it last sized up, the party it did that with, and the lead's level to */
+    bool ready;                          /* train to; ready: someone in the party would win as they stand */
+    long readyAt;
+    int ambush, ambushMap;               /* a trainer whose scene is up ahead (a rival by the road) that the party isn't ready
+                                            for, and the map: its trigger tiles are walls until it is */
+    int ambushFor, ambushParty, ambushNeed; /* the same sizing up as ready*, for whoever's waiting */
+    bool ambushReady;
+    long ambushAt;
+    bool teaching;              /* a story step's TM or HM: working through the bag to teach it (learner: to whom) */
+    int learner, teachMove;
+    bool passing;               /* BOT_PLAY on its way somewhere or hunting (not training): wild battles it doesn't want are just in the way */
+
+    uint32_t keys; /* the press in progress: keys held for `hold` frames, then nothing for `rest` */
+    int hold, rest;
+    int presses, lastX, lastY, lastMap, lastDir, sameSpot, facing, avoidCount, avoid[16][2], idleOnTarget;
+    uint32_t ballScript;
+} Bot;
+
+void botInit(Bot *bot, int starter, int mission);
+uint32_t botStep(Bot *bot, FR *fr); /* the keys to hold for the next frame */
+const char *botStarterName(int starter);
+int botStoryCount(void);           /* the story's steps, in order: Pewter Gym · Brock ... The Champion */
+const char *botStoryName(int step); /* ...one's name (Bot.storyDone is the next one's index), NULL past the end */
+const char *botMissionName(int mission); /* "starter", "rival" ... "play" */
+double botExpectedDamage(FR *fr, const FRBattler *attacker, const FRBattler *defender, int move); /* on average, per use */
+
+/* Lessons carried from run to run, one line per mission and starter in a text file ("play.charmander 3 2 40 25"): how
+   many runs so far, the levels to train past each gym's and trainer's mark, and the HP to heal and to run at. A blackout
+   ends a run; the next one starts over knowing more: lost to a trainer, it trains 2 levels more; to wild Pokémon, it
+   plays safer. */
+void botRecall(Bot *bot, const char *path);         /* after botInit */
+void botRemember(const Bot *bot, const char *path); /* when a run ends */
