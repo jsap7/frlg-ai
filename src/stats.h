@@ -7,7 +7,7 @@
 #include "bot.h"
 #include <stdint.h>
 
-enum { STATS_VERSION = 1 }; /* the files' layout: a record of another version is skipped, not misread */
+enum { STATS_VERSION = 2 }; /* the files' layout: a record of another version is skipped, not misread */
 
 /* How a game ended (end). A Champion's game plays on into the post-game and its record keeps going. */
 enum { STATS_PLAYING, STATS_BLACKOUT, STATS_CHAMPION, STATS_ABANDONED /* a new game was asked for */ };
@@ -76,10 +76,17 @@ typedef struct { /* one species in one game, by national number */
     uint16_t seenMap, caughtMap;
     uint8_t how;                     /* GOT_... */
     uint8_t level, ball, throws;     /* the first one's level, its ball (an item id) and balls thrown in its battle */
-    uint8_t odds, habitat;           /* a wild catch: the listed chance (%) of meeting it there that way (FR_LAND...) */
+    uint8_t odds, habitat;           /* a wild catch: the listed chance (%) of meeting it there that way (FR_LAND, FR_WATER,
+                                        FR_ROCK_SMASH, or the rod that hooked it, FR_OLD_ROD...: a bite's odds on that rod) */
     uint32_t encounters;             /* wild battles with it, all game */
     uint32_t encountersToCatch;      /* ...up to and including the one it was first caught in (1: the first) */
-    uint32_t huntFrames;             /* frames hunting (BOT_HUNT) where it lives, while it was still wanted */
+    uint32_t huntFrames;             /* frames hunting (BOT_HUNT) for it: where the bot hunted (Bot.huntMap) the way it did
+                                        (huntHow), while the Pokédex plan wanted it (dexWanted; past 151, while not caught) */
+    uint16_t huntMap;                /* ...the last place it was hunted, */
+    uint8_t huntHow, huntOdds;       /* ...how (DEX_GRASS, DEX_SURF, a rod: dex.h's, not FR_LAND...) and its odds there (%) */
+    StatsWhen deferred;              /* first put on the plan's deferred list (DEX_LATER); real 0: never */
+    bool passed;                     /* ...while it could be met already, at 10% or lower: left by the post-game rule, not for
+                                        want of a way */
 } StatsSpecies;
 
 typedef struct { /* one Pokémon's own record, from when the recorder first saw it */
@@ -126,6 +133,16 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     uint16_t endOwned, endSeen;
     StatsMon hallOfFame[6];        /* the party that beat the Champion */
     int hallOfFameCount;
+    int endLost[3];                /* a blackout to a trainer, as the bot's lesson has it (Bot.lostNow): who, theirs that did
+                                      it (a species), and what of ours would have answered it (a species; 0: nothing it had) */
+    char endLesson[96];            /* ...the lesson, in words (Bot.lesson): "Lost to RIVAL's CHARMANDER Lv 9: SQUIRTLE would
+                                      have answered it", or after wild ones "Next run heals at 50% HP" */
+
+    /* The lessons it played with (botRecall: earlier games' blackouts, from the lessons file) */
+    int starterRun;                /* Bot.run: its game with this starter, by the file's count (from 1) */
+    uint8_t healAt, runAt;         /* the HP (%) it went to heal at, and ran from wild battles at */
+    int lostTo[8][3];              /* Bot.lostTo: trainers who beat an earlier game, as endLost */
+    int lostToCount;
 
     /* Milestones, in the order they came */
     StatsMilestone milestones[STATS_MILESTONES];
@@ -145,6 +162,12 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     struct { uint32_t play; uint16_t owned, seen; } dex[STATS_SERIES]; /* on each change (thinned to every other when full) */
     int dexCount;
     StatsSpecies species[387];
+    /* The Pokédex plan (track D's, dex.h, as Bot.dex has it): each Kanto species' latest entry from before it was owned
+       (action DEX_OWNED and no text: owned before any plan saw it), so a caught one keeps how it was meant to be got; and
+       its latest while on the deferred list (DEX_LATER; DEX_OWNED: never). By national number, 1-151. */
+    DexEntry plan[DEX_KANTO + 1], planLater[DEX_KANTO + 1];
+    int planCounts[DEX_ACTIONS];   /* the plan's counts as it last stood (planCounts[DEX_LATER]: the deferred list) */
+    StatsWhen planAt;              /* when that was */
     struct { uint16_t species, map; StatsWhen at; bool caught; } shinies[STATS_SHINIES]; /* species: national, as tally's */
     int shinyCount;
     struct { uint16_t map, species; uint32_t count; } tally[STATS_TALLY]; /* wild battles by map and species */
@@ -203,6 +226,9 @@ typedef struct { /* a game in short: each run's snapshot (RunView.record) and th
     uint8_t luckyOdds;
     uint32_t luckyEncounters;
     uint32_t money;
+    uint16_t deferred;             /* on the Pokédex plan's deferred list now */
+    uint16_t answer;               /* a blackout's: what would have answered them (endLost[2]), and the lesson */
+    char lesson[96];
 } StatsSummary;
 
 /* Fleet-wide records, over every game kept (fleetRecords). A record changing hands goes to the feed. */

@@ -267,7 +267,9 @@ rest of `states/fleet`; `./mini.sh` already leaves `states/fleet` alone when it 
 
 **How a game ends** (`end`): `STATS_BLACKOUT`; `STATS_CHAMPION` (the Champion beaten: `endedAt`, the end fields and
 `hallOfFame` are set then, and the record goes on through the post-game); `STATS_ABANDONED` (a new game asked for
-from the viewer). `STATS_PLAYING` otherwise.
+from the viewer). `STATS_PLAYING` otherwise. A blackout keeps track C's lesson from it: `endLost` (`Bot.lostNow`:
+the trainer, theirs that did it, and what of ours would have answered it, 0 for nothing it had) and `endLesson`
+(`Bot.lesson`, in words; after wild ones, how much sooner the next game heals).
 
 **Scopes.**
 - GAME: `StatsGame` (everything) and `StatsSummary` (a game in short).
@@ -293,7 +295,7 @@ close calls and the end's foe use species ids (`frSpeciesName`, `frMonIcon`); `s
 - `fleetArchive(f, &list)`: every game kept, live ones included, as `StatsSummary`s by id (malloc'd: free it).
 - `fleetRecords(f, &fleet)`: `StatsFleet`.
 - Remote, each sends a request and returns the last reply: false (0) until one has come, so call again on the next
-  redraw. They ask at most once a second each. Wire (version 7): watch sends `G` (i32 run), `B` (i32 id), `A`;
+  redraw. They ask at most once a second each. Wire (since version 7; 10 now): watch sends `G` (i32 run), `B` (i32 id), `A`;
   serve answers `G` (run, zlib(`StatsGame`)), `B` (i32 id, zlib(`StatsGame`), empty if there's no such game), `A`
   (u32 count, zlib(`StatsSummary[n]`)), and pushes `K` (zlib(`StatsFleet`)) whenever it changes. A `StatsGame` is
   about 120 KB, 2-4 KB on the wire; `RunView` grows by one `StatsSummary` (about 300 bytes).
@@ -319,26 +321,30 @@ close calls and the end's foe use species ids (`frSpeciesName`, `frMonIcon`); `s
 | 6 gyms and the rival | `fights[]` (`trainer`, `name`, `kind`, `result`, `turns`, `sentOut[]`, `at`, `frames`); attempts: count the slot's games |
 | 7 owned · seen over time | `owned`, `seen`; `dex[]` (play, owned, seen at each change; thinned to every other point when full) |
 | first_seen; first_caught; encounters_before_catch | `species[n].seen` + `seenMap`; `.caught`, `caughtMap`, `level`, `ball`, `throws`; `.encountersToCatch` (1: the first; `.encounters` is all game) |
-| listed_odds; method; hunt_s | `species[n].odds` + `habitat` (`FR_LAND`...); `.how` (`GOT_WILD`...); `.huntFrames` |
+| listed_odds; method; hunt_s | `species[n].odds` + `habitat` (`FR_LAND`...; a bite, the rod that hooked it: `FR_OLD_ROD`..., its odds per bite); `.how` (`GOT_WILD`...); `.huntFrames`: hunting where the bot hunts (`Bot.huntMap`, on its way there too) the way it does (`huntHow`), while the plan wants it (`dexWanted`; past 151, while not caught); `.huntMap`, `.huntHow` (`DEX_GRASS`, `DEX_SURF`, a rod), `.huntOdds` (the plan's odds there, to set the time against) |
+| deferred · deferred_plan | `plan[n]` (track D's `DexEntry`, `Bot.dex`: the latest from before it was owned, so a caught one keeps how it was meant to be got; `text` "later: breed from EEVEE at Four Island (Rainbow Pass)"); `planLater[n]` (its latest while deferred); `species[n].deferred` (when first deferred), `.passed` (it could be met already, at 10% or lower: the post-game rule, not just no way yet); `planCounts[DEX_LATER]` the deferred list now (`RunView.record.deferred`); live, `RunView.bot.dex` |
 | shinies_seen; encounter_tally | `shinies[]`; `tally[]` (map, species, count) |
 | 8 money; from trainers; spent by item | `money`, `wallet[]` (thinned like `dex`); `fromTrainers`; `bought[]` (item, count, ₽; `SPENT_SAFARI` the fee, `SPENT_OTHER` anything else with nothing to show for it) |
 | items_found; items_used; balls_thrown | `found[]` (item balls, hidden items and gifts); `used[]` (battle, field; key items left out); `thrown[ball]`, `caughtWith[ball]` |
 | 9 fun counters | `counters[]` by `GAME_STAT_*`: 5 steps, 43 ledges, 15 Center visits, 17 Safari, 27 Struggle, 26 Splash, 28 jackpots, 13 eggs, 21 trades, 12 fishing |
 | 10 map_seconds | `maps[]` (map, frames) |
-| 11 activity_seconds; stalls; heal_trips_per_hour | `activity[Bot.activity]` (frames; fold GYM into story, ITEM into travel, TRAINER into battle, CATCHING into hunt); `stalls[]` (the latest 64: `at`, `map`, `x/y`, `kind`, `why`, `lost`), `stallTotal`, `stallLost`, `stallFree`; `counters[15]` ÷ play hours |
+| 11 activity_seconds; stalls; heal_trips_per_hour | `activity[Bot.activity]` (frames; fold GYM into story, ITEM into travel, TRAINER into battle, CATCHING into hunt, TEAM into train); `stalls[]` (the latest 64: `at`, `map`, `x/y`, `kind`, `why`, `lost`), `stallTotal`, `stallLost`, `stallFree`; `counters[15]` ÷ play hours |
 | emulation_fps | `fps[]` (one a minute, the latest 120) |
 | 12 games[]; by_version · by_starter; records | `fleetArchive`; sum the summaries by `game`, `starter`; `StatsFleet.records[]` (`RECORD_*`, holder, value, setAt, second place; `RECORD_BLACKOUTS` is a slot's, its `game` the slot + 1) |
+| lessons[] | learned in a game: its `endLost` + `endLesson` (`RunView.record.lesson`, `.answer`); applied in games: each game's `lostTo[]` (the lessons it played with, as `endLost`), `healAt`, `runAt`, `starterRun` |
+| fleet Pokédex: lives_in[version]; deferred_plan | the ROM's, not a game's: `dexTable(fr)` on the viewer's own `FR` for that game (it opens both ROMs), the `sources[]` with that `species` (wild by map and odds, gifts, static battles, in-game trades, fossils, prizes, evolutions); each run's `plan[n].text` |
 | hover: per_run_status / per_run_how / shinies | `RunView.owned/seen`; each run's `species[n]`; `shinies[]` |
 | hover: identity; species · nickname · level · moves; met | `mons[].now` (`personality`, `otId`, ...); `metLocation`, `metLevel`, `ball` |
 | caught · throws · encounters; evolutions; battle record | `mons[].caught`, `throws`, `encounters`, `before`; `evolutions[]`; `battles`, `kos`, `fainted`, `damageDealt`, `damageTaken`, `exp` |
 | mvp_rank | derive: by `kos`, then `damageDealt` |
 
-Not recorded here: `lives_in`, `deferred` and `deferred_plan` come from track D's planner (the encounter tables are
-`frWild`); `lessons[]` stays the lessons file (track C reworks lessons). Games from before the recorder aren't
+`StatsGame` holds track D's `DexEntry`, so a change to it changes the record's layout: bump `STATS_VERSION`. Not
+recorded here: `lives_in` is the ROM's (above), and lessons themselves stay the lessons file. Games from before the recorder aren't
 backfilled (the redesign starts from a reset); a game it first sees mid-way gets `recordedSince`, its Pokémon
 `before`, and the game's counters, met data and Pokédex flags as they stand.
 
 **Test tools.** `tools/statsdump folder [id...]` prints the games in a stats folder (every field with ids);
 `tools/statswire [socket [run]]` asks a fleet served here for its stats the way a remote viewer does;
 `tools/statsrun state frames` checks the recorder changes nothing and shows its record (`FLAG=`, `SEED=`, `LESSONS=`,
-`OUT=`); `tools/blackout`, `tools/shiny` and `tools/setflag` make saves that black out, meet a shiny or have a flag set.
+`OUT=`; `STORY=` and `RUSH=1` play an exam's save as `tools/exam` does, `REMEMBER=` writes a blackout's lesson);
+`tools/blackout`, `tools/shiny` and `tools/setflag` make saves that black out, meet a shiny or have a flag set.

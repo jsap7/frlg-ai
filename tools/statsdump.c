@@ -75,7 +75,8 @@ static void summary(const StatsSummary *s) {
     printf("; top %s %d; luckiest %s at %d%% in %u", s->topSpecies ? species(s->topSpecies) : "-", s->topLevel,
            s->luckySpecies ? species(s->luckySpecies) : "-", s->luckyOdds, s->luckyEncounters);
     if (s->foe[0]) printf("; ended by %s (%d) %s %d", s->foe, s->foeTrainer, species(s->foeSpecies), s->foeLevel);
-    printf("\n");
+    printf("; %d deferred\n", s->deferred);
+    if (s->lesson[0]) printf("  lesson: %s (answer %s)\n", s->lesson, s->answer ? species(s->answer) : "-");
 }
 
 static void full(const StatsGame *g) {
@@ -93,7 +94,13 @@ static void full(const StatsGame *g) {
                species(g->endFoeSpecies), g->endFoeLevel, g->endBadges, g->endOwned, g->endSeen);
         for (int i = 0; i < g->endTeamCount; i++) mon("  ", &g->endTeam[i]);
         for (int i = 0; i < g->hallOfFameCount; i++) mon("  Hall of Fame: ", &g->hallOfFame[i]);
+        if (g->endLesson[0] || g->endLost[0])
+            printf("  lost to trainer %d's %s, answer %s: \"%s\"\n", g->endLost[0], g->endLost[1] ? species(g->endLost[1]) : "-",
+                   g->endLost[2] ? species(g->endLost[2]) : "-", g->endLesson);
     }
+    printf("lessons played with: game %d with this starter, heals at %d%%, runs at %d%%;", g->starterRun, g->healAt, g->runAt);
+    for (int i = 0; i < g->lostToCount; i++) printf(" lost to %d's %s (answer %s)", g->lostTo[i][0], species(g->lostTo[i][1]), g->lostTo[i][2] ? species(g->lostTo[i][2]) : "-");
+    printf("\n");
     printf("milestones (%d):\n", g->milestoneCount);
     for (int i = 0; i < g->milestoneCount; i++) printf("  [%d %d] %s: %s\n", g->milestones[i].kind, g->milestones[i].n, g->milestones[i].name, at(g->milestones[i].at));
     for (int b = 0; b < 8; b++)
@@ -118,7 +125,7 @@ static void full(const StatsGame *g) {
     printf("\n");
     for (int n = 1; n <= 386; n++) {
         const StatsSpecies *sp = &g->species[n];
-        if (!sp->seen.real && !sp->caught.real && !sp->encounters && !sp->huntFrames) continue;
+        if (!sp->seen.real && !sp->caught.real && !sp->encounters && !sp->huntFrames && !sp->deferred.real) continue;
         int id = 0;
         for (int k = 1; k < 412 && !id; k++)
             if (frNational(fr, k) == n) id = k;
@@ -126,7 +133,21 @@ static void full(const StatsGame *g) {
         if (sp->caught.real)
             printf("got %s (%s) on %s Lv %d ball %s, %d thrown, odds %d%% (habitat %d), %u to catch; ", at(sp->caught), GOT[sp->how], place(sp->caughtMap), sp->level,
                    item(sp->ball), sp->throws, sp->odds, sp->habitat, sp->encountersToCatch);
-        printf("%u encounters, hunted %u s\n", sp->encounters, sp->huntFrames / 60);
+        printf("%u encounters, hunted %u s", sp->encounters, sp->huntFrames / 60);
+        if (sp->huntFrames) printf(" (last on %s, %s %d%%)", place(sp->huntMap), dexHowName(sp->huntHow), sp->huntOdds);
+        if (sp->deferred.real) printf("; deferred %s%s", at(sp->deferred), sp->passed ? ", passed up" : "");
+        printf("\n");
+    }
+    static const char *ACTIONS[] = {"owned", "catch", "hunt", "need", "get", "later", "none"};
+    printf("plan, %s:", at(g->planAt));
+    for (int a = 0; a < DEX_ACTIONS; a++) printf(" %s %d", ACTIONS[a], g->planCounts[a]);
+    printf("\n");
+    for (int n = 1; n <= DEX_KANTO; n++) {
+        const DexEntry *e = &g->plan[n], *l = &g->planLater[n];
+        if (!e->text[0] && !l->text[0]) continue;
+        printf("  #%03d %-10s %-5s %s", n, species(n), ACTIONS[e->action], e->text);
+        if (l->text[0] && strcmp(l->text, e->text)) printf("  [deferred: %s]", l->text);
+        printf("%s\n", g->species[n].caught.real ? "  (caught)" : "");
     }
     for (int i = 0; i < g->shinyCount; i++) printf("  shiny: %s on %s, %s%s\n", species(g->shinies[i].species), place(g->shinies[i].map), at(g->shinies[i].at), g->shinies[i].caught ? ", caught" : "");
     printf("tally (%d):", g->tallyCount);
