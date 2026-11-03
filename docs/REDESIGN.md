@@ -38,6 +38,9 @@ here should assume the current runs' history carries over.
   at all, and the bank never battles to that point.
 - **Lessons:** "+2 levels to every target per blackout" goes. Blackouts came from relying on one Pokémon's level;
   a lesson should say who beat it and what would have answered them.
+- **The League** isn't held back. After the 8th badge the run readies its team and goes in; losing there is a
+  blackout like any other, and its lesson is how later runs get good enough to beat the Champion ("blackouts are
+  all teaching moments").
 - **Pokédex:** the Kanto 150/151 first; all three generations get added to the fleet later.
 - **Catching during the story:** catch what's reasonable. Anything at 10% or lower that can be got later waits for the
   post-game. A 1% one that's the only way into its family is worth hunting, now or later.
