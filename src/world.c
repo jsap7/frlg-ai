@@ -290,6 +290,9 @@ static Place *load(FR *fr, int map) {
            Seafoam's holes come down on plain floor). */
         int behavior = x >= 0 && y >= 0 && x < w && y < h ? m.behavior[y * w + x] : 0x60;
         p->dead[i] = !(behavior >= 0x60 && behavior <= 0x6F) && behavior != 0x71;
+        /* The S.S. Anne sails once you're off it with Cut (var 0x407E at 3: Vermilion's ticket check then turns you back
+           at the dock). Its trainers left behind can't be reached; every new game's run stalled there for one. */
+        if (frVar(fr, 0x407E) >= 3 && !strcmp(frMapLabel(fr, m.warps[i].group, m.warps[i].num), "SSAnne_Exterior")) p->dead[i] = true;
     }
     return p;
 }
