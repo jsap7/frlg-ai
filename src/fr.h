@@ -170,6 +170,9 @@ int frShop(FR *fr, FRShop *shop); /* the phase */
    as traced: nothing ever got away); otherwise 14 and 15 put the rod away, A closing the message. */
 enum { FR_FISH_DOTS = 4, FR_FISH_HOOKED = 9 };
 int frFishing(FR *fr);
+/* The way the player faces, as the bot's directions (0 south, 1 north, 2 west, 3 east): a rod used facing land only says
+   "This isn't the time to use that!" */
+int frFacing(FR *fr);
 
 /* The Pokédex, by national number (the same as the species number for the first 251). */
 int frNational(FR *fr, int species);

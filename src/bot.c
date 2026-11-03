@@ -1605,10 +1605,11 @@ static int decide(Bot *b, FR *fr) {
     if (b->fishing && frFrames(fr) - b->fishingAt > 600) b->fishing = false; /* the menus never got there: from the field again */
     if (b->fishing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return rodMenus(b, fr, &mu);
     if (s.bag) { /* the bag, opened from a battle to throw a ball (Poké Balls pocket, 2) or heal (Items, 0): the pocket, the
-                    item's slot, A to pick, A to use */
-        bool heal = !b->throwing && b->healItem;
+                    item's slot, A to pick, A to use. Out of one, B: healItem outlives a field heal or a Repel, and on the
+                    field's bag (a rod's, given up on) it once pressed left at a message for good. */
+        bool heal = b->inBattle && !b->throwing && b->healItem;
         int pocket, index, want = heal ? 0 : 2, slot = frBagSlot(fr, want, heal ? b->healItem : b->ball);
-        if ((!b->throwing && !heal) || slot < 0 || !frBagCursor(fr, &pocket, &index)) return press(b, FR_B, 4, 12, "B");
+        if (!b->inBattle || (!b->throwing && !heal) || slot < 0 || !frBagCursor(fr, &pocket, &index)) return press(b, FR_B, 4, 12, "B");
         snprintf(b->goal, sizeof b->goal, heal ? "Get a healing item out of the bag" : "Get a Poké Ball out of the bag");
         if (pocket != want) return press(b, pocket < want ? FR_RIGHT : FR_LEFT, 4, 12, pocket < want ? "right" : "left");
         if (index != slot) return press(b, index < slot ? FR_DOWN : FR_UP, 4, 8, index < slot ? "down" : "up");
@@ -2555,14 +2556,12 @@ static int decide(Bot *b, FR *fr) {
             return press(b, 0, 0, 8, "wait");
         }
         if (kind == EDGE) return press(b, KEY[push], 40, 0, DIR[push]);
-        if (kind == FISH) { /* face the water, then the rod (see rodMenus) */
+        if (kind == FISH) { /* face the water, then the rod (see rodMenus). By the game's facing, not the press: one that
+                               didn't turn them (just off a step) cast at the path, "This isn't the time to use that!" */
             int d = fishFrom(&m, s.x, s.y);
             if (d < 0) return press(b, 0, 0, 4, "wait");
-            if (b->facing != d) {
-                b->facing = d;
-                return press(b, KEY[d], 6, 6, DIR[d]);
-            }
-            b->facing = -1, b->fishing = true, b->fishingAt = frFrames(fr);
+            if (frFacing(fr) != d) return press(b, KEY[d], 6, 6, DIR[d]);
+            b->fishing = true, b->fishingAt = frFrames(fr);
             return press(b, FR_START, 4, 12, "START");
         }
         /* Doors, stairs and mats warp when you push against them (the bedroom stairs: left). Pushing toward open

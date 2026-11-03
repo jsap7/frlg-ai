@@ -593,6 +593,11 @@ int frFishing(FR *fr) {
     return i < 0 ? -1 : (int16_t)frRead(fr, fr->tasks + 0x28 * i + 8, 2); /* tStep: its data[0] */
 }
 
+int frFacing(FR *fr) { /* the player's object event: facingDirection is 0x18's low bits, 1 south, 2 north, 3 west, 4 east */
+    int player = frRead(fr, fr->playerAvatar + 5, 1);
+    return (frRead(fr, fr->objectEvents + 0x24 * player + 0x18, 1) & 15) - 1;
+}
+
 int frShop(FR *fr, FRShop *s) {
     memset(s, 0, sizeof *s);
     int quantity = findTask(fr, fr->shopTasks[2]);
