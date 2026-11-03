@@ -47,7 +47,8 @@ here should assume the current runs' history carries over.
 - **Catching during the story:** catch what's reasonable. Anything at 10% or lower that can be got later waits for the
   post-game. A 1% one that's the only way into its family is worth hunting, now or later.
 - **Post-game:** its own phase: the Sevii Islands, breeding (Four Island Day Care) is important, trades, shinies.
-- **Trades:** real link-cable trades between runs, emulated; any free FireRed/LeafGreen pair.
+- **Trades:** real link-cable trades between runs, emulated; any free FireRed/LeafGreen pair. During the story too,
+  not only after the League: a loan brings Kadabra, Machoke, Graveler and Haunter back evolved, for the team.
 - **The bank:** the first game to finish the story and the whole Pokédex (minus Mew, for now) becomes the bank and
   holds every species and every shiny. The fleet becomes five playing runs plus the bank.
 - **Soft resets** are allowed for legendaries and one-chance Pokémon, never to undo a lost battle.
