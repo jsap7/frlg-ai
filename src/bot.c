@@ -274,6 +274,10 @@ static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced) {
     return best;
 }
 
+/* Healing items, weakest first, and what each restores. */
+static const char *HEALS[4] = {"POTION", "SUPER POTION", "HYPER POTION", "FULL RESTORE"};
+static const int HEALS_HP[4] = {20, 50, 200, 999};
+
 /* In a trainer battle, the plan from here (team.h): ours as they stand (the one out as the battle has it, stat changes and
    all), theirs too. out0: ours out (-1: none), out1: theirs out or coming out; mode: TEAM_FREE... What if: reviving, that
    one of ours is back (half its HP); healing, the one out gets that much HP back (999 and up: all of it, and its status
@@ -298,13 +302,13 @@ static int planFromHere(FR *fr, const FRState *s, const FRBattle *bt, int out0, 
         for (int k = 0; k < 4; k++) hit = fmax(hit, botExpectedDamage(fr, &bt->mon[1], &ours[out0], k) * 1.1);
         ours[out0].hp = ours[out0].hp > hit ? ours[out0].hp - (int)hit : 0;
     }
-    teamPlanAgainst(fr, ours, n, theirs, m, frOpponent(fr), out0, out1, mode, plan);
+    int bag[16], held = 0; /* the bag's healing items, strongest first */
+    for (int k = 3; k >= 0; k--)
+        for (int c = frItemCount(fr, frItemId(fr, HEALS[k])); c > 0 && held < 16; c--) bag[held++] = HEALS_HP[k];
+    teamPlanAgainst(fr, ours, n, theirs, m, frOpponent(fr), out0, out1, mode, bag, held, plan);
     return plan->lead;
 }
 
-/* Healing items, weakest first, and what each restores. */
-static const char *HEALS[4] = {"POTION", "SUPER POTION", "HYPER POTION", "FULL RESTORE"};
-static const int HEALS_HP[4] = {20, 50, 200, 999};
 enum { SHOP_RESERVE = 3000 }; /* money kept back when buying them (a Safari trip, balls later) */
 
 static int healsHeld(FR *fr) {
@@ -411,6 +415,7 @@ static int battle(Bot *b, FR *fr) {
             if (b->switchTo >= 0) b->switchSpecies = s.party[lead].speciesId, b->switchLevel = s.party[lead].level;
         }
         if (b->switchTo < 0) return press(b, FR_B, 4, 12, "NO");
+        b->healItem = b->healSpecies = 0; /* (an item from the turn before is used: it's this screen now) */
         FRMon next[6];
         int count = frEnemyParty(fr, next);
         snprintf(b->goal, sizeof b->goal, "Switch for their %s", bt.foeNext < count ? next[bt.foeNext].species : "next one");
@@ -508,9 +513,11 @@ static int battle(Bot *b, FR *fr) {
             if (!frItemCount(fr, item) || (ailing && k != 3)) continue;
             if (!heal || HEALS_HP[k] >= me->maxHp - me->hp) heal = item, restores = HEALS_HP[k];
         }
-        if (heal) {
+        if (heal) { /* (losing either way, the plan's no guide: heal while it's low, if their next hit doesn't take it all back) */
+            bool losing = best < 100, low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
+            int back = restores < me->maxHp - me->hp ? restores : me->maxHp - me->hp;
             planFromHere(fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
-            if (plan.score - cost > best) best = plan.score - cost, b->healItem = heal, b->switchTo = -1;
+            if (plan.score - cost > best || (losing && (ailing || (low && back * 1.25 > danger)))) best = fmax(best, plan.score - cost), b->healItem = heal, b->switchTo = -1;
         }
         int revive = frItemId(fr, "MAX REVIVE");
         if (!frItemCount(fr, revive)) revive = frItemId(fr, "REVIVE");
@@ -1192,7 +1199,7 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, TeamPic
         double share = fights && level + 5 >= wildLevel ? 1 : 0.5;
         if (exp >= best || (!keep && exp > RAISE_BATTLES * perBattle * share)) continue; /* too long a job here and now */
         best = exp;
-        *out = (TeamPick){true, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, at, exp, "", 0};
+        *out = (TeamPick){true, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, at, exp, ""};
         memcpy(out->name, party ? s->party[i].species : st->species, sizeof out->name);
     }
     return out->found;
@@ -1205,36 +1212,21 @@ static int nextGym(FR *fr, const FRState *s) {
     return -1;
 }
 
-/* Who fights that gym's leader (see team.h), worked out again when the party changes and now and then: whoever'd need
-   the least EXP to win. The lead keeps the job (it's been training for it) unless someone else would need a third
-   less. Margin: 2 levels' cushion, and a lesson's. */
-/* Sized up with the fight simulator (team.h), types and all, not just levels: ready if someone in the party who's
-   standing would beat their team as it stands, with margin levels to spare (whoever leads switches out to them if it's
-   outmatched). need: the level the lead would win at, or their top level plus the margin if it can't win at all. */
-static bool readyAgainst(FR *fr, const FRState *s, int trainer, int margin, int *need) {
-    int species[6], levels[6], n = frTrainerParty(fr, trainer, species, levels), top = 0;
-    for (int i = 0; i < n; i++) top = levels[i] > top ? levels[i] : top;
-    TeamPick c[6];
-    int count = teamCandidates(fr, trainer, margin, false, c, 6);
-    bool ready = false;
-    *need = top + margin;
-    for (int i = 0; i < count; i++) {
-        if (!c[i].found) continue;
-        ready |= s->party[c[i].partySlot].hp > 0 && c[i].need <= s->party[c[i].partySlot].level;
-        if (c[i].partySlot == 0) *need = c[i].need;
-    }
-    return ready;
+/* Sized up with the team plan (team.h): ready if the party, healed, would beat their team with an answer for each of
+   theirs and HP to spare. If not, who's to train for them, and to what level (teamTrainee). */
+static bool readyAgainst(FR *fr, const FRState *s, int trainer, TeamPick *trainee) {
+    return teamTrainee(fr, s, trainer, 100, trainee) && trainee->need <= s->party[trainee->partySlot].level;
 }
 
-/* Ready for a trainer whose scene starts on a step (a rival), as for any trainer (a lesson's levels to spare), or with
-   the lead already at the level it'd train to. Worked out again when the party changes, and now and then. */
+/* Ready for a trainer whose scene starts on a step (a rival), as for any trainer. Worked out again when the party
+   changes, and now and then. */
 static bool ambushReady(Bot *b, FR *fr, const FRState *s, int trainer) {
     int party = s->party[0].speciesId * 8 + s->partyCount;
     if (b->ambushFor != trainer || b->ambushParty != party || frFrames(fr) - b->ambushAt > 1800) {
-        b->ambushReady = readyAgainst(fr, s, trainer, b->trainBonus, &b->ambushNeed);
+        b->ambushReady = readyAgainst(fr, s, trainer, &b->ambushPick);
         b->ambushFor = trainer, b->ambushParty = party, b->ambushAt = frFrames(fr);
     }
-    return b->ambushReady || s->party[0].level >= b->ambushNeed || b->rush;
+    return b->ambushReady || b->rush;
 }
 
 /* A gym step's leader (or Elite Four member): their trainer id, beaten or not. */
@@ -1250,6 +1242,15 @@ static bool training(const Bot *b, const FRState *s) {
     return !b->rush && b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level < b->pick.need;
 }
 
+/* Someone in the party put first (b->opener, TEAM_LEAD): to open a fight, or to train for one. */
+static void lead_(Bot *b, const FRState *s, int i, const char *against) {
+    b->opener = (TeamPick){true, i, 0, 0, s->party[i].speciesId, s->party[i].level, s->party[i].level, 0, ""};
+    memcpy(b->opener.name, s->party[i].species, sizeof b->opener.name);
+    b->opening = true, b->teamOp = TEAM_LEAD, b->activity = BOT_TEAM;
+    snprintf(b->goal, sizeof b->goal, "Put %s first in the party", s->party[i].species);
+    because(b, "%s is up against %s next", s->party[i].species, against);
+}
+
 /* Before a trainer's fight: whoever the plan (team.h) sends out first against their first leads. Worked out again when
    the party changes, and now and then. True if that's someone else: it's put first (b->opener, TEAM_LEAD). */
 static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name) {
@@ -1263,27 +1264,16 @@ static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name
     }
     int i = b->openSlot;
     if (i <= 0 || i >= s->partyCount || s->party[i].hp <= 0) return false;
-    b->opener = (TeamPick){true, i, 0, 0, s->party[i].speciesId, s->party[i].level, s->party[i].level, 0, "", 0};
-    memcpy(b->opener.name, s->party[i].species, sizeof b->opener.name);
-    b->opening = true, b->teamOp = TEAM_LEAD, b->activity = BOT_TEAM;
-    snprintf(b->goal, sizeof b->goal, "Put %s first in the party", s->party[i].species);
+    lead_(b, s, i, name);
     because(b, "The plan against %s opens with %s", name, s->party[i].species);
     return true;
 }
 
+/* Who trains for a gym's leader (b->pick, see teamTrainee): worked out again when the party changes, and now and then.
+   It leads while it trains; once it's there, the plan's opener leads into the fight (see open). */
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     if (step == b->pickGym && b->pickParty == s->party[0].speciesId * 8 + s->partyCount && frFrames(fr) - b->pickAt <= 1800) return;
-    static _Thread_local TeamPick all[48];
-    char script[64];
-    snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
-    int n = teamCandidates(fr, frTrainerId(fr, frSym(fr, script)), b->trainBonus + 2, true, all, 48), leadNeed = 0;
-    TeamPick pick = n && all[0].found ? all[0] : (TeamPick){0};
-    for (int i = 0; i < n; i++) {
-        if (all[i].partySlot != 0) continue;
-        leadNeed = all[i].need ? all[i].need - b->trainBonus - 2 : 0;
-        if (all[i].found && all[0].exp * 3 >= all[i].exp * 2) pick = all[i];
-    }
-    b->pick = pick, b->pick.leadNeed = leadNeed;
+    teamTrainee(fr, s, storyTrainer(fr, step), 100, &b->pick);
     b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = s->party[0].speciesId * 8 + s->partyCount;
 }
 
@@ -1434,12 +1424,15 @@ static int decide(Bot *b, FR *fr) {
                                                                  "already in battle" */
         if (b->healItem && !b->throwing && s.party[0].hp > 0) { /* a healing item from the bag: on the one out, or a Revive on
                                                                     the one it's for */
-            int slot = frPartyCursor(fr), target = 0;
+            int slot = frPartyCursor(fr), target = b->healSpecies ? -1 : 0;
             for (int i = 1; i < s.partyCount && b->healSpecies; i++)
                 if (s.party[i].speciesId == b->healSpecies && s.party[i].level == b->healLevel && !s.party[i].hp) target = i;
-            snprintf(b->goal, sizeof b->goal, "%s %s", b->healSpecies ? "Revive" : "Heal", s.party[target].species);
-            if (mu.menu != FR_MENU_PARTY) return press(b, FR_A, 4, 16, "A");
-            return slot != target ? press(b, slot < target ? FR_DOWN : FR_UP, 4, 8, slot < target ? "down" : "up") : press(b, FR_A, 4, 16, "A");
+            if (target < 0) b->healItem = b->healSpecies = 0; /* no one down to revive now: it's done */
+            else {
+                snprintf(b->goal, sizeof b->goal, "%s %s", b->healSpecies ? "Revive" : "Heal", s.party[target].species);
+                if (mu.menu != FR_MENU_PARTY) return press(b, FR_A, 4, 16, "A");
+                return slot != target ? press(b, slot < target ? FR_DOWN : FR_UP, 4, 8, slot < target ? "down" : "up") : press(b, FR_A, 4, 16, "A");
+            }
         }
         int next = -1;
         for (int i = 1; i < s.partyCount && b->switchTo >= 0 && next < 0; i++)
@@ -1680,13 +1673,14 @@ static int decide(Bot *b, FR *fr) {
                 if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
                 b->raising |= keep;
             }
-            bool lineup = !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s)));
+            bool lineup = !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
+                          !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)); /* (a fight next: its opener leads) */
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
             } else if (lineup) {
                 const char *leader = strstr(STORY[gym].name, "· ") ? strstr(STORY[gym].name, "· ") + 3 : STORY[gym].name;
                 b->teamOp = b->pick.partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
-                because(b, "%s would beat %s at Lv %d: it leads and trains on the way", b->pick.name, leader, b->pick.need);
+                because(b, "%s at Lv %d would get the team ready for %s: it leads and trains on the way", b->pick.name, b->pick.need, leader);
                 if (b->teamOp == TEAM_LEAD) {
                     b->activity = BOT_TEAM;
                     snprintf(b->goal, sizeof b->goal, "Put %s first in the party", b->pick.name);
@@ -1706,23 +1700,31 @@ static int decide(Bot *b, FR *fr) {
             } else if (trainer) {
                 int species[6], levels[6], n = frTrainerParty(fr, trainer->trainer, species, levels), top = 0;
                 for (int i = 0; i < n; i++) top = levels[i] > top ? levels[i] : top;
-                /* Ready with a lesson's levels to spare (see readyAgainst); if not, the lead trains toward the level it'd win at. */
+                /* Ready by the team plan (see readyAgainst); if not, whoever'd get the team there trains (leading). */
                 if (b->readyFor != trainer->trainer || b->readyParty != s.party[0].speciesId * 8 + s.partyCount || frFrames(fr) - b->readyAt > 1800) {
-                    b->ready = readyAgainst(fr, &s, trainer->trainer, b->trainBonus + (frTrainerDouble(fr, trainer->trainer) ? 2 : 0), &b->readyNeed); /* (two of
-                                                                          theirs at once: 2 levels' cushion, as for a gym) */
+                    b->ready = readyAgainst(fr, &s, trainer->trainer, &b->readyPick);
                     b->readyFor = trainer->trainer, b->readyParty = s.party[0].speciesId * 8 + s.partyCount, b->readyAt = frFrames(fr);
                 }
-                int need = b->readyNeed;
+                const TeamPick *t = &b->readyPick;
+                bool behind = !b->ready && t->partySlot >= 0 && t->partySlot < s.partyCount && s.party[t->partySlot].level < t->need;
+                if (!b->ready && !t->found) { /* not even with one of them trained: they can wait (they're not in the way) */
+                    int slot = 0;
+                    for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+                    b->skip[slot] = trainer->script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+                    return press(b, 0, 0, 1, "-");
+                }
                 if (lead->hp * 100 < lead->maxHp * 70 || (ace && ace->hp * 100 < ace->maxHp * 70) || b->lowPP) {
                     b->healFirst = true; /* until the nurse: a trainer kept from far off can drop out of reach a map back
                                             (Route 4 to Route 3), and it'd turn round at the edge */
                     kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up before the next trainer";
                     because(b, b->lowPP ? "%s's attacks are nearly out of PP" : "There's no running from a trainer: %s is at %d%% HP", lead->species, leadHp);
-                } else if (!b->ready && lead->level < need) {
+                } else if (behind && t->partySlot > 0) {
+                    return lead_(b, &s, t->partySlot, trainer->name), press(b, FR_START, 4, 12, "START");
+                } else if (behind) {
                     hunt = train = trainFor = true, depth = 4;
-                    b->trainTo = need;
+                    b->trainTo = t->need;
                     snprintf(who, sizeof who, "%s", trainer->name);
-                    because(b, "No one would beat %s yet: %s would at Lv %d", trainer->name, lead->species, need);
+                    because(b, "The team isn't ready for %s: %s at Lv %d would get it there", trainer->name, lead->species, t->need);
                 } else if (frTrainerDouble(fr, trainer->trainer) && partnerFor(&s) > 1 && s.party[partnerFor(&s)].level > s.party[1].level) {
                     b->teamOp = TEAM_PARTNER, b->activity = BOT_TEAM;
                     snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s.party[partnerFor(&s)].species);
@@ -1758,11 +1760,13 @@ static int decide(Bot *b, FR *fr) {
                 }
             } else if (b->ambush > 0 && !frTrainerBeaten(fr, b->ambush) && !ambushReady(b, fr, &s, b->ambush)) {
                 char name[32];
+                const TeamPick *t = &b->ambushPick;
                 frTrainerName(fr, b->ambush, name);
+                if (t->partySlot > 0 && t->partySlot < s.partyCount) return lead_(b, &s, t->partySlot, name), press(b, FR_START, 4, 12, "START");
                 hunt = train = trainFor = true, depth = 4;
-                b->trainTo = b->ambushNeed;
+                b->trainTo = t->need;
                 snprintf(who, sizeof who, "%s", name);
-                because(b, "%s is waiting up ahead, and there's no walking away: %s would win at Lv %d", name, lead->species, b->ambushNeed);
+                because(b, "%s is waiting up ahead, and there's no walking away: %s at Lv %d would get the team ready", name, lead->species, t->need);
             } else { /* catch what's left while there are balls (or money for them), then the gym */
                 WorldRoute probe;
                 /* where: anywhere the frontier has seen them (it keeps what it saw from elsewhere), so the answer doesn't
@@ -1894,19 +1898,16 @@ static int decide(Bot *b, FR *fr) {
                         return press(b, FR_START, 4, 12, "START");
                     }
                 }
-                char compare[48] = "";
-                if (b->teamOp != TEAM_NONE && p->leadNeed) snprintf(compare, sizeof compare, "; %s would need Lv %d", lead->species, p->leadNeed + b->trainBonus + 2);
-                else if (b->teamOp != TEAM_NONE) snprintf(compare, sizeof compare, "; %s can't win", lead->species);
                 destination = -1; /* until it's ready */
                 if (b->teamOp == TEAM_FETCH) {
                     kindOf = "_PokemonCenter_1F", pc = true;
                     snprintf(text, sizeof text, "Take %s out of the PC", p->name);
                     what = text;
-                    because(b, "%s would beat %s at Lv %d%s", p->name, leader, p->need, compare);
+                    because(b, "%s at Lv %d would get the team ready for %s", p->name, p->need, leader);
                 } else if (b->teamOp == TEAM_LEAD) {
                     b->activity = BOT_TEAM;
                     snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
-                    because(b, "%s would beat %s at Lv %d%s", p->name, leader, p->need, compare);
+                    because(b, "%s at Lv %d would get the team ready for %s: it leads while it trains", p->name, p->need, leader);
                     return press(b, FR_START, 4, 12, "START");
                 } else if (!inLeague && (lead->hp * 100 < lead->maxHp * (b->healAt + 10) || aceHurt || b->lowPP)) {
                     kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";
@@ -1915,7 +1916,7 @@ static int decide(Bot *b, FR *fr) {
                     else because(b, "%s is down to %d%% HP", lead->species, leadHp);
                 } else if (p->found && p->partySlot >= 0 ? training(b, &s) : lead->level < b->trainTo && !b->rush) {
                     hunt = train = true, depth = 4;
-                    if (p->found) because(b, "%s would beat %s at Lv %d%s", lead->species, leader, b->trainTo, b->trainBonus ? " (with a lesson's levels)" : " (with 2 to spare)");
+                    if (p->found) because(b, "%s at Lv %d would get the team ready for %s", lead->species, b->trainTo, leader);
                     else if (b->trainBonus) because(b, "A lesson from earlier runs: Lv %d before %s", b->trainTo, STORY[step].name);
                     else because(b, "Everything in reach is done; Lv %d before %s", b->trainTo, STORY[step].name);
                 } else if (hp < maxHp && !inLeague) {

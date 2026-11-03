@@ -1,4 +1,5 @@
-// plan state trainer|MapLabel_EventScript_X: the team plan against that trainer (team.h), for the party as it stands
+// plan state trainer|MapLabel_EventScript_X [cap]: the team plan against that trainer (team.h), for the party as it stands,
+// and who'd train for it (up to the cap) if it isn't ready
 #include "bot.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,4 +24,8 @@ int main(int argc, char **argv) {
         printf("  %-10s %2d  <- %s\n", sp, team[j].level, p.answer[j] >= 0 ? s.party[p.answer[j]].species : "nobody");
     }
     for (int i = 0; i < s.partyCount; i++) printf("  %-10s %2d  ends at %.0f%%\n", s.party[i].species, s.party[i].level, p.left[i] * 100);
+    TeamPick t;
+    int cap = argc > 3 ? atoi(argv[3]) : 100;
+    bool found = teamTrainee(fr, &s, trainer, cap, &t);
+    if (t.partySlot >= 0) printf("train %s from Lv %d to %d (%u EXP)%s\n", t.name, t.level, t.need, t.exp, found ? "" : ": not ready even then");
 }

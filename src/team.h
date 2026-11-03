@@ -1,15 +1,15 @@
-// team.h: who should fight a trainer. Every Pokémon you have, in the party or the PC's open box, is played out against
-// their team level by level, to find the level each would win at; the pick is whoever needs the least EXP to get there.
+// team.h: the team against a trainer's. Their team is played out against the party, a duel at a time (teamPlan): who
+// answers each of theirs, whether the team's ready, and if not, who should train and how far (teamTrainee). Also how the
+// bot raises its Pokémon (which moves to keep, how they'd grow).
 #pragma once
 #include "fr.h"
 
 typedef struct {
     bool found;
     int partySlot, box, boxSlot; /* where it is: a party slot, or (partySlot -1) a box and its slot there */
-    int species, level, need;    /* what it is now, and the level it'd win at (plus the margin asked for) */
+    int species, level, need;    /* what it is now, and the level it's wanted at */
     uint32_t exp;                /* the EXP it still needs to get there */
     char name[13];
-    int leadNeed;                /* the party's lead, for comparison: the level it'd need, 0 if it can't win */
 } TeamPick;
 
 /* Team against team: theirs played out against ours, a duel at a time, HP and PP carried over, theirs coming out as the
@@ -31,16 +31,18 @@ bool teamPlan(FR *fr, const FRState *s, int trainer, TeamPlan *out); /* before t
 /* Mid-fight (or for tests): both sides as battlers; out0, out1: who's out on each side (-1: none; theirs next is then the
    AI's pick). mode: TEAM_FREE, anyone of ours can come in without being hit (theirs just fainted, or ours did); TEAM_SWITCH,
    the one out stays or someone else comes in and takes their hit; TEAM_STAY, the one out stays. lead and answer are
-   indexes into ours. */
+   indexes into ours. bag: ours to heal with in this fight (HP each, 999 for all of it and a status; strongest first), or
+   none. */
 enum { TEAM_FREE, TEAM_SWITCH, TEAM_STAY };
-void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, TeamPlan *out);
+void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode,
+                     const int *bag, int bagCount, TeamPlan *out);
 void teamBattler(FR *fr, const FRMon *mon, FRBattler *out); /* a party Pokémon as a battler: its own stats, HP, PP, status */
 
-/* margin: levels past the one it would just win at (a lesson from a loss). */
-bool teamPick(FR *fr, int trainer, int margin, TeamPick *out);
-int teamCandidates(FR *fr, int trainer, int margin, bool boxes, TeamPick *out, int max); /* everyone in the party (and,
-                                                    boxes, the PC's open box): those who'd win by the EXP they need (found,
-                                                    need), then the rest */
+/* Who to train for a trainer's fight, and how far: of the party (as it'd stand healed), the one whose levels make the
+   team plan ready for the least EXP, each raised as the bot would (teamGrow) up to `cap`. found: someone does it (need:
+   the level; ready already: the lead, at its level); else partySlot is whoever comes closest, need as high as it goes. */
+bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out);
+
 
 /* A party Pokémon (by species, level and moves, its stats estimated) against a battler: its strongest hit per turn, on
    average, and (taken) the battler's against it. */

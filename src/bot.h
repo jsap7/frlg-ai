@@ -105,12 +105,14 @@ typedef struct {
     int throws;                 /* Poké Balls thrown this battle: 8 and it stops (a ghost can't be caught) */
     char foe[48];               /* the last battle's: "RIVAL's CHARMANDER Lv 9", "wild ZUBAT Lv 8" (for the blackout log) */
     int foeSeen;                /* the foe out now (its party slot + 1): a trainer's next one allows another switch */
-    int readyFor, readyParty, readyNeed; /* the trainer it last sized up, the party it did that with, and the lead's level to */
-    bool ready;                          /* train to; ready: someone in the party would win as they stand */
+    int readyFor, readyParty;            /* the trainer it last sized up, and the party it did that with (count and lead) */
+    TeamPick readyPick;                  /* ...who'd train for them, and to what level (team.h's teamTrainee) */
+    bool ready;                          /* ...ready: the team plan says so */
     long readyAt;
     int ambush, ambushMap;               /* a trainer whose scene is up ahead (a rival by the road) that the party isn't ready
                                             for, and the map: its trigger tiles are walls until it is */
-    int ambushFor, ambushParty, ambushNeed; /* the same sizing up as ready*, for whoever's waiting */
+    int ambushFor, ambushParty;          /* the same sizing up as ready*, for whoever's waiting */
+    TeamPick ambushPick;
     bool ambushReady;
     long ambushAt;
     bool teaching;              /* a story step's TM or HM: working through the bag to teach it (learner: to whom) */

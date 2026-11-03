@@ -314,6 +314,7 @@ typedef struct {
     char result; /* W, L, or T (out of time) */
     long frames;
     int fainted, hp, heals, revives, beaten; /* beaten: League members (the Champion counts 5) */
+    bool ready;                              /* the team plan (team.h) called the team ready going in */
     char foe[64];
 } Trial;
 
@@ -337,6 +338,10 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
     worldLeague = true;
     frRun(fr, 0, delay);
     int foe = opponent(fr, e), heals = itemsHeld(fr, HEAL_ITEMS, 5), revives = itemsHeld(fr, REVIVES, 2);
+    FRState start;
+    TeamPlan ready;
+    frState(fr, &start);
+    t.ready = teamPlan(fr, &start, e->kind == LEAGUE ? frScriptTrainer(fr, frSym(fr, "PokemonLeague_LoreleisRoom_EventScript_Lorelei")) : foe, &ready);
     if (e->kind == RIVAL) { /* its scene, as stepping on the trigger starts it, with the plan's opener first (as the bot
                                puts it before it steps on one: see bot.c's open) */
         FRState s;
@@ -356,6 +361,12 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
     botInit(&b, starter, BOT_PLAY);
     b.rush = true, b.storyFrom = storyStep(e->story);
     long limit = e->kind == LEAGUE ? 600000 : 60000;
+    int champs[8], champions = 0;
+    for (int c = 1; c < 743 && e->kind == LEAGUE; c++) {
+        char name[32];
+        frTrainerName(fr, c, name);
+        if (!strncmp(name, "CHAMPION", 8) && champions < 8) champs[champions++] = c;
+    }
     char last[200] = "";
     for (t.frames = 0; t.frames < limit; t.frames++) {
         frRun(fr, botStep(&b, fr), 1);
@@ -367,10 +378,14 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
         if (t.frames % 30) continue;
         FRState s;
         frState(fr, &s);
-        t.beaten = 0;
+        int h = itemsHeld(fr, HEAL_ITEMS, 5), r = itemsHeld(fr, REVIVES, 2); /* used: what goes missing as it goes (the
+                                                                     Hall of Fame's reload reads oddly at the end) */
+        if (s.overworld || s.battle) t.heals += h < heals ? heals - h : 0, t.revives += r < revives ? revives - r : 0, heals = h, revives = r;
+        bool champion = false; /* (the Champion's own flag: the game's comes after the Hall of Fame and the credits) */
+        for (int c = 0; c < champions; c++) champion |= frTrainerBeaten(fr, champs[c]);
+        t.beaten = champion;
         for (int f = 0x4B8; f <= 0x4BB; f++) t.beaten += frFlag(fr, f);
-        t.beaten += frFlag(fr, 0x82C);
-        bool won = e->kind == LEAGUE ? frFlag(fr, 0x82C) : frTrainerBeaten(fr, foe);
+        bool won = e->kind == LEAGUE ? champion : frTrainerBeaten(fr, foe);
         if (b.blackedOut || s.whiteout) t.result = 'L';
         else if (won && !s.battle) t.result = 'W';
         if (t.result != 'T') break;
@@ -380,7 +395,6 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
     int hp = 0, max = 0;
     for (int i = 0; i < s.partyCount; i++) t.fainted += s.party[i].hp == 0, hp += s.party[i].hp, max += s.party[i].maxHp;
     t.hp = t.result == 'L' ? 0 : max ? hp * 100 / max : 0;
-    t.heals = heals - itemsHeld(fr, HEAL_ITEMS, 5), t.revives = revives - itemsHeld(fr, REVIVES, 2);
     snprintf(t.foe, sizeof t.foe, "%s", t.result == 'W' ? "-" : t.result == 'L' ? b.foe : b.goal);
     for (char *c = t.foe; *c; c++) *c = *c == ' ' ? '_' : *c;
     frClose(fr);
@@ -467,25 +481,26 @@ int main(int argc, char **argv) {
 
     /* The table: per exam, wins by starter, then on average over its wins: fainted, team HP left, items used. */
     if (under) printf("Teams %d levels under the cap\n", under);
-    printf("%-15s %5s %5s %5s %6s  %7s %5s %5s %7s  %s\n", "exam", "Bulb", "Squi", "Char", "all", "fainted", "hp%", "heals", "revives", "lost to");
+    printf("%-15s %5s %5s %5s %6s %6s  %7s %5s %5s %7s  %s\n", "exam", "Bulb", "Squi", "Char", "all", "ready", "fainted", "hp%", "heals", "revives", "lost to");
     int allWins = 0, allTrials = 0;
     for (int k = 0; k < EXAM_COUNT; k++) {
         if (!chosen[k]) continue;
-        int wins[3] = {0}, trials[3] = {0}, w = 0, n = 0, fainted = 0, hp = 0, heals = 0, revives = 0;
+        int wins[3] = {0}, trials[3] = {0}, w = 0, n = 0, fainted = 0, hp = 0, heals = 0, revives = 0, ready = 0;
         char lost[256] = "";
         for (int i = 0; i < total; i++) {
             Trial *t = &results[i];
             if (t->exam != k) continue;
-            trials[t->starter]++, n++;
+            trials[t->starter]++, n++, ready += t->ready;
             if (t->result == 'W') wins[t->starter]++, w++, fainted += t->fainted, hp += t->hp, heals += t->heals, revives += t->revives;
             else if (strlen(lost) < 200)
                 snprintf(lost + strlen(lost), sizeof lost - strlen(lost), "%s%s%s", lost[0] ? ", " : "", t->result == 'T' ? "stuck: " : "", t->foe);
         }
         char cell[3][16];
         for (int s = 0; s < 3; s++) snprintf(cell[s], 16, trials[s] ? "%d/%d" : "-", wins[s], trials[s]);
-        printf("%-15s %5s %5s %5s %5.0f%%  %7.1f %5.0f %5.1f %7.1f  %s\n", EXAMS[k].name, cell[0], cell[1], cell[2], n ? 100.0 * w / n : 0,
+        printf("%-15s %5s %5s %5s %5.0f%% %5.0f%%  %7.1f %5.0f %5.1f %7.1f  %s\n", EXAMS[k].name, cell[0], cell[1], cell[2], n ? 100.0 * w / n : 0, n ? 100.0 * ready / n : 0,
                w ? (double)fainted / w : 0, w ? (double)hp / w : 0, w ? (double)heals / w : 0, w ? (double)revives / w : 0, lost);
         allWins += w, allTrials += n;
     }
     printf("%-15s %24.0f%%  (%d of %d)\n", "all", allTrials ? 100.0 * allWins / allTrials : 0, allWins, allTrials);
+    printf("(ready: how often the team plan called the team ready going in, against the League's first)\n");
 }

@@ -1,8 +1,5 @@
-// team.c: see team.h. A fight is played out on averages: each side uses its strongest hit every turn, the faster one
-// first. A foe that knows Recover (or another move that heals half) uses it when it's below half, up to three times,
-// and the trainer's healing items go on their last Pokémon once it drops below a quarter. Their hits count 10% harder
-// than the average roll, and the pick has to finish with a quarter of its HP: crits, misses and stat moves aren't
-// played out.
+// team.c: see team.h. Fights are played out on averages, team against team (teamPlan, below): crits, misses and stat
+// moves aren't played out, so their hits count 10% harder than the average roll and a plan is only ready with HP to spare.
 #include "team.h"
 #include "bot.h"
 #include <math.h>
@@ -10,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { RECOVER_EFFECT = 32, EVASION_UP = 16, EVASION_UP_2 = 108, ACCURACY_DOWN = 23, MAX_CLIMB = 30 }; /* levels to look ahead */
+enum { MAX_CLIMB = 30 }; /* levels a trainee's tried at, at most (teamTrainee) */
 
 /* A battler as the game would build it: IVs as given, no EVs, no stat changes. Of its species' two abilities, one that
    shrugs off a type (Levitate, Flash Fire...) if it might have it. */
@@ -40,52 +37,11 @@ static void build(FR *fr, int species, int level, int iv, const int moves[4], FR
     }
 }
 
-/* Its strongest hit on average; against a foe that dodges (Double Team) or blinds (Sand-Attack), a move that can miss
-   lands about a third less often over a fight: the stages pile up. */
-static double strongest(FR *fr, const FRBattler *a, const FRBattler *b, bool dodgy) {
+/* Its strongest hit, on average. */
+static double strongest(FR *fr, const FRBattler *a, const FRBattler *b) {
     double best = 0;
-    for (int k = 0; k < 4; k++) best = fmax(best, botExpectedDamage(fr, a, b, k) * (dodgy && a->accuracy[k] ? 0.7 : 1));
+    for (int k = 0; k < 4; k++) best = fmax(best, botExpectedDamage(fr, a, b, k));
     return best;
-}
-
-static bool knows(FR *fr, const FRBattler *b, int effect, int effect2) {
-    for (int k = 0; k < 4; k++) {
-        FRMove m;
-        if (b->moves[k] && frMoveInfo(fr, b->moves[k], &m) && (m.effect == effect || m.effect == effect2)) return true;
-    }
-    return false;
-}
-
-
-/* HP left after beating them all in a row, or 0 if it doesn't. potion: HP each of their items heals. */
-static double fight(FR *fr, const FRBattler *me, const FRBattler *foes, int n, const int *potions, int potionCount) {
-    double hp = me->maxHp;
-    int used = 0;
-    for (int i = 0; i < n && hp > 0; i++) {
-        const FRBattler *foe = &foes[i];
-        bool dodgy = knows(fr, foe, EVASION_UP, EVASION_UP_2) || knows(fr, foe, ACCURACY_DOWN, ACCURACY_DOWN);
-        double mine = strongest(fr, me, foe, dodgy), theirs = strongest(fr, foe, me, false) * 1.1, foeHp = foe->maxHp;
-        int recovers = knows(fr, foe, RECOVER_EFFECT, RECOVER_EFFECT) ? 3 : 0;
-        bool first = me->speed > foe->speed;
-        if (mine <= 0) return 0;
-        for (int turn = 0; turn < 60 && foeHp > 0 && hp > 0; turn++) {
-            int heal = 0; /* what they do instead of attacking */
-            if (recovers && foeHp < foe->maxHp / 2.0) heal = foe->maxHp / 2, recovers--;
-            else if (i == n - 1 && used < potionCount && foeHp < foe->maxHp / 4.0) heal = potions[used++];
-            if (first && (foeHp -= mine) <= 0) break;
-            if (heal) foeHp = fmin(foe->maxHp, foeHp + heal);
-            else hp -= theirs;
-            if (!first && hp > 0) foeHp -= mine;
-        }
-        if (foeHp > 0) return 0;
-    }
-    return hp > 0 ? hp : 0;
-}
-
-static bool wins(FR *fr, int species, int level, const int moves[4], const FRBattler *foes, int n, const int *potions, int potionCount) {
-    FRBattler me;
-    build(fr, species, level, 15, moves, &me);
-    return fight(fr, &me, foes, n, potions, potionCount) >= me.maxHp / 4.0;
 }
 
 /* A move's worth, for keeping four: power x the same-type bonus x accuracy, as a turn's worth (botExpectedDamage's
@@ -180,68 +136,6 @@ void teamWildMoves(FR *fr, int species, int level, int moves[4]) {
     }
 }
 
-/* The level it'd win at, climbing from where it is (see levelUp). 0 if not within MAX_CLIMB levels. */
-static int winsAt(FR *fr, int species, int level, const int known[4], const FRBattler *foes, int n, const int *potions, int potionCount) {
-    int moves[4];
-    memcpy(moves, known, sizeof moves);
-    for (int at = level; at <= level + MAX_CLIMB && at <= 100; at++) {
-        if (at > level) species = levelUp(fr, species, at, moves);
-        if (wins(fr, species, at, moves, foes, n, potions, potionCount)) return at;
-    }
-    return 0;
-}
-
-int teamCandidates(FR *fr, int trainer, int margin, bool boxes, TeamPick *out, int max) {
-    FRTrainerMon team[6];
-    FRBattler foes[6];
-    int n = frTrainerTeam(fr, trainer, team), items[4], itemCount = frTrainerItems(fr, trainer, items), potions[4], potionCount = 0, count = 0;
-    for (int i = 0; i < n; i++) build(fr, team[i].species, team[i].level, team[i].iv, team[i].moves, &foes[i]);
-    for (int i = 0; i < itemCount; i++) { /* healing items, by name */
-        char name[16];
-        frItemName(fr, items[i], name);
-        int heal = !strcmp(name, "POTION") ? 20 : !strcmp(name, "SUPER POTION") ? 50 : !strcmp(name, "HYPER POTION") ? 200
-                 : !strcmp(name, "MAX POTION") || !strcmp(name, "FULL RESTORE") ? 999 : 0;
-        if (heal) potions[potionCount++] = heal;
-    }
-    if (!n) return 0;
-
-    FRState s;
-    frState(fr, &s);
-    FRStored stored[64];
-    int storedCount = boxes ? frStored(fr, stored, 64) : 0, box = frBox(fr);
-    for (int i = 0; i < s.partyCount + storedCount && count < max; i++) {
-        bool party = i < s.partyCount;
-        const FRStored *st = party ? NULL : &stored[i - s.partyCount];
-        if (st && st->box != box) continue; /* only the box the PC opens on */
-        int species = party ? s.party[i].speciesId : st->speciesId, level = party ? s.party[i].level : st->level;
-        const int *moves = party ? s.party[i].moves : st->moves;
-        int at = winsAt(fr, species, level, moves, foes, n, potions, potionCount);
-        if (at == level) /* winning already: how far down it still would, so the margin counts from there */
-            while (at > 1 && at > level - margin && wins(fr, species, at - 1, moves, foes, n, potions, potionCount)) at--;
-        FRSpecies sp;
-        frSpeciesInfo(fr, species, &sp);
-        int need = !at ? 0 : at + margin > 100 ? 100 : at + margin;
-        uint32_t exp = need > level ? frExperience(fr, sp.growth, need) - frExperience(fr, sp.growth, level) : 0;
-        TeamPick c = {at > 0, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, need, exp, "", 0};
-        memcpy(c.name, party ? s.party[i].species : st->species, sizeof c.name);
-        int k = count++; /* in order: winners by the EXP they need, then the rest */
-        while (k > 0 && c.found && (!out[k - 1].found || c.exp < out[k - 1].exp)) out[k] = out[k - 1], k--;
-        out[k] = c;
-    }
-    return count;
-}
-
-bool teamPick(FR *fr, int trainer, int margin, TeamPick *out) {
-    TeamPick all[48];
-    int n = teamCandidates(fr, trainer, margin, true, all, 48), leadNeed = 0;
-    for (int i = 0; i < n; i++)
-        if (all[i].partySlot == 0) leadNeed = all[i].need ? all[i].need - margin : 0;
-    memset(out, 0, sizeof *out);
-    if (n && all[0].found) *out = all[0];
-    out->leadNeed = leadNeed;
-    return out->found;
-}
-
 /* What evolves into what by leveling (built once), and which species are at hand: in the party or the box the PC opens
    on (looked at once a game second). */
 static _Thread_local FR *raiseFor;
@@ -278,8 +172,8 @@ bool teamRaisable(FR *fr, int species) {
 double teamHit(FR *fr, int species, int level, const int moves[4], const FRBattler *foe, double *taken) {
     FRBattler me;
     build(fr, species, level, 15, moves, &me);
-    if (taken) *taken = strongest(fr, foe, &me, false);
-    return strongest(fr, &me, foe, false);
+    if (taken) *taken = strongest(fr, foe, &me);
+    return strongest(fr, &me, foe);
 }
 
 double teamWorth(FR *fr, int species, int move) {
@@ -292,15 +186,16 @@ double teamWorth(FR *fr, int species, int move) {
    down, then whoever's next. Each side uses its strongest hit with PP left (theirs 10% harder: crits and high rolls), the
    faster first (a tie: theirs). Theirs also, as the game's trainer AI does:
    - heal (their items by its rules: the first any time, the rest once few of theirs are left; a Full Restore below a
-     quarter, a potion below a quarter or once it'd all go in), or Recover below half (three times at most), Rest too
-     (then asleep for two turns);
+     quarter, a potion below a quarter or once it'd all go in), or Recover below half (every other turn on average, as long
+     as its PP lasts), Rest too (three times at most; then asleep for two turns);
    - put ours to sleep, confuse it or paralyze it, once each per duel, at the move's odds (unless it'd knock ours out
      instead): asleep, ours loses 2.5 turns; confused, half its turns for 2.5 and hits itself on those; paralyzed, a quarter
      of its turns and three quarters of its speed; poisoned, an eighth of its HP a turn, whoever it faces next;
    - blow up below half HP (Selfdestruct, Explosion: Defense halves for it, so twice the hit);
    - send in their next as GetMostSuitableMonToSwitchInto picks: the one ours hits hardest by type (sic), if it has a
      super-effective move on ours, else the next such; else the one with the hardest hit.
-   Ours never blow up unless it'd take theirs down and go down anyway, and get no help from the bag: that's the margin. */
+   Ours never blow up unless it'd take theirs down and go down anyway. The bag (only in battle: sizing a team up, it's the
+   margin) heals the one out once it's about to go down, if an item buys it a turn, or wakes it with a Full Restore. */
 enum { STALL = 40 }; /* turns: neither down by then, and ours has lost */
 
 typedef struct {
@@ -311,13 +206,14 @@ typedef struct {
     int effect[2][6][4];
     double odds[2][6][6][4]; /* a status move's chance to take (0 if the type can't be hit by it) */
     int items[4], itemCount; /* theirs: HP each restores (999 all, 1999 a Full Restore) */
+    int bag[16], bagCount;   /* ours: healing items, HP each (999 all, and a status cured), strongest first */
 } Match;
 
 typedef struct {
     double hp[2][6], sleep[6], confused[6], para[6], poison[6]; /* sleep, confusion: turns of it to come; para, poison:
                                                                    how likely it has it (ours) */
     int pp[2][6][4], recovers[6], resting[6]; /* theirs: heals so far, turns asleep after Rest */
-    bool itemUsed[4];
+    bool itemUsed[4], bagUsed[16];
     int out[2];        /* who's out: ours, theirs; -1 for none (theirs: the AI's pick comes next) */
     int answer[6];     /* theirs: who of ours took it down */
     double margin;     /* the least HP fraction ours had left on taking one of theirs down */
@@ -364,8 +260,10 @@ static void theirTurn(const Match *mt, Field *f, int i, int j, bool *used) {
     for (int q = 0; q < 4; q++) {
         int e = mt->effect[1][j][q];
         if (!t->moves[q] || f->pp[1][j][q] <= 0) continue;
-        if ((e == EFFECT_RECOVER || e == EFFECT_SOFTBOILED) && *hp < t->maxHp / 2.0 && f->recovers[j] < 3)
-            return f->pp[1][j][q]--, f->recovers[j]++, (void)(*hp = fmin(t->maxHp, *hp + t->maxHp / 2.0));
+        if ((e == EFFECT_RECOVER || e == EFFECT_SOFTBOILED) && *hp < t->maxHp / 2.0) { /* half the time, as long as its PP lasts */
+            f->pp[1][j][q]--, f->recovers[j]++, *hp = fmin(t->maxHp, *hp + t->maxHp / 4.0), *mine -= damage / 2;
+            return;
+        }
         if (e == EFFECT_REST && *hp < t->maxHp / 2.0 && f->recovers[j] < 3) /* then asleep 2 turns */
             return f->pp[1][j][q]--, f->recovers[j]++, f->resting[j] = 2, (void)(*hp = t->maxHp);
         if (explodes(e) && *hp < t->maxHp / 2.0) { /* both go down, or ours takes the lot */
@@ -386,7 +284,16 @@ attack:
 
 /* Ours i's turn against theirs j. */
 static void ourTurn(const Match *mt, Field *f, int i, int j) {
-    double *hp = &f->hp[0][i], *theirs = &f->hp[1][j], damage, act = 1;
+    double *hp = &f->hp[0][i], *theirs = &f->hp[1][j], damage, act = 1, next;
+    bestMove(mt, f, 1, j, i, false, &next);
+    for (int u = mt->bagCount - 1; u >= 0; u--) { /* the smallest that buys a turn (or a Full Restore, asleep) */
+        int heal = mt->bag[u];
+        bool asleep = f->sleep[i] >= 1 && heal >= 999, low = *hp <= next * 1.5 && heal > next;
+        if (f->bagUsed[u] || !(asleep || low) || (u > 0 && !f->bagUsed[u - 1] && mt->bag[u - 1] == heal)) continue;
+        f->bagUsed[u] = true, *hp = fmin(mt->b[0][i].maxHp, *hp + heal);
+        if (heal >= 999) f->sleep[i] = f->confused[i] = 0;
+        return;
+    }
     if (f->sleep[i] >= 1) return (void)(f->sleep[i] -= 1);
     if (f->sleep[i] > 0) act -= f->sleep[i], f->sleep[i] = 0;
     if (f->confused[i] > 0) {
@@ -515,8 +422,11 @@ static void playOut(FR *fr, const Match *mt, Field *f, bool look) {
     }
 }
 
-static void setUp(FR *fr, Match *mt, Field *f, const FRBattler *ours, int n, const FRBattler *theirs, int m, const int *items, int itemCount) {
+static void setUp(FR *fr, Match *mt, Field *f, const FRBattler *ours, int n, const FRBattler *theirs, int m, const int *items, int itemCount,
+                  const int *bag, int bagCount) {
     memset(mt, 0, sizeof *mt), memset(f, 0, sizeof *f);
+    mt->bagCount = bagCount < 16 ? bagCount : 16;
+    for (int u = 0; u < mt->bagCount; u++) mt->bag[u] = bag[u];
     mt->n[0] = n < 6 ? n : 6, mt->n[1] = m < 6 ? m : 6, mt->itemCount = itemCount < 4 ? itemCount : 4;
     for (int u = 0; u < mt->itemCount; u++) mt->items[u] = items[u];
     for (int i = 0; i < mt->n[0]; i++) mt->b[0][i] = ours[i];
@@ -582,11 +492,12 @@ static int healingItems(FR *fr, int trainer, int out[4]) {
     return count;
 }
 
-void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, TeamPlan *out) {
+void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode,
+                     const int *bag, int bagCount, TeamPlan *out) {
     static _Thread_local Match mt;
     Field f;
     int items[4], itemCount = trainer > 0 ? healingItems(fr, trainer, items) : 0;
-    setUp(fr, &mt, &f, ours, n, theirs, m, items, itemCount);
+    setUp(fr, &mt, &f, ours, n, theirs, m, items, itemCount, bag, bagCount);
     memset(out, 0, sizeof *out);
     out->lead = -1;
     if (out1 < 0 && out0 < 0) out1 = 0; /* the start: their first comes out */
@@ -614,11 +525,89 @@ bool teamPlan(FR *fr, const FRState *s, int trainer, TeamPlan *out) {
     for (int j = 0; j < m; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[j]);
     memset(out, 0, sizeof *out);
     if (!n || !m) return false;
-    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, out);
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, NULL, 0, out);
     out->lead = out->lead >= 0 ? slot[out->lead] : -1; /* back to party slots */
     double left[6] = {0};
     for (int i = 0; i < n; i++) left[slot[i]] = out->left[i];
     memcpy(out->left, left, sizeof left);
     for (int j = 0; j < 6; j++) out->answer[j] = out->answer[j] >= 0 ? slot[out->answer[j]] : -1;
     return out->ready;
+}
+
+/* The party as it'd stand healed (a Pokémon Center first: every fight's sized up that way), one of them (`grow`) raised to
+   `level` as the bot would raise it, its stats from its own scaled by the level. */
+static void healedParty(FR *fr, const FRState *s, int grow, int level, FRBattler *out, int *slots, int *n) {
+    *n = 0;
+    for (int i = 0; i < s->partyCount; i++) {
+        FRMon mon = s->party[i];
+        if (!mon.speciesId) continue;
+        mon.hp = mon.maxHp, mon.status = 0;
+        for (int k = 0; k < 4; k++) {
+            FRMove m;
+            mon.pp[k] = mon.moves[k] && frMoveInfo(fr, mon.moves[k], &m) ? m.pp : 0;
+        }
+        teamBattler(fr, &mon, &out[*n]);
+        if (i == grow && level > mon.level) {
+            int moves[4];
+            FRBattler was, now;
+            memcpy(moves, mon.moves, sizeof moves);
+            int species = teamGrow(fr, mon.speciesId, mon.level, moves, level);
+            build(fr, mon.speciesId, mon.level, 15, mon.moves, &was);
+            build(fr, species, level, 15, moves, &now);
+            int *stat[6] = {&now.maxHp, &now.attack, &now.defense, &now.speed, &now.spAttack, &now.spDefense};
+            const int *had[6] = {&was.maxHp, &was.attack, &was.defense, &was.speed, &was.spAttack, &was.spDefense};
+            const int *own[6] = {&out[*n].maxHp, &out[*n].attack, &out[*n].defense, &out[*n].speed, &out[*n].spAttack, &out[*n].spDefense};
+            for (int k = 0; k < 6; k++) *stat[k] = (int)lround((double)*stat[k] * *own[k] / (*had[k] ? *had[k] : 1));
+            now.hp = now.maxHp, now.ability = out[*n].ability;
+            out[*n] = now;
+        }
+        slots[(*n)++] = i;
+    }
+}
+
+static bool readyAt(FR *fr, const FRState *s, int trainer, const FRBattler *theirs, int m, int grow, int level, TeamPlan *plan) {
+    FRBattler ours[6];
+    int slots[6], n;
+    healedParty(fr, s, grow, level, ours, slots, &n);
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, NULL, 0, plan);
+    return plan->ready;
+}
+
+bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out) {
+    FRTrainerMon team[6];
+    FRBattler theirs[6];
+    TeamPlan plan;
+    int m = frTrainerTeam(fr, trainer, team);
+    for (int j = 0; j < m; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[j]);
+    memset(out, 0, sizeof *out);
+    out->partySlot = -1;
+    if (!m || !s->partyCount) return false;
+    if (readyAt(fr, s, trainer, theirs, m, -1, 0, &plan)) /* ready as it stands */
+        return *out = (TeamPick){true, 0, 0, 0, s->party[0].speciesId, s->party[0].level, s->party[0].level, 0, ""}, memcpy(out->name, s->party[0].species, sizeof out->name), true;
+    double best = -1;
+    for (int i = 0; i < s->partyCount; i++) { /* the least level that does it, by halves (more levels only help) */
+        const FRMon *mon = &s->party[i];
+        int lo = mon->level, hi = mon->level + MAX_CLIMB < cap ? mon->level + MAX_CLIMB : cap;
+        if (!mon->speciesId || hi <= lo) continue;
+        bool any = readyAt(fr, s, trainer, theirs, m, i, hi, &plan);
+        if (!any && !out->found && (best < 0 || plan.score > best)) { /* no one does it yet: the one that comes closest */
+            best = plan.score;
+            *out = (TeamPick){false, i, 0, 0, mon->speciesId, mon->level, hi, 0, ""};
+            memcpy(out->name, mon->species, sizeof out->name);
+        }
+        if (!any) continue;
+        while (hi - lo > 1) {
+            int mid = (lo + hi) / 2;
+            if (readyAt(fr, s, trainer, theirs, m, i, mid, &plan)) hi = mid;
+            else lo = mid;
+        }
+        FRSpecies sp;
+        frSpeciesInfo(fr, mon->speciesId, &sp);
+        uint32_t exp = frExperience(fr, sp.growth, hi) - frExperience(fr, sp.growth, mon->level);
+        if (out->found && exp >= out->exp) continue;
+        *out = (TeamPick){true, i, 0, 0, mon->speciesId, mon->level, hi, exp, ""};
+        memcpy(out->name, mon->species, sizeof out->name);
+    }
+    if (!out->found) out->exp = 0;
+    return out->found;
 }
