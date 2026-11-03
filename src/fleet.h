@@ -4,6 +4,7 @@
 #pragma once
 #include "bot.h"
 #include "frontier.h"
+#include "stats.h"
 
 enum { FLEET_MAX = 16, FLEET_FEED = 48 };
 
@@ -42,12 +43,13 @@ typedef struct { /* what the window shows of one run; the map and the screen go 
     bool owned[387], seen[387];
     int ownedCount, seenCount, money, balls, heals; /* heals: healing items in the bag */
     RunStats stats;
+    StatsSummary record; /* this game's record in short (stats.h); the whole of it: fleetGame */
     Frontier frontier;
     FRMap map;
     uint32_t pixels[240 * 160];
 } RunView;
 
-enum { EVENT_CAUGHT, EVENT_BADGE, EVENT_BLACKOUT, EVENT_EVOLVE, EVENT_NEWGAME, EVENT_LESSON, EVENT_STUCK };
+enum { EVENT_CAUGHT, EVENT_BADGE, EVENT_BLACKOUT, EVENT_EVOLVE, EVENT_NEWGAME, EVENT_LESSON, EVENT_STUCK, EVENT_RECORD };
 typedef struct {
     int run, kind, species; /* species: for a catch or an evolution, to show its icon */
     double at;              /* when (seconds since 1970), so it means the same across restarts */
@@ -78,4 +80,12 @@ long fleetScreen(Fleet *f, int run, uint32_t pixels[240 * 160], long after); /* 
                                                                                    isn't `after`), and which frame it is */
 int fleetFeed(Fleet *f, FleetEvent *out, int max); /* newest first */
 double fleetClock(Fleet *f);                       /* seconds since it started */
-/* The feed is kept beside the saves (feed.bin) and each slot's RunStats in run-NN.stats, so both outlast a restart. */
+/* Stats (stats.h): a run's current game, any game by its id, every game kept in short (live ones too, by id; malloc'd,
+   free it), and the fleet's records. A remote fleet is asked (at most once a second each) and what last came back is
+   returned: false, or 0, till the first answer, so ask again on the next redraw. */
+bool fleetGame(Fleet *f, int run, StatsGame *out);
+bool fleetGameById(Fleet *f, int id, StatsGame *out);
+int fleetArchive(Fleet *f, StatsSummary **out);
+bool fleetRecords(Fleet *f, StatsFleet *out);
+/* The feed is kept beside the saves (feed.bin), each slot's RunStats in run-NN.stats and every game's record in
+   stats/game-NNNN.bin, so they outlast a restart. */

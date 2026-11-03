@@ -792,6 +792,13 @@ enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 int botStoryCount(void) { return STORY_COUNT; }
 const char *botStoryName(int step) { return step >= 0 && step < STORY_COUNT ? STORY[step].name : NULL; }
 
+bool botStoryMark(int step, int *badge, int *var, int *value, int *flag, const char **move, const char **item) {
+    if (step < 0 || step >= STORY_COUNT) return false;
+    *badge = STORY[step].badge, *var = STORY[step].var, *value = STORY[step].value, *flag = STORY[step].flag;
+    *move = STORY[step].move, *item = STORY[step].item;
+    return true;
+}
+
 static bool knows(FR *fr, const FRState *s, const char *move) {
     for (int i = 0; i < s->partyCount; i++)
         for (int k = 0; k < 4; k++) {

@@ -108,6 +108,11 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     uint32_t play;                 /* play seconds now, or at the end */
     uint64_t frames;               /* frames the recorder has seen it play */
     uint32_t counters[STATS_COUNTERS]; /* the game's own (frGameStat): steps, battles, captures, Center visits, ledges... */
+    uint8_t badges;                /* held now (or at the end) */
+    uint16_t map;                  /* where it is now: group << 8 | num */
+    int16_t x, y;
+    StatsMon party[6];             /* the party now */
+    int partyCount;
 
     /* How it ended (a blackout or the Champion; abandoned: where it was) */
     uint16_t endMap;
@@ -140,7 +145,7 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     struct { uint32_t play; uint16_t owned, seen; } dex[STATS_SERIES]; /* on each change (thinned to every other when full) */
     int dexCount;
     StatsSpecies species[387];
-    struct { uint16_t species, map; StatsWhen at; bool caught; } shinies[STATS_SHINIES];
+    struct { uint16_t species, map; StatsWhen at; bool caught; } shinies[STATS_SHINIES]; /* species: national, as tally's */
     int shinyCount;
     struct { uint16_t map, species; uint32_t count; } tally[STATS_TALLY]; /* wild battles by map and species */
     int tallyCount;
@@ -164,7 +169,7 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     struct { StatsWhen at; uint16_t map; int16_t x, y; uint8_t kind; char why[96]; uint32_t lost; } stalls[STATS_STALLS];
     int stallCount;                /* kept: the latest; kind 0 "still for 2 minutes", 1 "no progress"; lost: frames */
     uint32_t stallTotal, stallLost; /* every stall, and every frame they cost */
-    uint32_t stallFree;            /* the longest stretch of play seconds without one */
+    uint32_t stallFree, lastStall; /* the longest stretch of play seconds without one (to the last), and the last's */
     struct { uint32_t play; float fps; } fps[STATS_FPS]; /* emulated frames a second, each minute (the latest kept) */
     int fpsCount;
 
@@ -173,7 +178,7 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     int monCount;
 } StatsGame;
 
-typedef struct { /* a game in short: each run's snapshot (RunView.game) and the archive's list (fleetArchive) */
+typedef struct { /* a game in short: each run's snapshot (RunView.record) and the archive's list (fleetArchive) */
     int id, slot, attempt, game, starter;
     uint32_t seed;
     int end;
@@ -193,7 +198,8 @@ typedef struct { /* a game in short: each run's snapshot (RunView.game) and the 
     struct { uint16_t species, level; } team[6]; /* the party now, or at the end */
     int teamCount;
     uint16_t topSpecies, topLevel; /* its highest-level Pokémon */
-    uint16_t luckySpecies;         /* its luckiest catch: the most expected encounters (100 / odds) per one it took */
+    uint16_t luckySpecies;         /* its luckiest catch (a national number): the most expected encounters (100 / odds) per
+                                      one it took */
     uint8_t luckyOdds;
     uint32_t luckyEncounters;
     uint32_t money;
@@ -234,6 +240,7 @@ void statsBegin(StatsRecorder *r, FR *fr, int id, int slot, int attempt, int gam
 bool statsResume(StatsRecorder *r, FR *fr, const char *folder, int id); /* the game's record from its file */
 void statsFrame(StatsRecorder *r, FR *fr, const Bot *bot);                /* after every frame played */
 void statsEnd(StatsRecorder *r, FR *fr, const Bot *bot, int end);        /* STATS_BLACKOUT or STATS_ABANDONED */
+void statsSettle(StatsRecorder *r, FR *fr); /* what's changed counts at once, not once it's held: the game has stopped */
 void statsSummarize(const StatsGame *g, StatsSummary *out);
 
 /* The folder of game files (each zlib'd): */
@@ -243,6 +250,6 @@ int statsList(const char *folder, int **ids); /* every game's id there, lowest f
 
 /* Fleet-wide: a game's milestones into the bests (true if any improved), and the records over these games, with
    blackouts counted by slot (true if they changed). A record taken from another game is news: what to say about it
-   goes into news, up to max of them, and *newsCount says how many. */
+   goes into news, and the slot that took it into newsSlot, up to max of them; *newsCount says how many. */
 bool statsBests(const StatsGame *g, StatsFleet *f);
-bool statsRecords(const StatsSummary *games, int count, StatsFleet *f, char news[][96], int max, int *newsCount);
+bool statsRecords(const StatsSummary *games, int count, StatsFleet *f, char news[][96], int newsSlot[], int max, int *newsCount);

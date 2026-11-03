@@ -8,12 +8,17 @@
 //                       the last one sent for that run), whenever the run has a new frame
 //                   'E' the feed, newest first: zlib(FleetEvent[n])
 //                   'L' the lessons file
-//   watch to serve: 'F' the run open up close (i32, -1: none), 'S' speed (i32), 'Z' paused (i32), 'N' new game (i32 run)
+//                   stats (stats.h), as asked for: 'G' a run's current game: its index (u8), then zlib(StatsGame)
+//                                                  'B' a game by its id: the id (i32), then zlib(StatsGame), or nothing
+//                                                  'A' every game in short: how many (u32), then zlib(StatsSummary[n])
+//                                    and whenever they change: 'K' the records: 0 (u8), then zlib(StatsFleet)
+//   watch to serve: 'F' the run open up close (i32, -1: none), 'S' speed (i32), 'Z' paused (i32), 'N' new game (i32 run),
+//                   'G' a run's game (i32 run), 'B' a game (i32 id), 'A' the archive (i32, unused)
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { WIRE_VERSION = 6 };
+enum { WIRE_VERSION = 7 };
 typedef struct {
     uint32_t version, runs, viewSize, speed, paused;
     char host[64];
