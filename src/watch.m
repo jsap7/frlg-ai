@@ -1798,7 +1798,12 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         }
     } else if (v->battle.active || activity == BOT_HUNT || activity == BOT_CATCHING) {
         int map = activity == BOT_HUNT && b->huntMap >= 0 ? b->huntMap : v->state.mapGroup << 8 | v->state.mapNum;
-        int habitat = v->state.surfing ? FR_WATER : FR_LAND;
+        /* hunting: the table it's hunting from (a rod's own when it fishes); else where it stands */
+        int how = activity == BOT_HUNT ? b->huntHow : -1;
+        int habitat = how == DEX_SURF ? FR_WATER : how == DEX_OLD_ROD ? FR_OLD_ROD : how == DEX_GOOD_ROD ? FR_GOOD_ROD : how == DEX_SUPER_ROD ? FR_SUPER_ROD
+                    : how == DEX_ROCK_SMASH ? FR_ROCK_SMASH : v->state.surfing ? FR_WATER : FR_LAND;
+        static NSString *const RODS[] = {@"Old Rod", @"Good Rod", @"Super Rod"};
+        NSString *rod = habitat >= FR_OLD_ROD && habitat <= FR_SUPER_ROD ? RODS[habitat - FR_OLD_ROD] : nil;
         FRWild wild[16];
         int n = frWild([self romFor:v], map >> 8, map & 255, habitat, wild, 16), odds = 0;
         for (int i = 1; i < n; i++) /* most common first */
@@ -1817,7 +1822,8 @@ static NSArray<NSString *> *planStops(const Bot *b) {
             if (!have) odds += wild[i].percent;
             [chips addObject:@{@"sp": @(wild[i].species), @"name": @(sn), @"sub": [NSString stringWithFormat:@"%d%%", wild[i].percent], @"lit": @(!have)}];
         }
-        note = activity == BOT_HUNT ? [NSString stringWithFormat:@"new ones lit · %d%% of battles here", odds]
+        note = activity == BOT_HUNT ? [NSString stringWithFormat:@"%@new ones lit · %d%% of %@ here", rod ? [rod stringByAppendingString:@" · "] : @"", odds,
+                                                                 rod ? @"bites" : @"battles"]
              : habitat == FR_WATER ? @"odds per wild battle on the water" : @"odds per wild battle in the grass";
         if (!n) note = @"no wild Pokémon here";
     } else if (activity == BOT_TRAIN) {
