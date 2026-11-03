@@ -136,9 +136,11 @@ after the League counts as one time, so a Mewtwo of its own beats a trade). Priz
 Gifts, fossils and one-off battles count once. Breeding needs a Ditto, which then counts as needed.
 
 **Fishing.** The rods are story steps: the Old Rod after Lt. Surge, the Super Rod after Route 12's Snorlax, the Good Rod
-after Koga. Hunting weighs each area's grass, water (with Surf) and shore (with a rod held) by what the plan wants there
+after Koga. They're errands: one there's no way to from where the run is (the Indigo Plateau, with no Fly) is left for
+half an hour and the story goes on. Hunting weighs each area's grass, water (with Surf) and shore (with a rod held) by what the plan wants there
 (`Bot.huntHow`), keeping the old rule of hunting where the odds are within 2/3 of the best in reach. Fishing walks to
-ground beside water a rod reaches, faces it, uses the rod from the bag, and presses A at the bite (`frFishing`). Wild
+ground beside water a rod reaches, faces it (by the game's facing, `frFacing`), uses the rod from the bag, and presses A
+at the bite (`frFishing`). Wild
 Pokémon it doesn't want are run from; any it meets that isn't caught yet is still caught.
 
 **What the team wants** (`dexTeam`, from the bot's `teamWants`): for each Pokémon of the trainers ahead (the next

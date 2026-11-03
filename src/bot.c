@@ -969,6 +969,16 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
     return frHasItem(fr, frItemId(fr, STORY[step].item));
 }
 
+/* A side errand (the rods): the story goes on without it, so one there's no way to from here is left for a while (the
+   step's person, in skip) rather than waited on. Run 3 reached the Indigo Plateau before the Old Rod was a step, and with
+   no Fly, sat there wanting Vermilion. */
+static bool errand(int step) { return STORY[step].item && strstr(STORY[step].item, " ROD"); }
+static uint32_t errandScript(FR *fr, int step) {
+    char script[64];
+    snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
+    return frSym(fr, script);
+}
+
 /* Teaching a TM or HM: to whoever in the party can learn it and gives up the least for it (a free slot, or a move
    that doesn't hit), the strongest of them if that's a tie. Opens START; teachMenus does the rest. -1: no one in the
    party can, so b->pick is someone in the PC who can, to fetch. */
@@ -1800,6 +1810,8 @@ static int decide(Bot *b, FR *fr) {
     FRMap m;
     if (!frMap(fr, &m)) return press(b, 0, 0, 10, "wait");
     m.surf = s.surfing || worldCanSurf(fr);
+    if (s.surfing) m.water[s.y * m.width + s.x] = 1; /* the way off from under it: the shade under Vermilion's Center is ground
+                                                       at the water's level a surfer can sit on (run 5 saw no way off it) */
     /* Everyone placed on the map is in the way, spawned or not (the game only spawns people near the camera), so a route
        doesn't change just because the camera came closer: where they are if spawned, where they were placed if not. */
     for (int i = 0; i < m.templateCount && m.liveCount < 64; i++) {
@@ -1880,7 +1892,7 @@ static int decide(Bot *b, FR *fr) {
         static _Thread_local char who[96], wantedNames[96], text[96];
         const char *person = NULL, *what = "Head for Viridian City", *kindOf = NULL; /* kindOf: a label ending, like "_Mart" */
         bool shop = false, hunt = false, train = false, pc = false, gymStep = false;
-        int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0;
+        int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1;
         Areas destArea = {0};
         for (int i = 0; i < s.partyCount; i++) hp += s.party[i].hp, maxHp += s.party[i].maxHp;
         int stage = b->mission >= BOT_CATCH && !dex ? BOT_DELIVER_PARCEL : b->mission; /* no Pokédex, no Poké Balls for sale (and
@@ -2088,7 +2100,9 @@ static int decide(Bot *b, FR *fr) {
             because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
-            while (b->mission == BOT_PLAY && step < STORY_COUNT && stepDone(fr, &s, step)) step++;
+            while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step)))))
+                step++;
+            if (step < STORY_COUNT && errand(step)) errandStep = step;
             if (step == STORY_COUNT) {
                 b->done = true;
                 snprintf(b->goal, sizeof b->goal, "%s: done! The story past here isn't built yet", STORY[step - 1].name);
@@ -2321,6 +2335,13 @@ static int decide(Bot *b, FR *fr) {
                since (Lt. Surge's beams). If it sees no way off this map at all, leave by any door the live map shows;
                from the next map, plans work again. */
             WorldRoute out;
+            if (errandStep >= 0) { /* on with the story without it */
+                int slot = 0;
+                for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+                b->skip[slot] = errandScript(fr, errandStep), b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+                snprintf(b->goal, sizeof b->goal, "%s: no way there from here, later", what);
+                return press(b, 0, 0, 20, "wait");
+            }
             if (b->repairs < 2 && worldRoute(fr, here, s.x, s.y, 1, ^bool(int map, int area) { return map != here; }, &out)) {
                 snprintf(b->goal, sizeof b->goal, "%s (no way there from here)", what);
                 return press(b, 0, 0, 20, "wait");
