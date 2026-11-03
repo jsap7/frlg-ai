@@ -43,7 +43,8 @@ struct FR {
     uint32_t speciesInfo, learnsets, evolutions, experience, storage, startCursor, startCount, startOrder, menu, partyInternal;
     uint32_t boxArea, boxSlot, forgetCursor, menuTasks[16], listMenuTask, tmhm, moveToLearn, battleStruct, battlerParty, disableStructs;
     int pc; /* the PC's behavior */
-    int learnMoveOp, stopLearningOp; /* the battle script commands that ask about a new move */
+    int learnMoveOp, stopLearningOp, yesNoOp; /* the battle script commands that ask about a new move, and YES / NO ("Will you
+                                                 change POKéMON?") */
     char typeNames[18][7];
 };
 
@@ -231,12 +232,14 @@ FR *frOpen(const char *rom, const char *symbols) {
     fr->opponent = frSym(fr, "gTrainerBattleOpponent_A");
     fr->rng = frSym(fr, "gRngValue");
     fr->scriptInstr = frSym(fr, "gBattlescriptCurrInstr");
-    fr->learnMoveOp = fr->stopLearningOp = -1;
-    uint32_t commands = frSym(fr, "gBattleScriptingCommandsTable"), learn = frSym(fr, "Cmd_yesnoboxlearnmove"), stop = frSym(fr, "Cmd_yesnoboxstoplearningmove");
+    fr->learnMoveOp = fr->stopLearningOp = fr->yesNoOp = -1;
+    uint32_t commands = frSym(fr, "gBattleScriptingCommandsTable"), learn = frSym(fr, "Cmd_yesnoboxlearnmove"), stop = frSym(fr, "Cmd_yesnoboxstoplearningmove"),
+             yesNo = frSym(fr, "Cmd_yesnobox");
     for (int i = 0; commands && i < 0xF8; i++) { /* each command is its function's index in the table */
         uint32_t f = frRead(fr, commands + 4 * i, 4) & ~1u;
         if (f == learn) fr->learnMoveOp = i;
         if (f == stop) fr->stopLearningOp = i;
+        if (f == yesNo) fr->yesNoOp = i;
     }
     fr->iconTable = frSym(fr, "gMonIconTable");
     fr->iconPaletteIndices = frSym(fr, "gMonIconPaletteIndices");
@@ -345,6 +348,13 @@ static void readMon(FR *fr, uint32_t mon, FRMon *m) { /* a 100-byte party Pokém
     m->hp = frRead(fr, mon + 86, 2);
     m->maxHp = frRead(fr, mon + 88, 2);
     if (m->speciesId) movesOf(fr, mon, m->moves);
+    uint32_t pp = m->speciesId ? substruct(fr, mon, 'A', 8) : 0;
+    for (int k = 0; k < 4; k++) m->pp[k] = pp >> 8 * k & 255;
+    m->status = frRead(fr, mon + 80, 4);
+    int *stats[5] = {&m->attack, &m->defense, &m->speed, &m->spAttack, &m->spDefense};
+    for (int i = 0; i < 5; i++) *stats[i] = frRead(fr, mon + 90 + 2 * i, 2);
+    FRSpecies sp; /* which of its species' two: bit 31 of the IVs (M's second word) */
+    if (m->speciesId && frSpeciesInfo(fr, m->speciesId, &sp)) m->ability = sp.abilities[substruct(fr, mon, 'M', 4) >> 31 && sp.abilities[1] ? 1 : 0];
 }
 
 void frState(FR *fr, FRState *s) {
@@ -765,11 +775,17 @@ bool frBattle(FR *fr, FRBattle *b) {
     int command = frRead(fr, frRead(fr, fr->scriptInstr, 4), 1); /* the battle script waits on these until answered */
     if (command == fr->learnMoveOp) b->phase = FR_LEARN_MOVE;
     if (command == fr->stopLearningOp) b->phase = FR_STOP_LEARNING;
+    if (command == fr->yesNoOp) { /* gBattleCommunication[1]: its cursor; gBattleStruct->monToSwitchIntoId[1] (at 93): theirs */
+        uint32_t st = frRead(fr, fr->battleStruct, 4);
+        b->phase = FR_YES_NO, b->yesNoCursor = frRead(fr, frSym(fr, "gBattleCommunication") + 1, 1);
+        b->foeNext = inRAM(st) ? frRead(fr, st + 93, 1) : -1;
+    }
     b->actionCursor = frRead(fr, fr->actionCursor + me, 1); /* one per battler */
     b->moveCursor = frRead(fr, fr->moveCursor + me, 1);
     int foe = 1; /* doubles: the first of theirs still standing */
     if (b->doubles && !frRead(fr, fr->battleMons + 0x58 * 1 + 0x28, 2)) foe = 3;
     b->outcome = frRead(fr, fr->outcome, 1);
+    b->turn = frRead(fr, frSym(fr, "gBattleResults") + 0x13, 1);
     b->trainer = frRead(fr, fr->battleType, 4) & (1 << 3); /* BATTLE_TYPE_TRAINER */
     for (int i = 0; i < 2; i++) {
         uint32_t m = fr->battleMons + 0x58 * (i ? foe : me);
@@ -786,6 +802,7 @@ bool frBattle(FR *fr, FRBattle *b) {
         x->hp = frRead(fr, m + 0x28, 2);
         x->level = frRead(fr, m + 0x2A, 1);
         x->maxHp = frRead(fr, m + 0x2C, 2);
+        x->status = frRead(fr, m + 0x4C, 4), x->status2 = frRead(fr, m + 0x50, 4), x->ability = frRead(fr, m + 0x20, 1);
         x->disabled = fr->disableStructs ? frRead(fr, fr->disableStructs + 28 * (i ? foe : me) + 4, 2) : 0; /* DisableStruct: 28 bytes, the move at 4 */
         if (x->species > 0 && x->species < 440) decode(fr, fr->speciesNames + x->species * NAME_SIZE, NAME_SIZE - 1, x->name);
         for (int k = 0; k < 4; k++) {
@@ -992,7 +1009,7 @@ int frTrainerParty(FR *fr, int id, int species[6], int levels[6]) {
 bool frTrainerBeaten(FR *fr, int id) { return id > 0 && frFlag(fr, 0x500 + id); } /* TRAINER_FLAGS_START */
 
 /* gSpeciesInfo: 28 bytes each: base HP, Attack, Defense, Speed, Sp. Atk, Sp. Def, the two types, then the growth
-   rate at 19. */
+   rate at 19, the abilities at 22. */
 bool frSpeciesInfo(FR *fr, int species, FRSpecies *out) {
     memset(out, 0, sizeof *out);
     if (!fr->speciesInfo || species <= 0 || species >= 412) return false;
@@ -1001,7 +1018,15 @@ bool frSpeciesInfo(FR *fr, int species, FRSpecies *out) {
     for (int i = 0; i < 6; i++) *stats[i] = frRead(fr, a + i, 1);
     out->types[0] = frRead(fr, a + 6, 1), out->types[1] = frRead(fr, a + 7, 1);
     out->growth = frRead(fr, a + 19, 1), out->catchRate = frRead(fr, a + 8, 1), out->expYield = frRead(fr, a + 9, 1);
+    out->abilities[0] = frRead(fr, a + 22, 1), out->abilities[1] = frRead(fr, a + 23, 1);
     return out->hp > 0;
+}
+
+/* gPokedexEntries: 36 bytes each by national number, the weight (u16) at 14. */
+int frWeight(FR *fr, int species) {
+    uint32_t entries = frSym(fr, "gPokedexEntries");
+    int national = frNational(fr, species);
+    return entries && national > 0 && national <= 386 ? frRead(fr, entries + 36 * national + 14, 2) : 0;
 }
 
 bool frMoveInfo(FR *fr, int move, FRMove *out) {

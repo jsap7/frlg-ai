@@ -83,6 +83,11 @@ typedef struct {
     TeamPick raise;             /* ...or, with nothing else in reach, who's being raised to evolve into a species the Pokédex
                                    lacks (need: the level it evolves at); raising: that's on, and it leads instead */
     bool raising;
+    TeamPick opener;            /* ...or, a trainer's fight up next, who the plan opens with (opening: being put first) */
+    bool opening;
+    int openFor, openSlot;      /* ...worked out for which trainer, with the party as it was (openParty), when */
+    uint32_t openParty;
+    long openAt;
     long raiseUntil;            /* ...and till when it sticks with that one */
     long pickAt;
     int pickGym, pickParty;     /* ...for which gym, and the party it saw (count and lead), to redo it when they change */
@@ -91,6 +96,9 @@ typedef struct {
                                    the party screen shows the party reordered: the one out first) */
     int switchSpecies, switchLevel, switchTries; /* tries: picks of it on the party screen (trapped by Wrap, it won't go) */
     bool switched;
+    int offered;                /* a trainer's next one (its party slot + 1) the switch question was answered for */
+    uint32_t planKey;           /* the turn the plan was last worked out for (it's once a turn) */
+    int healSpecies, healLevel; /* a Revive in battle: on which one */
     int forget;                 /* learning a move: which of the four to forget for it, -1 not to learn it */
     int moveTried, refused;     /* the move it picked this turn, and (bits) moves the game wouldn't take this turn */
     bool running, cantRun;      /* it picked RUN; and that didn't work (Arena Trap, Mean Look, bad luck), so it fights */
@@ -121,7 +129,19 @@ const char *botStarterName(int starter);
 int botStoryCount(void);           /* the story's steps, in order: Pewter Gym · Brock ... The Champion */
 const char *botStoryName(int step); /* ...one's name (Bot.storyDone is the next one's index), NULL past the end */
 const char *botMissionName(int mission); /* "starter", "rival" ... "play" */
-double botExpectedDamage(FR *fr, const FRBattler *attacker, const FRBattler *defender, int move); /* on average, per use */
+/* Move effects (FRMove.effect) that change how much a move does, or what it does instead, and the types that matter. */
+enum {
+    EFFECT_SLEEP = 1, EFFECT_ABSORB = 3, EFFECT_EXPLOSION = 7, EFFECT_DREAM_EATER = 8, EFFECT_MULTI_HIT = 29, EFFECT_RECOVER = 32,
+    EFFECT_TOXIC = 33, EFFECT_REST = 37, EFFECT_OHKO = 38, EFFECT_RAZOR_WIND = 39, EFFECT_SUPER_FANG = 40, EFFECT_DRAGON_RAGE = 41,
+    EFFECT_DOUBLE_HIT = 44, EFFECT_RECOIL = 48, EFFECT_CONFUSE = 49, EFFECT_POISON = 66, EFFECT_PARALYZE = 67, EFFECT_SKY_ATTACK = 75,
+    EFFECT_TWINEEDLE = 77, EFFECT_RECHARGE = 80, EFFECT_LEVEL_DAMAGE = 87, EFFECT_PSYWAVE = 88, EFFECT_SNORE = 92, EFFECT_SWAGGER = 118,
+    EFFECT_RETURN = 121, EFFECT_MAGNITUDE = 126, EFFECT_SONICBOOM = 130, EFFECT_SKULL_BASH = 145, EFFECT_FUTURE_SIGHT = 148,
+    EFFECT_SOLAR_BEAM = 151, EFFECT_SEMI_INVULNERABLE = 155, EFFECT_SOFTBOILED = 157, EFFECT_SPIT_UP = 161, EFFECT_FOCUS_PUNCH = 170,
+    EFFECT_YAWN = 187, EFFECT_LOW_KICK = 196, EFFECT_DOUBLE_EDGE = 198
+};
+enum { TYPE_NORMAL = 0, TYPE_GROUND = 4, TYPE_FIRE = 10, TYPE_WATER = 11, TYPE_ELECTRIC = 13, TYPE_ICE = 15 };
+double botExpectedDamage(FR *fr, const FRBattler *attacker, const FRBattler *defender, int move); /* on average, per turn */
+bool botExplodes(FR *fr, int move); /* Selfdestruct, Explosion: the user faints */
 
 /* Lessons carried from run to run, one line per mission and starter in a text file ("play.charmander 3 2 40 25"): how
    many runs so far, the levels to train past each gym's and trainer's mark, and the HP to heal and to run at. A blackout

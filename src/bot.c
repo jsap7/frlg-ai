@@ -204,31 +204,54 @@ static int route(Bot *b, const FRMap *m, int sx, int sy, const uint8_t *goal, bo
 
 /* Gen 3 damage, on average: ((2L/5 + 2) x power x Atk / Def / 50 + 2) x same-type bonus x type matchup x the
    0.85-1 random roll, times the chance to hit. A move's type decides physical or special: Fire and up are special.
-   Moves that only change stats score 0 here. */
-enum { EFFECT_SUPER_FANG = 40, EFFECT_DRAGON_RAGE = 41, EFFECT_LEVEL_DAMAGE = 87, EFFECT_PSYWAVE = 88, EFFECT_SONICBOOM = 130 };
+   Moves that only change stats score 0 here. Per turn: a move that takes two (SolarBeam's charge, Hyper Beam's
+   recharge, Fly) counts half, one that hits 2-5 times its average of 3; Snore only works asleep and Dream Eater only on
+   one asleep. An ability can take it all (Levitate, Flash Fire, Water Absorb) or half (Thick Fat). */
 
 double botExpectedDamage(FR *fr, const FRBattler *me, const FRBattler *foe, int i) {
     /* The odds it lands: the move's accuracy, by the user's accuracy stage less the target's evasion (Double Team,
        Sand-Attack), as the game's table has it; 0 accuracy never misses (Swift, Shock Wave). */
     static const double ratio[13] = {0.33, 0.36, 0.43, 0.5, 0.6, 0.75, 1, 1.33, 1.66, 2, 2.33, 2.66, 3};
-    if (!me->moves[i] || !me->pp[i]) return 0;
-    int type = me->moveType[i], at = me->stages[6] + 6 - foe->stages[7];
+    FRMove m;
+    if (!me->moves[i] || !me->pp[i] || !frMoveInfo(fr, me->moves[i], &m)) return 0;
+    int type = me->moveType[i], at = me->stages[6] + 6 - foe->stages[7], a = foe->ability;
     double hit = me->accuracy[i] ? fmin(1, me->accuracy[i] / 100.0 * ratio[at < 0 ? 0 : at > 12 ? 12 : at]) : 1;
     double effect = frTypeEffect(fr, type, foe->types[0], foe->types[1]);
-    if (me->power[i] <= 1) { /* a set amount, whatever the stats (immunities aside): SonicBoom's 20, Seismic Toss's level */
-        FRMove m;
-        if (!effect || !frMoveInfo(fr, me->moves[i], &m)) return 0;
+    if ((a == FR_LEVITATE && type == TYPE_GROUND) || (a == FR_FLASH_FIRE && type == TYPE_FIRE) || (a == FR_WATER_ABSORB && type == TYPE_WATER) ||
+        (a == FR_VOLT_ABSORB && type == TYPE_ELECTRIC) || (a == FR_WONDER_GUARD && effect <= 1 && me->power[i] > 1))
+        return 0;
+    if ((m.effect == EFFECT_SNORE && !(me->status & 7)) || (m.effect == EFFECT_DREAM_EATER && !(foe->status & 7)) || m.effect == EFFECT_SPIT_UP) return 0;
+    int power = me->power[i];
+    if (m.effect == EFFECT_MAGNITUDE) power = 71; /* 10 to 150, by the odds */
+    if (m.effect == EFFECT_LOW_KICK) { /* by the target's weight */
+        int w = frWeight(fr, foe->species);
+        power = w < 100 ? 20 : w < 250 ? 40 : w < 500 ? 60 : w < 1000 ? 80 : w < 2000 ? 100 : 120;
+    }
+    if (power <= 1) { /* a set amount, whatever the stats (immunities aside): SonicBoom's 20, Seismic Toss's level */
+        if (!effect) return 0;
         double fixed = m.effect == EFFECT_SONICBOOM ? 20 : m.effect == EFFECT_DRAGON_RAGE ? 40
                      : m.effect == EFFECT_LEVEL_DAMAGE || m.effect == EFFECT_PSYWAVE ? me->level : m.effect == EFFECT_SUPER_FANG ? foe->hp / 2.0 : 0;
         return fixed * hit;
     }
     bool special = type >= 10;
     double (^stage)(int) = ^double(int s) { return s >= 6 ? (2 + s - 6) / 2.0 : 2.0 / (2 + 6 - s); };
-    double attack = special ? me->spAttack * stage(me->stages[4]) : me->attack * stage(me->stages[1]);
+    double attack = special ? me->spAttack * stage(me->stages[4]) : me->attack * stage(me->stages[1]) * (me->status & 0x10 ? 0.5 : 1); /* burned */
     double defense = special ? foe->spDefense * stage(foe->stages[5]) : foe->defense * stage(foe->stages[2]);
-    double damage = (2.0 * me->level / 5 + 2) * me->power[i] * attack / fmax(defense, 1) / 50 + 2;
+    double damage = (2.0 * me->level / 5 + 2) * power * attack / fmax(defense, 1) / 50 + 2;
     double sameType = type == me->types[0] || type == me->types[1] ? 1.5 : 1;
-    return damage * sameType * effect * 0.925 * hit;
+    double per = damage * sameType * effect * 0.925 * hit * (a == FR_THICK_FAT && (type == TYPE_FIRE || type == TYPE_ICE) ? 0.5 : 1);
+    if (m.effect == EFFECT_MULTI_HIT) per *= 3;
+    if (m.effect == EFFECT_DOUBLE_HIT || m.effect == EFFECT_TWINEEDLE) per *= 2;
+    bool slow = m.effect == EFFECT_RAZOR_WIND || m.effect == EFFECT_SKY_ATTACK || m.effect == EFFECT_SKULL_BASH || m.effect == EFFECT_SOLAR_BEAM ||
+                m.effect == EFFECT_SEMI_INVULNERABLE || m.effect == EFFECT_FUTURE_SIGHT || (m.effect == EFFECT_RECHARGE && per < foe->hp);
+    if (m.effect == EFFECT_FOCUS_PUNCH) per *= 0.3; /* lost if it's hit first */
+    return slow ? per / 2 : per;
+}
+
+/* Selfdestruct and Explosion: the user faints too. */
+bool botExplodes(FR *fr, int move) {
+    FRMove m;
+    return frMoveInfo(fr, move, &m) && m.effect == EFFECT_EXPLOSION;
 }
 
 /* One step of a 2 x 2 menu cursor toward a target (0 1 / 2 3), or A once it's there. */
@@ -249,6 +272,34 @@ static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced) {
         if (turns < bestTurns || (turns == bestTurns && m->hp > s->party[best].hp)) best = i, bestTurns = turns;
     }
     return best;
+}
+
+/* In a trainer battle, the plan from here (team.h): ours as they stand (the one out as the battle has it, stat changes and
+   all), theirs too. out0: ours out (-1: none), out1: theirs out or coming out; mode: TEAM_FREE... What if: reviving, that
+   one of ours is back (half its HP); healing, the one out gets that much HP back (999 and up: all of it, and its status
+   cured); either way the one out takes their hit meanwhile. Returns the party slot to have out, -1 if none. */
+static int planFromHere(FR *fr, const FRState *s, const FRBattle *bt, int out0, int out1, int mode, int reviving, int healing, TeamPlan *plan) {
+    FRBattler ours[6], theirs[6];
+    FRMon enemy[6];
+    int m = frEnemyParty(fr, enemy), n = s->partyCount;
+    for (int i = 0; i < n; i++) {
+        teamBattler(fr, &s->party[i], &ours[i]);
+        if (i == bt->partySlot && bt->mon[0].species == s->party[i].speciesId) ours[i] = bt->mon[0];
+    }
+    for (int j = 0; j < m; j++) {
+        teamBattler(fr, &enemy[j], &theirs[j]);
+        if (j == bt->foeSlot && bt->mon[1].species == enemy[j].speciesId) theirs[j] = bt->mon[1];
+    }
+    if ((reviving >= 0 || healing) && out0 >= 0) {
+        double hit = 0;
+        if (reviving >= 0 && reviving < n) ours[reviving].hp = ours[reviving].maxHp / 2;
+        if (healing >= 999) ours[out0].status = 0;
+        ours[out0].hp = ours[out0].hp + healing < ours[out0].maxHp ? ours[out0].hp + healing : ours[out0].maxHp;
+        for (int k = 0; k < 4; k++) hit = fmax(hit, botExpectedDamage(fr, &bt->mon[1], &ours[out0], k) * 1.1);
+        ours[out0].hp = ours[out0].hp > hit ? ours[out0].hp - (int)hit : 0;
+    }
+    teamPlanAgainst(fr, ours, n, theirs, m, frOpponent(fr), out0, out1, mode, plan);
+    return plan->lead;
 }
 
 /* Healing items, weakest first, and what each restores. */
@@ -283,7 +334,8 @@ static int bestBall(Bot *b, FR *fr) {
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
     frBattle(fr, &bt);
-    if (!b->inBattle) b->trainerBattle = bt.trainer, b->switchTo = b->forget = b->moveTried = -1, b->switched = b->running = b->cantRun = false, b->refused = b->foeSeen = b->switchTries = b->throws = b->healItem = 0, b->throwing = false;
+    if (!b->inBattle) b->trainerBattle = bt.trainer, b->switchTo = b->forget = b->moveTried = -1, b->switched = b->running = b->cantRun = false, b->refused = b->foeSeen = b->switchTries = b->throws = b->healItem = 0, b->throwing = false,
+                      b->offered = 0, b->planKey = 0;
     if (!b->inBattle && (b->activity == BOT_HUNT || b->activity == BOT_TRAIN)) b->progressAt = frFrames(fr); /* one sought out
                                                                       is progress (a long hunt); one met on the way, run from, isn't */
     b->inBattle = true;
@@ -297,15 +349,16 @@ static int battle(Bot *b, FR *fr) {
                                       in its battle slot, which would pass for one already caught */
     FRMon wild[6];
     if (!bt.trainer && frEnemyParty(fr, wild) > 0 && wild[0].speciesId) foeSpecies = wild[0].speciesId;
+    double danger = 0; /* the foe's strongest hit on it, on a high roll */
+    for (int k = 0; k < 4; k++) danger = fmax(danger, botExpectedDamage(fr, foe, me, k) * 1.25);
     b->bestMove = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 4; i++) { /* (Selfdestruct only to take the foe down with it, when it's going down anyway) */
         bool usable = me->moves[i] && me->pp[i] && me->moves[i] != me->disabled && !(b->refused >> i & 1);
         b->moveScore[i] = usable ? botExpectedDamage(fr, me, foe, i) : -1;
+        if (usable && botExplodes(fr, me->moves[i]) && !(danger >= me->hp && b->moveScore[i] * 2 * 0.85 >= foe->hp)) b->moveScore[i] = 0;
         if (b->moveScore[i] > b->moveScore[b->bestMove]) b->bestMove = i;
     }
     double bestScore = b->moveScore[b->bestMove];
-    double danger = 0; /* the foe's strongest hit on it, on a high roll */
-    for (int k = 0; k < 4; k++) danger = fmax(danger, botExpectedDamage(fr, foe, me, k) * 1.25);
     if (me->name[0] && foe->name[0] && (foe->hp || bt.outcome)) snprintf(b->goal, sizeof b->goal, "%s: %s vs %s", bt.trainer ? "Battle" : "Wild battle", me->name, foe->name);
     if (foe->name[0] && bt.active) {
         char trainer[32] = "wild";
@@ -346,6 +399,24 @@ static int battle(Bot *b, FR *fr) {
         return press(b, FR_B, 4, 12, "NO");
     }
     if (bt.phase == FR_STOP_LEARNING) return press(b, FR_A, 4, 12, "YES");
+    /* "Will RED change POKéMON?": theirs is about to come out (bt.foeNext). YES if the plan (team.h) has someone else of
+       ours for it: switching now, nothing hits them on the way in. NO otherwise, and to "Use next POKéMON?" in the wild. */
+    if (bt.phase == FR_YES_NO) {
+        if (bt.trainer && !bt.doubles && me->hp > 0 && bt.foeNext >= 0 && b->offered != bt.foeNext + 1) {
+            FRState s;
+            TeamPlan plan;
+            frState(fr, &s);
+            int lead = planFromHere(fr, &s, &bt, bt.partySlot, bt.foeNext, TEAM_FREE, -1, 0, &plan);
+            b->offered = bt.foeNext + 1, b->switchTo = lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 ? lead : -1, b->switchTries = 0;
+            if (b->switchTo >= 0) b->switchSpecies = s.party[lead].speciesId, b->switchLevel = s.party[lead].level;
+        }
+        if (b->switchTo < 0) return press(b, FR_B, 4, 12, "NO");
+        FRMon next[6];
+        int count = frEnemyParty(fr, next);
+        snprintf(b->goal, sizeof b->goal, "Switch for their %s", bt.foeNext < count ? next[bt.foeNext].species : "next one");
+        because(b, "The plan has another answer for it, and switching now costs no hit");
+        return bt.yesNoCursor ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
+    }
     /* Doubles: both of ours on the same one of theirs, the first still standing (battler 1, else 3: the one its moves were
        sized up against), so it goes down a turn sooner. Right steps through the targets; a few presses and it takes
        whichever's up (a move that can't aim at it). */
@@ -411,48 +482,63 @@ static int battle(Bot *b, FR *fr) {
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
         if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
     }
-    /* A trainer battle, one each: the one out under half its HP, or where a high roll would knock it out (with a
-       quarter or more missing: a full one can't be healed, and Snorlax at full HP against Bruno looped in the bag), or
-       asleep for more than a turn (or frozen), with the foe still standing: a healing item from the bag, unless it knocks
-       the foe out first this turn. Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down; a Full Restore wakes
-       it. healItem: the item, while it's on its way (the bag and the party screen below use it). */
-    if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0) {
+    /* A trainer battle, one each, once a turn: fight on, switch (once per one of theirs), a healing item on the one out,
+       or a Revive on one that's fainted, whichever the plan from here (team.h) comes out best with; an item has to be
+       worth a third of a Pokémon's HP more than fighting on. The healing item: the smallest that makes up what's missing
+       (else the strongest held), a Full Restore if it's asleep or frozen; tried once it's under 60% HP or can't act.
+       Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down (a Full Restore wakes it); four Potions on Kadabra
+       against Mr. Mime only gave Mr. Mime free turns. healItem: the item, while it's on its way (the bag and the party
+       screen below use it); switchTo: who's coming in. */
+    if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer;
+    uint32_t turn = (uint32_t)(bt.turn << 16 ^ bt.foeSlot << 8 ^ bt.partySlot) | 1u << 31;
+    if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0 && turn != b->planKey) {
+        FRState s;
+        TeamPlan plan;
+        frState(fr, &s);
+        b->planKey = turn, b->healItem = b->healSpecies = 0, b->switchTo = -1;
+        planFromHere(fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, 0, &plan);
+        double best = plan.score, cost = 0.33;
+        int lead = b->switched ? -1 : planFromHere(fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_SWITCH, -1, 0, &plan);
+        if (lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 && plan.score > best) best = plan.score, b->switchTo = lead;
         uint32_t status = frBattlerStatus(fr, 0);
-        bool ailing = (status & 7) > 1 || status & 0x20; /* (asleep or frozen, it knocks nothing out first: Jynx's Ice
-                                                            Punch took a sleeping Charizard's last 129) */
-        bool firstKO = !ailing && me->speed > foe->speed && b->moveScore[b->bestMove] * 0.85 >= foe->hp;
-        bool low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
-        b->healItem = 0;
-        for (int k = 3; k >= 0 && !firstKO && (low || ailing); k--) { /* the smallest that covers what's missing, a Full
-                                                                          Restore for a status; else the strongest held */
+        bool ailing = (status & 7) > 1 || status & 0x20; /* (asleep or frozen: Jynx's Ice Punch took a sleeping Charizard's last 129) */
+        int heal = 0, restores = 0;
+        for (int k = 3; k >= 0 && (me->hp * 10 < me->maxHp * 6 || ailing); k--) {
             int item = frItemId(fr, HEALS[k]);
             if (!frItemCount(fr, item) || (ailing && k != 3)) continue;
-            int restores = HEALS_HP[k] < me->maxHp - me->hp ? HEALS_HP[k] : me->maxHp - me->hp;
-            if (!ailing && restores * 1.25 <= danger) continue; /* no more than their next hit takes back: a free turn for
-                                                                   them (four Potions on Kadabra against Mr. Mime) */
-            if (!b->healItem || HEALS_HP[k] >= me->maxHp - me->hp) b->healItem = item;
+            if (!heal || HEALS_HP[k] >= me->maxHp - me->hp) heal = item, restores = HEALS_HP[k];
         }
-        if (b->healItem) {
-            char name[16];
-            frItemName(fr, b->healItem, name);
-            b->throwing = false;
-            snprintf(b->goal, sizeof b->goal, "Use a %s on %s", name, me->name);
-            because(b, ailing ? "%s can't fight like this, and %s is still standing" : "%s is low, and %s is still standing", me->name, foe->name);
-            return pickInGrid(b, bt.actionCursor, 1, "BAG");
+        if (heal) {
+            planFromHere(fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
+            if (plan.score - cost > best) best = plan.score - cost, b->healItem = heal, b->switchTo = -1;
         }
+        int revive = frItemId(fr, "MAX REVIVE");
+        if (!frItemCount(fr, revive)) revive = frItemId(fr, "REVIVE");
+        for (int i = 0; i < s.partyCount && frItemCount(fr, revive); i++) {
+            if (!s.party[i].speciesId || s.party[i].hp > 0) continue;
+            planFromHere(fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, i, 0, &plan);
+            if (plan.score - cost > best) best = plan.score - cost, b->healItem = revive, b->healSpecies = s.party[i].speciesId, b->healLevel = s.party[i].level, b->switchTo = -1;
+        }
+        b->switched |= b->switchTo >= 0;
+        if (b->switchTo >= 0) b->switchSpecies = s.party[b->switchTo].speciesId, b->switchLevel = s.party[b->switchTo].level;
     }
-    /* Outmatched (one in training, or a bad matchup): bring in someone who'd win quickly; they share the EXP. Out of
-       its depth means it can't knock the foe out in 3 turns, or (against a trainer, with no running) it'd go down first.
-       Once per wild battle; once per foe against a trainer. */
-    if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer;
+    if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && b->healItem) {
+        char name[16];
+        FRState s;
+        frState(fr, &s);
+        frItemName(fr, b->healItem, name);
+        int on = bt.partySlot;
+        for (int i = 0; i < s.partyCount && b->healSpecies; i++)
+            if (s.party[i].speciesId == b->healSpecies && s.party[i].level == b->healLevel && !s.party[i].hp) on = i;
+        b->throwing = false;
+        snprintf(b->goal, sizeof b->goal, "Use a %s on %s", name, on >= 0 && on < s.partyCount ? s.party[on].species : me->name);
+        because(b, "The plan from here comes out better for it");
+        return pickInGrid(b, bt.actionCursor, 1, "BAG");
+    }
+    /* In the wild, outmatched (one in training, or a bad matchup): bring in someone who'd win quickly; they share the EXP.
+       Out of its depth means it can't knock the foe out in 3 turns. Once per battle. */
     bool outmatched = bestScore * 3 < foe->hp;
-    if (bt.trainer && me->hp > 0) {
-        double theirs = 0, mine = bestScore;
-        for (int k = 0; k < 4; k++) theirs = fmax(theirs, botExpectedDamage(fr, foe, me, k));
-        int myTurns = mine > 0 ? (int)ceil(foe->hp / mine) : 99, theirTurns = theirs > 0 ? (int)ceil(me->hp / theirs) : 99;
-        outmatched |= theirTurns < myTurns || (theirTurns == myTurns && foe->speed >= me->speed);
-    }
-    if (!wanted && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
+    if (!wanted && !bt.trainer && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
         FRState s;
         frState(fr, &s);
         b->switchTo = bench(fr, &s, &bt, !attackPP); /* nothing to hit with (a Metapod being raised): whoever's best */
@@ -465,7 +551,8 @@ static int battle(Bot *b, FR *fr) {
         FRState s;
         frState(fr, &s);
         snprintf(b->goal, sizeof b->goal, "Switch to %s", s.party[b->switchTo].species);
-        because(b, "%s is outmatched by %s; they share the EXP", me->name, foe->name);
+        if (bt.trainer) because(b, "The plan has %s answer it", s.party[b->switchTo].species);
+        else because(b, "%s is outmatched by %s; they share the EXP", me->name, foe->name);
         if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 2, "POKéMON");
         return press(b, FR_B, 4, 8, "B");
     }
@@ -561,7 +648,7 @@ static bool stillStored(FR *fr, const TeamPick *p) {
 }
 
 static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
-    const TeamPick *p = b->raising ? &b->raise : &b->pick;
+    const TeamPick *p = b->raising ? &b->raise : b->opening ? &b->opener : &b->pick;
     int members = 0; /* the party's count only catches up once the box screen closes */
     for (int i = 0; i < s->partyCount; i++) members += s->party[i].speciesId != 0;
     bool fetch = b->teamOp == TEAM_FETCH && p->partySlot < 0 && stillStored(fr, p), store = fetch && members == 6;
@@ -871,9 +958,9 @@ static int teach(Bot *b, FR *fr, const FRState *s, const char *item, const char 
 }
 
 /* Healing from the bag rather than walking back to a Pokémon Center: when none is within 2 doors, or there's no leaving
-   (Victory Road, the League). A fainted one gets a Revive; then whoever's worst off of those standing gets the smallest
-   item that makes up what they're missing. */
-static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y) {
+   (Victory Road, the League). A fainted one gets a Revive; then whoever's worst off of those standing (under `at`
+   percent) gets the smallest item that makes up what they're missing. */
+static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, int at) {
     const char *label = frMapLabel(fr, here >> 8, here & 255);
     WorldRoute near;
     bool stuckHere = strstr(label, "VictoryRoad") || strstr(label, "PokemonLeague") || strstr(label, "IndigoPlateau");
@@ -887,7 +974,7 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y) 
         }
     int target = -1;
     for (int i = 0; i < s->partyCount; i++)
-        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * b->healAt &&
+        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * at &&
             (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp)) target = i;
     if (target < 0) return false;
     int missing = s->party[target].maxHp - s->party[target].hp, item = 0;
@@ -1150,6 +1237,40 @@ static bool ambushReady(Bot *b, FR *fr, const FRState *s, int trainer) {
     return b->ambushReady || s->party[0].level >= b->ambushNeed || b->rush;
 }
 
+/* A gym step's leader (or Elite Four member): their trainer id, beaten or not. */
+static int storyTrainer(FR *fr, int step) {
+    char script[64];
+    snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
+    int t = frTrainerId(fr, frSym(fr, script));
+    return t > 0 ? t : frScriptTrainer(fr, frSym(fr, script));
+}
+
+/* The gym's fighter (b->pick) still training for it: it leads meanwhile. Tests (rush) fight as the team stands. */
+static bool training(const Bot *b, const FRState *s) {
+    return !b->rush && b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level < b->pick.need;
+}
+
+/* Before a trainer's fight: whoever the plan (team.h) sends out first against their first leads. Worked out again when
+   the party changes, and now and then. True if that's someone else: it's put first (b->opener, TEAM_LEAD). */
+static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name) {
+    uint32_t party = 0;
+    for (int i = 0; i < s->partyCount; i++) party = party * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level) * 2 + (s->party[i].hp > 0);
+    if (trainer <= 0) return false;
+    if (b->openFor != trainer || b->openParty != party || frFrames(fr) - b->openAt > 1800) {
+        TeamPlan plan;
+        teamPlan(fr, s, trainer, &plan);
+        b->openFor = trainer, b->openParty = party, b->openAt = frFrames(fr), b->openSlot = plan.lead;
+    }
+    int i = b->openSlot;
+    if (i <= 0 || i >= s->partyCount || s->party[i].hp <= 0) return false;
+    b->opener = (TeamPick){true, i, 0, 0, s->party[i].speciesId, s->party[i].level, s->party[i].level, 0, "", 0};
+    memcpy(b->opener.name, s->party[i].species, sizeof b->opener.name);
+    b->opening = true, b->teamOp = TEAM_LEAD, b->activity = BOT_TEAM;
+    snprintf(b->goal, sizeof b->goal, "Put %s first in the party", s->party[i].species);
+    because(b, "The plan against %s opens with %s", name, s->party[i].species);
+    return true;
+}
+
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     if (step == b->pickGym && b->pickParty == s->party[0].speciesId * 8 + s->partyCount && frFrames(fr) - b->pickAt <= 1800) return;
     static _Thread_local TeamPick all[48];
@@ -1311,14 +1432,23 @@ static int decide(Bot *b, FR *fr) {
         bt.partySlot = 0;
         if (bt.doubles && s.partyCount > 1) s.party[1].hp = 0; /* in a double battle the two out come first: its partner's
                                                                  "already in battle" */
-        if (b->healItem && !b->throwing && s.party[0].hp > 0) { /* a healing item from the bag: on the one out */
-            snprintf(b->goal, sizeof b->goal, "Heal %s", s.party[0].species);
-            int slot = frPartyCursor(fr);
-            return slot != 0 ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 16, "A");
+        if (b->healItem && !b->throwing && s.party[0].hp > 0) { /* a healing item from the bag: on the one out, or a Revive on
+                                                                    the one it's for */
+            int slot = frPartyCursor(fr), target = 0;
+            for (int i = 1; i < s.partyCount && b->healSpecies; i++)
+                if (s.party[i].speciesId == b->healSpecies && s.party[i].level == b->healLevel && !s.party[i].hp) target = i;
+            snprintf(b->goal, sizeof b->goal, "%s %s", b->healSpecies ? "Revive" : "Heal", s.party[target].species);
+            if (mu.menu != FR_MENU_PARTY) return press(b, FR_A, 4, 16, "A");
+            return slot != target ? press(b, slot < target ? FR_DOWN : FR_UP, 4, 8, slot < target ? "down" : "up") : press(b, FR_A, 4, 16, "A");
         }
         int next = -1;
         for (int i = 1; i < s.partyCount && b->switchTo >= 0 && next < 0; i++)
             if (s.party[i].speciesId == b->switchSpecies && s.party[i].level == b->switchLevel && s.party[i].hp > 0) next = i;
+        if (next < 0 && bt.trainer && !bt.doubles) { /* the one out fainted: whoever the plan from here sends */
+            TeamPlan plan;
+            next = planFromHere(fr, &s, &bt, -1, bt.foeSlot, TEAM_FREE, -1, 0, &plan);
+            if (next >= 0 && s.party[next].hp <= 0) next = -1;
+        }
         if (next < 0) next = bench(fr, &s, &bt, true);
         for (int i = 1; i < s.partyCount && next < 0; i++)
             if (s.party[i].hp > 0) next = i;
@@ -1508,7 +1638,7 @@ static int decide(Bot *b, FR *fr) {
         b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
-        b->teamOp = TEAM_NONE, b->teaching = b->healing = false;
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->opening = false;
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
@@ -1520,6 +1650,8 @@ static int decide(Bot *b, FR *fr) {
                 b->lowPP = false; /* going back for PP (by Route 23) sets its boulders back: on to the League's Center; and
                                      inside the League there's no Center to go back to: on with what's left */
             bool hurt = hp * 100 < maxHp * b->healAt || lead->hp * 100 < lead->maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst;
+            hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
+                                                                   on with what's left */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
                when it's outmatched), rather than only once everything else is done. */
             int gym = nextGym(fr, &s), done = 0;
@@ -1548,7 +1680,7 @@ static int decide(Bot *b, FR *fr) {
                 if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
                 b->raising |= keep;
             }
-            bool lineup = !hurt && !b->raising && b->pick.found && b->pick.partySlot != 0;
+            bool lineup = !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s)));
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
             } else if (lineup) {
@@ -1595,6 +1727,8 @@ static int decide(Bot *b, FR *fr) {
                     b->teamOp = TEAM_PARTNER, b->activity = BOT_TEAM;
                     snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s.party[partnerFor(&s)].species);
                     because(b, "%s battle two at once: the strongest two go out first", trainer->name);
+                    return press(b, FR_START, 4, 12, "START");
+                } else if (!frTrainerDouble(fr, trainer->trainer) && open(b, fr, &s, trainer->trainer, trainer->name)) {
                     return press(b, FR_START, 4, 12, "START");
                 } else {
                     b->object = trainer->script, b->activity = BOT_TRAINER;
@@ -1646,7 +1780,7 @@ static int decide(Bot *b, FR *fr) {
         if (stage == BOT_CATCH) {
             int balls = ballsHeld(b, fr);
             if (hp * 100 < maxHp * b->healAt || s.party[0].hp * 100 < s.party[0].maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst) { /* the team, its lead or its ace */
-                if (!b->lowPP && fieldHeal(b, fr, &s, here, s.x, s.y)) { /* far from a Center: the bag */
+                if (!b->lowPP && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag */
                     snprintf(b->goal, sizeof b->goal, "Heal from the bag");
                     because(b, "No Pokémon Center near: a healing item from the bag");
                     return press(b, FR_START, 4, 12, "START");
@@ -1743,7 +1877,7 @@ static int decide(Bot *b, FR *fr) {
                    the party, fetched from the PC if need be, and trains to the level it'd win at. */
                 planFighter(b, fr, &s, step);
                 const TeamPick *p = &b->pick;
-                b->teamOp = !p->found || p->partySlot == 0 ? TEAM_NONE : p->partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
+                b->teamOp = !p->found || p->partySlot == 0 ? TEAM_NONE : p->partySlot < 0 ? TEAM_FETCH : training(b, &s) ? TEAM_LEAD : TEAM_NONE;
                 b->trainTo = p->found ? p->need : STORY[step].levels[b->starter] + b->trainBonus;
                 /* The League: once in, there's no leaving till it's won (or lost), so all the training's done before, to
                    the level the hardest still ahead (up to the Champion) asks; inside, none, and healing's from the bag. */
@@ -1753,7 +1887,9 @@ static int decide(Bot *b, FR *fr) {
                     if (STORY[k].levels[b->starter] + b->trainBonus > b->trainTo) b->trainTo = STORY[k].levels[b->starter] + b->trainBonus;
                 if (inLeague) {
                     b->trainTo = 0;
-                    if ((lead->hp < lead->maxHp || aceHurt) && fieldHeal(b, fr, &s, here, s.x, s.y)) {
+                    bool worn = false; /* the whole team fights each of them: everyone back up, and over 60% */
+                    for (int i = 0; i < s.partyCount; i++) worn |= s.party[i].speciesId && s.party[i].hp * 100 < s.party[i].maxHp * 60;
+                    if (worn && fieldHeal(b, fr, &s, here, s.x, s.y, 60)) {
                         because(b, "No leaving the League: a healing item from the bag before %s", leader);
                         return press(b, FR_START, 4, 12, "START");
                     }
@@ -1777,14 +1913,16 @@ static int decide(Bot *b, FR *fr) {
                     if (b->lowPP) because(b, "%s's attacks are nearly out of PP", lead->species);
                     else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
                     else because(b, "%s is down to %d%% HP", lead->species, leadHp);
-                } else if (lead->level < b->trainTo && !b->rush) { /* (tests: the fight as the team stands) */
+                } else if (p->found && p->partySlot >= 0 ? training(b, &s) : lead->level < b->trainTo && !b->rush) {
                     hunt = train = true, depth = 4;
                     if (p->found) because(b, "%s would beat %s at Lv %d%s", lead->species, leader, b->trainTo, b->trainBonus ? " (with a lesson's levels)" : " (with 2 to spare)");
                     else if (b->trainBonus) because(b, "A lesson from earlier runs: Lv %d before %s", b->trainTo, STORY[step].name);
                     else because(b, "Everything in reach is done; Lv %d before %s", b->trainTo, STORY[step].name);
-                } else if (lead->hp < lead->maxHp && !inLeague) {
+                } else if (hp < maxHp && !inLeague) {
                     kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up to full before the gym";
                     because(b, "There's no running from a gym battle");
+                } else if (open(b, fr, &s, storyTrainer(fr, step), leader)) {
+                    return press(b, FR_START, 4, 12, "START");
                 } else {
                     if (frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;
                     person = STORY[step].targets[0], gymStep = true;
@@ -2111,7 +2249,13 @@ static int decide(Bot *b, FR *fr) {
         bool crossed = false;
         for (int k = 0; k < b->pathLength && m.coords[i].active && !crossed; k++) crossed = b->path[k][0] == m.coords[i].x && b->path[k][1] == m.coords[i].y;
         int trainer = crossed ? frScriptTrainer(fr, m.coords[i].script) : -1;
-        if (trainer <= 0 || frTrainerBeaten(fr, trainer) || ambushReady(b, fr, &s, trainer)) continue;
+        if (trainer <= 0 || frTrainerBeaten(fr, trainer)) continue;
+        char name[32];
+        frTrainerName(fr, trainer, name);
+        if (ambushReady(b, fr, &s, trainer)) {
+            if (!frTrainerDouble(fr, trainer) && open(b, fr, &s, trainer, name)) return press(b, FR_START, 4, 12, "START");
+            continue;
+        }
         b->ambush = trainer, b->ambushMap = here;
         return press(b, 0, 0, 1, "-");
     }

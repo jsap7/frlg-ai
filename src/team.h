@@ -12,6 +12,30 @@ typedef struct {
     int leadNeed;                /* the party's lead, for comparison: the level it'd need, 0 if it can't win */
 } TeamPick;
 
+/* Team against team: theirs played out against ours, a duel at a time, HP and PP carried over, theirs coming out as the
+   game's AI sends them and ours as the plan answers them (see team.c). Ready: ours win, none of ours goes down, and each
+   answer still has TEAM_SPARE of its HP when its foe's down. */
+enum { TEAM_SPARE_PERCENT = 25 };
+#define TEAM_SPARE (TEAM_SPARE_PERCENT / 100.0)
+typedef struct {
+    bool win, ready;
+    int lead;          /* who of ours to have out now (a party slot), -1 if none */
+    int answer[6];     /* for each of theirs (party slot): who of ours takes it down, -1 if none does */
+    double left[6];    /* ours: HP left at the end, a fraction (0: down) */
+    double margin;     /* the least HP (a fraction) an answer had left when its foe went down */
+    int fainted;       /* ours that go down */
+    double score;      /* 100 and up: a win, by who's left and their HP; under: how much of theirs went down */
+} TeamPlan;
+bool teamPlan(FR *fr, const FRState *s, int trainer, TeamPlan *out); /* before the fight: the party as it stands against
+                                                                        their team; returns ready */
+/* Mid-fight (or for tests): both sides as battlers; out0, out1: who's out on each side (-1: none; theirs next is then the
+   AI's pick). mode: TEAM_FREE, anyone of ours can come in without being hit (theirs just fainted, or ours did); TEAM_SWITCH,
+   the one out stays or someone else comes in and takes their hit; TEAM_STAY, the one out stays. lead and answer are
+   indexes into ours. */
+enum { TEAM_FREE, TEAM_SWITCH, TEAM_STAY };
+void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, TeamPlan *out);
+void teamBattler(FR *fr, const FRMon *mon, FRBattler *out); /* a party Pokémon as a battler: its own stats, HP, PP, status */
+
 /* margin: levels past the one it would just win at (a lesson from a loss). */
 bool teamPick(FR *fr, int trainer, int margin, TeamPick *out);
 int teamCandidates(FR *fr, int trainer, int margin, bool boxes, TeamPick *out, int max); /* everyone in the party (and,

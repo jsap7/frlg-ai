@@ -337,7 +337,17 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
     worldLeague = true;
     frRun(fr, 0, delay);
     int foe = opponent(fr, e), heals = itemsHeld(fr, HEAL_ITEMS, 5), revives = itemsHeld(fr, REVIVES, 2);
-    if (e->kind == RIVAL) { /* its scene, as stepping on the trigger starts it */
+    if (e->kind == RIVAL) { /* its scene, as stepping on the trigger starts it, with the plan's opener first (as the bot
+                               puts it before it steps on one: see bot.c's open) */
+        FRState s;
+        TeamPlan plan;
+        frState(fr, &s);
+        teamPlan(fr, &s, foe, &plan);
+        uint32_t party = frSym(fr, "gPlayerParty");
+        for (int i = 0; i < 100 && plan.lead > 0; i++) {
+            uint32_t a = frRead(fr, party + i, 1), z = frRead(fr, party + 100 * plan.lead + i, 1);
+            frWrite(fr, party + i, z, 1), frWrite(fr, party + 100 * plan.lead + i, a, 1);
+        }
         char script[96];
         snprintf(script, sizeof script, "%s%s", e->map, e->target);
         runScript(fr, frSym(fr, script));
