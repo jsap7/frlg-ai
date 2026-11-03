@@ -160,38 +160,51 @@ salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breed
 
 ## Trading
 
-Real link-cable trades between runs work in the fleet, emulated end to end, Cable Club and all. A run trades when its
-Pokédex plan says a trade is the way to a species now, and the plan leaves every trade for after the League (`dex.c`:
-"by trading it: another run, after the League"), so no run trades before it's the Champion.
+Real link-cable trades between runs work in the fleet, emulated end to end, Cable Club and all, during the story as well
+as after it (the user's call). A run trades for a party member that trading evolves (Kadabra, Machoke, Graveler,
+Haunter: back evolved, for the team), or for what its Pokédex plan says to get by trade, when it and a partner are both
+near a Cable Club.
 
 **Loans, not swaps.** Each trade is two: the pair trade, then trade back. Each gets its own Pokémon back, evolved if
 trading evolves it, and each Pokédex keeps what it had in hand (the other's, and the evolution). Nothing's lost, no team
 is broken up, and nothing disobeys: obedience only matters for another trainer's Pokémon in battle, and none stays.
 
+**What the plan opens** (`dex.c`): a trade evolution once there's a Pokédex (the Cable Club wants one); the rest of a
+choice once it's made (the other starters: another run of this game lends one); and the other game's species this game
+can't get at all (its exclusives). What this game can get itself, even later or rare, still waits for the League as
+before: both games would otherwise wait on each other for it (Chansey, the legendaries) and neither would ever catch it.
+A trade evolution needing a held item (Onix, Scyther...) waits too: what it becomes is past Mew.
+
 **How the fleet does it** (`src/fleet.c`, the "Trades" part):
-1. *Cards.* Every 5 seconds each run's own thread notes what it could trade: open or not (playing, a Pokédex and two in
-   the party, not in the League's rooms or the Safari Zone), its party (national numbers; what trading evolves each into,
-   unless it holds an Everstone; whether it can go: not an egg, not the party's last one able to fight), its Pokédex,
-   and its plan's wants by trade (`DEX_GET` by `DEX_VERSION`, `DEX_RUN`, or an evolution by trading).
-2. *The match.* Every 10 seconds with none on, any thread scores every pair of open runs and every pair of their party:
-   the species new to each Pokédex, 3 for a want and 1 for any other. At least one want is needed, so trades come from
-   the plans. Nothing past Mew goes unless both have the National Pokédex. One trade at a time; the lower index leads.
+1. *Cards.* Every 5 game seconds each run's own thread notes what it could trade: open or not (playing, a Pokédex and
+   two in the party, not in the League's rooms or the Safari Zone); near or not (a Pokémon Center's 2F within three
+   doors, free to walk, not in a battle, a scene or a gym); rested or not (its last trade 30 game minutes ago); its party
+   (national numbers; what trading evolves each into, unless it holds an Everstone; whether it can go: not an egg, not
+   the party's last one able to fight); its Pokédex; and its plan's wants by trade (`DEX_GET` by `DEX_VERSION`,
+   `DEX_RUN`, or an evolution by trading).
+2. *The match.* Each time a card's renewed with none on, the fleet scores every pair of open, near runs and every pair
+   of their party: 5 for each party member that comes back evolved, 3 for a species new to a Pokédex that its plan
+   wants, 1 for any other new one. It takes an evolution or a want; without an evolution both must be rested. Nothing
+   past Mew goes unless both have the National Pokédex. One trade at a time; the lower index leads.
 3. *To the Cable Club.* `botTrade` gives each bot the goal: the nearest Pokémon Center's 2F (every one has the same
    layout, and their stairs are in `world.c`'s graph; the Indigo Plateau's too), planning afresh (doors given up on for
-   its last goal, and its watchdogs' clocks). There it waits (`Bot.tradeReady`), which isn't counted as stuck. The
-   fleet follows what it lends by personality, so a party reordered on the way is fine.
-4. *The handoff.* Once there, the other run parks: its thread keeps off its game (`lentOut`). When the leader's there
-   too, its thread saves both (`trade-NN.state` in the saves folder) and runs the pair (`runPair`): `tradeOpen` plugs
-   the cable in, `tradeRun` steps both at the fleet's speed (and pauses with it), each screen and goal is published
-   ("Trading KADABRA with run 2: choosing"), the stats recorder sees every frame of both, and `tradeClose` unplugs. Both
-   bots plan afresh (`botTraded`), and both save straight away.
-5. *Failure.* A link error, a stuck link, an attendant who won't link, 20 game minutes, or the fleet stopping: both
-   saves are loaded back, cartridges included, the feed says so, and neither tries again for half an hour. Called off
-   before linking (a run's game ended, no Cable Club within 20 game minutes, what it lends left its party): half an
-   hour, or a minute for the last (its card was stale).
-6. *Showing it.* `BOT_TRADE` ("TRADING"); the feed's `EVENT_TRADE`, one per run: "Traded with run 5: KADABRA came back as
-   ALAKAZAM, +3 in the Pokédex". What a trade brings isn't counted as catches; the stats recorder files whatever turns
-   up in the Trade Center as got by trade. `WIRE_VERSION` 10.
+   its last goal, and its watchdogs' clocks). The fleet follows what it lends by personality, so a party reordered on
+   the way is fine. 5 game minutes to get there.
+4. *Waiting.* Whoever's there first waits with its game running (`BOT_TRADE_WAIT`: not counted as stuck, counted in the
+   stats), 3 game minutes at most. Once both are there, the other parks: its thread keeps off its game (`lentOut`).
+5. *The pair.* The leader's thread saves both (`trade-NN.state` in the saves folder) and runs them (`runPair`):
+   `tradeOpen` plugs the cable in, `tradeRun` steps both at the fleet's speed (and pauses with it), each screen and goal
+   is published ("Trading KADABRA with run 2: choosing"), the stats recorder sees every frame of both, and `tradeClose`
+   unplugs. Both bots plan afresh (`botTraded`), and both save straight away.
+6. *Failure.* A link error, a stuck link, an attendant who won't link, 20 game minutes linked, or the fleet stopping:
+   both saves are loaded back, cartridges included, the feed says so, and neither tries again for half an hour. Called
+   off before linking (a run's game ended, no Cable Club in 5 game minutes, 3 minutes waited, what it lends left its
+   party): half an hour, or a minute for the last (its card was stale).
+7. *Showing it.* `BOT_TRADE` and `BOT_TRADE_WAIT` ("TRADING"); the feed's `EVENT_TRADE`, one per run: "Traded with run 5:
+   KADABRA came back as ALAKAZAM, +3 in the Pokédex". The stats' time by activity has both (the viewer's time bar a
+   Trade group; the bot panel a Trading row: time to and at the Cable Club, and how much was waiting; `statsdump` prints
+   them). What a trade brings isn't counted as catches; the stats recorder files whatever turns up in the Trade Center
+   as got by trade.
 
 **The driver** (`src/trade.c`, `trade.h`): `tradeOpen(leader, follower, leaderSlot, followerSlot, swaps)`, `tradeRun`,
 `tradeClose`, `tradeStage`, `tradeWhy`, `tradeDescribe`, `tradeFloor`. Each side is stepped from its own screen, the way
@@ -227,20 +240,38 @@ AA with ID 52750, every LeafGreen run AA with 52812) keep theirs till the restar
 **Timing.** A trade and back is about 11,200 linked frames (3 min 7 s of game time): 14.7 s on the M3 Pro alone, about
 35 s flat out with four other runs playing. Getting to a Cable Club is the bots' own time.
 
-**Tested** on copies of the mini's saves of 3 November, one made a Champion (`tools/bin/setflag save 0x82C save`, `LG=1`
-for LeafGreen) to open its trades:
+**Tested**, all on copies (never the mini's own saves):
 - `tools/bin/trade` (two saves on a 2F, `swaps` 2): run 3's Kadabra and run 6's Haunter there and back give each its own
   Alakazam and Gengar, Pokédexes 69 → 71 and 60 → 62.
-- `tools/bin/fleetrun` (the fleet headless, six runs flat out): with run 3 the Champion, run 2's Graveler and run 3's
-  Machoke (both FireRed) came back as Golem and Machamp, +3 each, about a minute from the start. With run 5
-  (LeafGreen) the Champion, run 2's Graveler and run 5's Kadabra came back as Golem and Alakazam, each with its own
-  trainer, +3 each; then run 3's Machoke and run 5's Blastoise. The saves, the cartridges and the stats agree.
-- Cut 5 and 22 seconds into the link (`fleetrun ... cut22`): both games back as they were, cartridges included. With no
-  Champion, nothing is lined up.
+- `tools/bin/fleetrun` (the fleet headless, six runs flat out) on the mini's saves of 3 November, during the story: run
+  1's Haunter, run 2's Graveler and run 3's Machoke came back as Gengar, Golem and Machamp within four minutes, waits
+  of 27 to 89 game seconds in all. (Before story trades, with a run made the Champion by `tools/bin/setflag save 0x82C`:
+  Graveler, Machoke, Kadabra and Blastoise lent and back, FireRed and LeafGreen, each with its own trainer.)
+- Six new games from power-on (RED, FIRE, ASH, GREEN, LEAF, GARY; six trainer IDs), 45 minutes flat out to about 10
+  game hours (around Viridian Forest and Mt. Moon): 10 trades, the other starters and Pokémon either Pokédex lacked,
+  lent and back. None of them reached an Abra, Machop, Geodude or Gastly in that time, so three were given a Kadabra, a
+  Machoke and a Graveler on copies (a scratch tool rewriting the species): run 5's Machoke and run 3's Kadabra came back
+  as Machamp and Alakazam, among five trades, no failures.
+- Stopping the fleet: with a run waiting at a Cable Club (`fleetrun ... wait`), three times, exits in 7 to 8 seconds
+  with the trade called off; 5, 8 and 22 seconds into a linked trade (`cut5`, `cut8`, `cut22`), both games back as they
+  were, cartridges included.
+
+**Found and fixed on the way.**
+- Stopping the fleet mid-trade hung (`fleetStop` never returned) when a parked run's partner had already exited. Now
+  every run calls its trade off when the fleet stops, and `runPair` checks under the lock that it's still on before
+  linking; one already linked puts both back first.
+- After the trade back, an A meant for the last message could land on the trade menu as it came back, picking slot 0
+  for a third swap (one run kept the other's Pokémon), or leave both pressing A into the menu till the 20 minutes ran
+  out. Now a pick is only confirmed for the slot that side means to trade, nothing's pressed while the menu's being
+  built, and the fleet checks each got its own back (or loads both saves back).
+- A link error right after the first swap, in the save that ends a trade (the game's `CheckErrorStatus`), once in about
+  ten trades: it's the two games' timing (the same pair a frame apart goes through every time), so `runPair` puts both
+  back, moves the leader on a frame or two, and tries again, twice at most.
 
 **Tools.** `tools/bin/trade leader.state follower.state slot slot leader-out.state follower-out.state [swaps]` (`show`:
 parties and trainers; `reload`: what the cartridge's own save holds). `tools/bin/fleetrun folder [runs] [seconds]
-[trade|cutN]`: the fleet headless from a folder of copies (never the mini's own), its log, goals and feed.
+[trade|cutN|wait]`: the fleet headless from a folder of copies (never the mini's own), its log, goals and feed; `trade`
+stops after a trade, `cutN` N seconds into a linked one, `wait` as soon as a run waits at a Cable Club.
 
 **What's left, and what to watch.**
 - Only loans. A trade where a Pokémon stays (the bank; a team that wants another game's Pokémon) needs obedience (a
@@ -248,8 +279,11 @@ parties and trainers; `reload`: what the cartridge's own save holds). `tools/bin
   the PC.
 - Party only: a Pokémon in the PC isn't fetched for a trade. One trade a visit, and one at a time; two pairs could trade
   at once on two threads (links are independent), untried.
-- Trade evolutions wait for the League with every other trade. They'd help the teams (Alakazam, Gengar, Golem,
-  Machamp); trading earlier is one rule in `dex.c`.
+- Two runs both near a Cable Club at once is the gate: in a test of new games, trades came often while they were all
+  around Viridian and stopped once they'd spread out (Mt. Moon, Route 4). Three doors is the reach; widening it trades
+  more often at the cost of longer walks.
+- Only party members count: a Kadabra in the PC isn't fetched to be evolved. The team plan (track C) doesn't yet know a
+  Kadabra will come back an Alakazam; the fleet just does it.
 - The stats record keeps a borrowed Pokémon among the game's Pokémon, so a game's "top" can be one it only borrowed
   (stats.c's summary, track A).
 - Never step a linked game with `frRun` or `frTap`, or load a save into one: only `trade.c` steps them.
