@@ -72,6 +72,8 @@ typedef struct {
     long tradeSince;    /* its frames when its part in one began: 5 game minutes to get to a Cable Club, */
     long waitFrom;      /* ...when it got there: 3 more to wait for the other (0: not there) */
     long tradedAt;      /* ...and when its last one was done (0: none yet) */
+    void *battleSave;   /* the game as its latest battle began (in memory): written out if that battle's lost, to replay */
+    size_t battleSize;
 } Run;
 
 typedef struct { /* a fleet on another Mac, as seen from here */
@@ -414,7 +416,11 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         if (r->bot.blackedOut && now() - r->endedAt > 3) newGame(f, r, index);
         return;
     }
-    for (int i = 0; i < frames && !r->bot.done; i++) frRun(r->fr, botStep(&r->bot, r->fr), 1), statsFrame(&r->rec, r->fr, &r->bot);
+    for (int i = 0; i < frames && !r->bot.done; i++) {
+        bool was = r->bot.inBattle;
+        frRun(r->fr, botStep(&r->bot, r->fr), 1), statsFrame(&r->rec, r->fr, &r->bot);
+        if (r->bot.inBattle && !was) free(r->battleSave), r->battleSave = frStateBytes(r->fr, &r->battleSize);
+    }
     if (r->bot.stuck != r->stuckSeen) { /* stuck (it repairs itself): say where, and keep a save to replay it from */
         r->stuckSeen = r->bot.stuck;
         FRState s;
@@ -437,6 +443,11 @@ static void play(Fleet *f, Run *r, int index, int frames) {
             printf("Run %d (%s, %s) blacked out against %s on %s, %d badges; team:", index + 1, GAMES[r->game].name, botStarterName(r->starter),
                    r->bot.foe, frMapLabel(r->fr, s.mapGroup, s.mapNum), __builtin_popcount(s.badges));
             for (int i = 0; i < s.partyCount; i++) printf(" %s %d", s.party[i].species, s.party[i].level);
+            char path[256];
+            FILE *out = NULL;
+            snprintf(path, sizeof path, "%s/blackout-%02d-%d.state", f->saves[0] ? f->saves : "states/fleet", index + 1, r->attempt);
+            if (r->battleSave && (out = fopen(path, "wb"))) /* the lost battle from its start, to replay */
+                printf("; that battle saved from its start as %s", fwrite(r->battleSave, 1, r->battleSize, out) == r->battleSize ? path : "(failed)"), fclose(out);
             printf("\n");
             event(f, index, EVENT_BLACKOUT, 0, "Blacked out · starting over");
             char place[64];

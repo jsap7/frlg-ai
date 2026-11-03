@@ -1311,6 +1311,18 @@ bool frSaveState(FR *fr, const char *path) {
     return ok;
 }
 
+void *frStateBytes(FR *fr, size_t *size) {
+    struct VFile *vf = VFileMemChunk(NULL, 0);
+    if (!vf) return NULL;
+    void *data = NULL;
+    if (mCoreSaveStateNamed(fr->core, vf, SAVESTATE_SAVEDATA | SAVESTATE_RTC) && (*size = vf->size(vf)) && (data = malloc(*size))) {
+        vf->seek(vf, 0, SEEK_SET);
+        if (vf->read(vf, data, *size) != (ssize_t)*size) free(data), data = NULL;
+    }
+    vf->close(vf);
+    return data;
+}
+
 bool frLoadState(FR *fr, const char *path) {
     struct VFile *vf = VFileOpen(path, O_RDONLY);
     if (!vf) return false;

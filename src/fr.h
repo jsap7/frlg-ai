@@ -2,6 +2,7 @@
 // Reads the game's memory by symbol name (data/pokefirered.sym, from the pret/pokefirered decomp).
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Buttons, as bits for frRun. */
@@ -318,6 +319,8 @@ struct mCore *frCore(FR *fr);                     /* its mGBA core, for joining 
 void frRan(FR *fr, int frames);                   /* ...and frames it ran that way, for frFrames */
 bool frSaveState(FR *fr, const char *path);
 bool frLoadState(FR *fr, const char *path);
+void *frStateBytes(FR *fr, size_t *size);        /* a save's bytes, kept in memory (free them); written out as they are,
+                                                     they load like any save */
 bool frScreenshot(FR *fr, const char *path);      /* PNG */
 
 /* An animated GIF of the screen, one frame per frGifAdd. */
