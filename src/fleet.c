@@ -652,6 +652,10 @@ again:;
     if (!why && state != TRADE_DONE) why = strcpy(failed, tradeWhy(x)); /* (kept past tradeClose) */
     long frames = x ? tradeFrames(x) : 0;
     tradeClose(x);
+    for (int i = 0; i < 2 && !why && x; i++) { /* there and back: each has its own in that slot again, or it's all put back */
+        FRMonData back;
+        if (!frPartyData(runs[i]->fr, slot[i], &back) || back.personality != sent[i].personality) why = strcpy(failed, "not everyone came back");
+    }
     if (why && x && strstr(why, "link") && !f->stopping && tries < 2) { /* a link error is the two games' timing (the same pair a
                                                        frame apart goes through): both back, the leader a frame or two on, again */
         for (int i = 0; i < 2; i++) frLoadState(runs[i]->fr, saved[i]);

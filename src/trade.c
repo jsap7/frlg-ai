@@ -179,12 +179,15 @@ static uint32_t step(Side *s) {
             int d = menuStep(fr, menu, cursor, want);
             return d >= 0 ? press(s, KEY[d], 4, 8) : press(s, FR_A, 4, 12);
         }
-        if (cb == CB_SELECTED_MON) { /* SUMMARY, TRADE */
+        if (cb == CB_SELECTED_MON) { /* SUMMARY, TRADE: only for the one it means to trade (an A meant for a message can land
+                                        on the menu as it comes back, picking whoever the cursor's on): else back out */
             int row, rows;
             frMenuCursor(fr, &row, &rows);
+            if (cursor != want || want == 12) return press(s, FR_B, 4, 12);
             return press(s, row == 1 ? FR_A : FR_DOWN, 4, 12);
         }
-        if (cb == CB_CONFIRM_TRADE_PROMPT || cb == CB_CANCEL_TRADE_PROMPT) return press(s, FR_A, 4, 12); /* YES */
+        if (cb == CB_CANCEL_TRADE_PROMPT) return press(s, want == 12 ? FR_A : FR_B, 4, 12); /* "Cancel trading?" YES, if done */
+        if (cb == CB_CONFIRM_TRADE_PROMPT) return press(s, FR_A, 4, 12); /* YES */
         if (cb == CB_HANDLE_TRADE_CANCELED) return press(s, FR_A, 4, 12);
         return press(s, 0, 1, 0);
     }
@@ -193,6 +196,8 @@ static uint32_t step(Side *s) {
             s->done++;
             return s->phase = MENU, 0;
         }
+        if (screen(fr, "CB2_FreeTradeAnim") || screen(fr, "CB2_StartCreateTradeMenu") || screen(fr, "CB2_CreateTradeMenu"))
+            return press(s, 0, 1, 0); /* the menu's coming back: nothing to press, nothing to land on it */
         int evo = findTask(fr, "Task_TradeEvolutionScene");
         if (evo >= 0 && taskData(fr, evo, 0) == 20 /* T_EVOSTATE_REPLACE_MOVE */ && taskData(fr, evo, 6) == 4 /* HANDLE_YES_NO */)
             return press(s, taskData(fr, evo, 7) == 5 /* "Delete a move?" */ ? FR_B : FR_A, 4, 12); /* no, then stop learning it */
@@ -200,6 +205,7 @@ static uint32_t step(Side *s) {
     }
     case LEAVE: /* the leader walks out the door (a south arrow), and both go: "Terminate the link?" YES */
         if (!inRoom) return s->phase = BACK, 0;
+        if (screen(fr, "CB2_TradeMenu")) return s->phase = MENU, 0; /* (back in the menu after all: CANCEL first) */
         if (s->id == 0 && free) {
             int d = firstStep(fr, 5, 8);
             return press(s, d >= 0 ? KEY[d] : FR_DOWN, 16, 0);
