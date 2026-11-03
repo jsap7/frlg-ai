@@ -515,8 +515,12 @@ static int battle(Bot *b, FR *fr) {
         int weaken = -1;
         for (int i = 0; i < 4; i++)
             if (b->moveScore[i] > 0 && b->moveScore[i] / 0.925 < foe->hp && (weaken < 0 || b->moveScore[i] > b->moveScore[weaken])) weaken = i;
+        /* One that only knows Teleport (Abra) leaves on its first turn: a ball goes before any move, so it's now or never. */
+        bool flees = true;
+        for (int i = 0; i < 4; i++)
+            if (foe->moves[i] && strcmp(foe->moveNames[i], "TELEPORT")) flees = false;
         b->activity = BOT_CATCHING;
-        if (weaken < 0 || foe->hp * 3 <= foe->maxHp || me->hp * 100 < me->maxHp * b->runAt) {
+        if (weaken < 0 || flees || foe->hp * 3 <= foe->maxHp || me->hp * 100 < me->maxHp * b->runAt) {
             b->throwing = true;
             because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
