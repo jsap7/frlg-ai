@@ -1,26 +1,71 @@
-// team.h: who should fight a trainer. Every Pokémon you have, in the party or the PC's open box, is played out against
-// their team level by level, to find the level each would win at; the pick is whoever needs the least EXP to get there.
+// team.h: the team against a trainer's. Their team is played out against the party, a duel at a time (teamPlan): who
+// answers each of theirs, whether the team's ready, and if not, who should train and how far (teamTrainee). Also how the
+// bot raises its Pokémon (which moves to keep, how they'd grow).
 #pragma once
 #include "fr.h"
 
 typedef struct {
     bool found;
     int partySlot, box, boxSlot; /* where it is: a party slot, or (partySlot -1) a box and its slot there */
-    int species, level, need;    /* what it is now, and the level it'd win at (plus the margin asked for) */
+    int species, level, need;    /* what it is now, and the level it's wanted at */
     uint32_t exp;                /* the EXP it still needs to get there */
     char name[13];
-    int leadNeed;                /* the party's lead, for comparison: the level it'd need, 0 if it can't win */
 } TeamPick;
 
-/* margin: levels past the one it would just win at (a lesson from a loss). */
-bool teamPick(FR *fr, int trainer, int margin, TeamPick *out);
-int teamCandidates(FR *fr, int trainer, int margin, bool boxes, TeamPick *out, int max); /* everyone in the party (and,
-                                                    boxes, the PC's open box): those who'd win by the EXP they need (found,
-                                                    need), then the rest */
+/* Team against team: theirs played out against ours, a duel at a time, HP and PP carried over, theirs coming out as the
+   game's AI sends them and ours as the plan answers them (see team.c). Ready: ours win, none of ours goes down, and each
+   answer still has TEAM_SPARE of its HP when its foe's down. */
+enum { TEAM_SPARE_PERCENT = 25 };
+#define TEAM_SPARE (TEAM_SPARE_PERCENT / 100.0)
+#define TOUGH_SPARE 0.5 /* ...or against one that beat an earlier run (a lesson), half its HP */
+typedef struct {
+    bool win, ready;
+    int lead;          /* who of ours to have out now (a party slot), -1 if none */
+    int answer[6];     /* for each of theirs (party slot): who of ours takes it down, -1 if none does */
+    double spare[6];   /* ...and the fraction of its HP it has left then */
+    double left[6];    /* ours: HP left at the end, a fraction (0: down) */
+    double margin;     /* the least HP (a fraction) an answer had left when its foe went down */
+    int fainted;       /* ours that go down */
+    double score;      /* 100 and up: a win, by who's left and their HP; under: how much of theirs went down */
+} TeamPlan;
+bool teamPlan(FR *fr, const FRState *s, int trainer, int cap, int lead, TeamPlan *out); /* before the fight: the party as it
+                                                 stands against their team (lead: that party slot goes out first, -1 for the
+                                                 plan's choice); returns ready. cap: see below */
+/* Mid-fight (or for tests): both sides as battlers; out0, out1: who's out on each side (-1: none; theirs next is then the
+   AI's pick). mode: TEAM_FREE, anyone of ours can come in without being hit (theirs just fainted, or ours did); TEAM_SWITCH,
+   the one out stays or someone else comes in and takes their hit; TEAM_STAY, the one out stays. lead and answer are
+   indexes into ours. cap: ours at that level or over count a third less for each of theirs they take down (their EXP
+   would take them past it), so others take them where they can; 101 for any fight that has to be won (a gym's). bag:
+   ours to heal with in this fight (HP each, 999 for all of it and a status; strongest first), or none. */
+enum { TEAM_FREE, TEAM_SWITCH, TEAM_STAY };
+void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, int cap,
+                     const int *bag, int bagCount, TeamPlan *out);
+void teamBattler(FR *fr, const FRMon *mon, FRBattler *out); /* a party Pokémon as a battler: its own stats, HP, PP, status */
+
+/* Who to train for a trainer's fight, and how far: of the party (as it'd stand healed), the one whose levels make the
+   team plan ready for the least EXP, each raised as the bot would (teamGrow) up to `cap`. found: someone does it (need:
+   the level; ready already: the lead, at its level); else partySlot is whoever comes closest, need as high as it goes. */
+bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, TeamPick *out); /* tough: a species of theirs that beat
+                                                                                         an earlier run (0: none) */
+int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap); /* of what we have, who'd beat that one of
+                                                    the trainer's (by species) one on one at the cap, best; -1 if no one */
+
+/* The six to take on: of what we have (the party, then the PC's boxes, as FRMon: species, level, moves), those that make
+   the strongest team against the trainers ahead (the next gym's leader, the rivals on the road there: up to 4) with
+   everyone raised to the cap (the team plans' scores, summed), one at a time after: keep (one being raised, -1 for none),
+   and someone who knows each of the field moves the way needs (hms). One of a species; the first inParty of have are the
+   party's, who win a tie. Returns how many (out: indexes into have). */
+int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, int keep,
+               int out[6]);
 
 /* A party Pokémon (by species, level and moves, its stats estimated) against a battler: its strongest hit per turn, on
    average, and (taken) the battler's against it. */
 double teamHit(FR *fr, int species, int level, const int moves[4], const FRBattler *foe, double *taken);
+
+/* Raising one a level at a time from `level` to `to`, as the bot would: it evolves when its level says so and takes new
+   moves by teamForget. Returns the species it ends as; moves are updated. */
+int teamGrow(FR *fr, int species, int level, int moves[4], int to);
+void teamWildMoves(FR *fr, int species, int level, int moves[4]); /* what one met wild knows: the last four it learned */
 
 /* Learning a fifth move: which of the four to forget for it, or -1 to pass on it. */
 int teamForget(FR *fr, int species, const int moves[4], int move);

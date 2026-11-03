@@ -37,4 +37,5 @@ bool worldCanSurf(FR *fr);                    /* ...and for Surf */
 bool worldCuttable(FR *fr, uint32_t script);  /* a Cut tree, and Cut to clear it: not in the way */
 void worldPretty(const char *label, char *out, size_t size); /* "PalletTown_ProfessorOaksLab" as "Pallet Town · Professor Oaks Lab" */
 bool worldElevator(FR *fr, int map); /* a map whose door goes to the floor picked on its panel (the Rocket Hideout's lift) */
+extern bool worldLeague; /* the Elite Four's rooms join up (tests only, until a team can win there) */
 int worldFloors(FR *fr, int elevator, int *maps, int max); /* the floors it goes to, as its panel lists them (by map number) */

@@ -16,7 +16,9 @@ typedef struct FR FR;
 typedef struct {
     char nickname[11], species[13];
     int speciesId, level, hp, maxHp;
-    int moves[4];
+    int moves[4], pp[4];
+    uint32_t status; /* as a battler's (frBattlerStatus): asleep in bits 0-2... */
+    int attack, defense, speed, spAttack, spDefense, ability;
 } FRMon;
 
 typedef struct {
@@ -178,9 +180,11 @@ bool frMonIcon(FR *fr, int species, int frame, uint32_t out[32 * 32]); /* its pa
                                                                           R, G, B, A bytes each, clear around it */
 
 /* Species and moves, from the ROM's tables. */
-typedef struct { int hp, attack, defense, speed, spAttack, spDefense, types[2], growth, catchRate, expYield; } FRSpecies; /* base
-                                                                                                                stats */
+typedef struct { int hp, attack, defense, speed, spAttack, spDefense, types[2], growth, catchRate, expYield, abilities[2]; } FRSpecies;
+                                                                                    /* base stats; one of the two abilities */
 bool frSpeciesInfo(FR *fr, int species, FRSpecies *out);
+enum { FR_WATER_ABSORB = 11, FR_VOLT_ABSORB = 10, FR_FLASH_FIRE = 18, FR_WONDER_GUARD = 25, FR_LEVITATE = 26, FR_THICK_FAT = 47 }; /* abilities */
+int frWeight(FR *fr, int species); /* the Pokédex's, in tenths of a kilogram (Low Kick hits heavier ones harder) */
 typedef struct { int effect, power, type, accuracy, pp; char name[13]; } FRMove;
 bool frMoveInfo(FR *fr, int move, FRMove *out);
 int frLearnset(FR *fr, int species, int moves[], int levels[], int max); /* what leveling up teaches it, in order */
@@ -205,8 +209,10 @@ typedef struct {
 int frWild(FR *fr, int group, int num, int habitat, FRWild *out, int max); /* species merged; 0 if none */
 
 /* A single battle, from memory. Battler 0 is yours, battler 1 the opponent's. */
-enum { FR_WATCHING, FR_CHOOSE_ACTION, FR_CHOOSE_MOVE, FR_LEARN_MOVE, FR_STOP_LEARNING, FR_CHOOSE_TARGET }; /* learning: "Make it
-                                                       forget another move?" and "Stop learning it?"; target: which foe (doubles) */
+enum { FR_WATCHING, FR_CHOOSE_ACTION, FR_CHOOSE_MOVE, FR_LEARN_MOVE, FR_STOP_LEARNING, FR_CHOOSE_TARGET, FR_YES_NO }; /* learning: "Make
+                                   it forget another move?" and "Stop learning it?"; target: which foe (doubles); YES / NO: a
+                                   trainer's about to send out the next ("Will RED change POKéMON?"), or yours fainted in a wild
+                                   battle ("Use next POKéMON?") */
 typedef struct {
     char name[11];
     int species, level, hp, maxHp, attack, defense, speed, spAttack, spDefense, types[2];
@@ -214,6 +220,8 @@ typedef struct {
     int moves[4], pp[4], power[4], moveType[4], accuracy[4];
     char moveNames[4][13];
     int disabled; /* a move Disable has shut off, 0 if none */
+    uint32_t status, status2; /* see frBattlerStatus; status2's bits 0-2: turns of confusion left */
+    int ability;              /* FR_LEVITATE...: the ones that make a move do nothing, or less */
 } FRBattler;
 typedef struct {
     bool active, trainer, doubles; /* doubles: mon[0] is whichever of yours is choosing, mon[1] the first of theirs standing */
@@ -225,6 +233,8 @@ typedef struct {
     int phase;                    /* what the game is waiting for: FR_CHOOSE_ACTION (FIGHT, BAG...), FR_CHOOSE_MOVE, or nothing */
     int actionCursor, moveCursor; /* 0 1 / 2 3, left to right then top to bottom */
     int outcome;                  /* 1 won, 2 lost, 0 not over */
+    int yesNoCursor, foeNext;     /* FR_YES_NO: its cursor (0 YES), and the party slot of theirs about to come out */
+    int turn;                     /* turns so far (gBattleResults.battleTurnCounter, a byte) */
     FRBattler mon[2];
     int partySlot, foeSlot;       /* yours: its party slot; and the foe's in its party (while the battle's party screen is
                                      open, the game keeps the party in that screen's order instead: the one out first) */

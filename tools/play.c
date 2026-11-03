@@ -1,0 +1,32 @@
+// play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party against
+// the level cap every 20000 frames, and how it ended; saves where it got to
+#include "bot.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    FR *fr = getenv("LG") ? frOpen("Pokemon - Leaf Green Version (U) (V1.1).gba", "data/pokeleafgreen_rev1.sym") : frOpen("1636 - Pokemon Fire Red (U)(Squirrels).gba", "data/pokefirered.sym");
+    if (argc < 3 || !frLoadState(fr, argv[1])) return 1;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    Bot b;
+    botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
+    char last[200] = "";
+    long frames = atol(argv[2]);
+    for (long f = 0; f < frames && !b.done; f++) {
+        frRun(fr, botStep(&b, fr), 1);
+        char line[200];
+        snprintf(line, sizeof line, "%s · %s", b.goal, b.why);
+        if (strncmp(line, last, 40) && !strstr(line, "Wait out") && !strstr(line, "Read on")) printf("%8ld %s\n", f, line), strcpy(last, line);
+        if (f % 20000 == 0) {
+            FRState s;
+            frState(fr, &s);
+            printf("%8ld [cap %d%s] badges %x on %s:", f, b.cap, b.capped ? ", all at it" : "", s.badges, frMapLabel(fr, s.mapGroup, s.mapNum));
+            for (int i = 0; i < s.partyCount; i++) printf(" %s %d", s.party[i].species, s.party[i].level);
+            printf("\n");
+        }
+    }
+    FRState s;
+    frState(fr, &s);
+    printf("END %s badges %x done %d blacked %d: %s\n", frMapLabel(fr, s.mapGroup, s.mapNum), s.badges, b.done, b.blackedOut, b.goal);
+    if (argc > 3) frSaveState(fr, argv[3]);
+}

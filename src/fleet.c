@@ -388,8 +388,7 @@ static void play(Fleet *f, Run *r, int index, int frames) {
             worldPretty(frMapLabel(r->fr, s.mapGroup, s.mapNum), place, sizeof place);
             r->stats.blackouts++;
             snprintf(r->stats.lastBlackout, sizeof r->stats.lastBlackout, "%s on %s", r->bot.foe[0] ? r->bot.foe : "wild Pokémon", place);
-            if (r->bot.trainerBattle) event(f, index, EVENT_LESSON, 0, "%s now trains %d levels more", botStarterName(r->starter), r->bot.trainBonus);
-            else event(f, index, EVENT_LESSON, 0, "%s now heals at %d%% HP", botStarterName(r->starter), r->bot.healAt);
+            event(f, index, EVENT_LESSON, 0, "%s: %s", botStarterName(r->starter), r->bot.lesson);
             statsEnd(&r->rec, r->fr, &r->bot, STATS_BLACKOUT);
         }
         statsSettle(&r->rec, r->fr);
