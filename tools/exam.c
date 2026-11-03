@@ -348,7 +348,6 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
         snprintf(t.foe, sizeof t.foe, "no save");
         return t;
     }
-    worldLeague = true;
     frRun(fr, 0, delay);
     int foe = opponent(fr, e), heals = itemsHeld(fr, HEAL_ITEMS, 5), revives = itemsHeld(fr, REVIVES, 2);
     FRState start;

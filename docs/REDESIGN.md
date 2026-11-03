@@ -80,9 +80,12 @@ in `src/fr.c`.
    fixed-damage moves (Night Shade, Seismic Toss), sleep and confusion, PP across the League gauntlet.
 3. Team plan: replace "can one Pokémon beat their whole team" (`team.c`) with a team-versus-team plan: an answer for
    each of theirs, played in order with HP carried over, switch-in hits and their items counted.
-4. The cap, choosing the six from the party and every PC box, a training rotation that spreads EXP (the one in
-   training leads; capped ones only come in to save it; trainers' EXP goes to whoever needs it; Exp. Share; Repels
-   when everyone's capped), and lessons reworked as above.
+4. The cap, choosing the six from the party and every PC box, a training rotation that spreads EXP without a grind
+   (before a gym, only whoever gets the team ready by the plan trains, and it has to knock things out itself: a Metapod
+   only leads and switches out for a share when nothing else will do; the road's trainers' EXP goes to the lowest
+   under the cap; capped ones only come in to save it; Exp. Share; Repels when everyone's capped), and lessons reworked
+   as above. The pace is measured from a new game: `BADGES=4 QUIET=1 tools/bin/play states/bedroom.state 3000000`
+   prints the frame each badge came at.
 
 **D. Pokédex planner and fishing.** A whole-game table built from the ROM: every encounter table (grass, caves,
 surfing, the three rods, Rock Smash), gifts, in-game trades, fossils, Game Corner prizes, evolutions of every kind,
@@ -284,8 +287,8 @@ stops after a trade, `cutN` N seconds into a linked one, `wait` as soon as a run
   more often at the cost of longer walks.
 - Only party members count: a Kadabra in the PC isn't fetched to be evolved. The team plan (track C) doesn't yet know a
   Kadabra will come back an Alakazam; the fleet just does it.
-- The stats record keeps a borrowed Pokémon among the game's Pokémon, so a game's "top" can be one it only borrowed
-  (stats.c's summary, track A).
+- The stats record keeps a borrowed Pokémon out of the game's own (track A: `statsTradeBegin`/`statsTradeEnd`, see
+  "Stats data"); a Pokémon that stays after a trade becomes its own, as a trade.
 - Never step a linked game with `frRun` or `frTap`, or load a save into one: only `trade.c` steps them.
 - The cartridge's own save after a trade continues somewhere odd (Vermilion, Route 23); the fleet never continues from it.
 
@@ -329,6 +332,15 @@ from the viewer). `STATS_PLAYING` otherwise. A blackout keeps track C's lesson f
 the trainer, theirs that did it, and what of ours would have answered it, 0 for nothing it had) and `endLesson`
 (`Bot.lesson`, in words; after wild ones, how much sooner the next game heals).
 
+**Link trades** (`trades[]`, `StatsTrade`). The fleet tells the recorder as the cable goes in (`statsTradeBegin`: the
+slot it lends, the other side's game id and slot) and how it ended (`statsTradeEnd`). In between, a Pokémon that
+isn't the game's own is borrowed: it never enters `mons[]` (so not its top level, a badge's team, its MVP), nor `party`
+or the moves its story marks look at; it's the trade's `got`. Its own Pokémon coming back is still its own, its
+evolution in `evolutions[]` and its species `GOT_EVOLVED`. What the trade registers in the Pokédex counts: a species
+first owned by borrowing it is `GOT_TRADE`, and the trade keeps how many it added (`dex`). A failed trade puts both
+games back as they were, and the record with them, kept only as a failed `trades[]` entry. One that stays once the
+trade's over is a trade for good (`kept`): its own from then, `GOT_TRADE`.
+
 **Scopes.**
 - GAME: `StatsGame` (everything) and `StatsSummary` (a game in short).
 - SPECIES: `StatsGame.species[national]` (`StatsSpecies`), per game; fleet-wide is every run's.
@@ -353,7 +365,7 @@ close calls and the end's foe use species ids (`frSpeciesName`, `frMonIcon`); `s
 - `fleetArchive(f, &list)`: every game kept, live ones included, as `StatsSummary`s by id (malloc'd: free it).
 - `fleetRecords(f, &fleet)`: `StatsFleet`.
 - Remote, each sends a request and returns the last reply: false (0) until one has come, so call again on the next
-  redraw. They ask at most once a second each. Wire (since version 7; 10 now): watch sends `G` (i32 run), `B` (i32 id), `A`;
+  redraw. They ask at most once a second each. Wire (since version 7; 12 now): watch sends `G` (i32 run), `B` (i32 id), `A`;
   serve answers `G` (run, zlib(`StatsGame`)), `B` (i32 id, zlib(`StatsGame`), empty if there's no such game), `A`
   (u32 count, zlib(`StatsSummary[n]`)), and pushes `K` (zlib(`StatsFleet`)) whenever it changes. A `StatsGame` is
   about 120 KB, 2-4 KB on the wire; `RunView` grows by one `StatsSummary` (about 300 bytes).
@@ -395,6 +407,7 @@ close calls and the end's foe use species ids (`frSpeciesName`, `frMonIcon`); `s
 | hover: identity; species · nickname · level · moves; met | `mons[].now` (`personality`, `otId`, ...); `metLocation`, `metLevel`, `ball` |
 | caught · throws · encounters; evolutions; battle record | `mons[].caught`, `throws`, `encounters`, `before`; `evolutions[]`; `battles`, `kos`, `fainted`, `damageDealt`, `damageTaken`, `exp` |
 | mvp_rank | derive: by `kos`, then `damageDealt` |
+| trades (link cable) | `trades[]` (`at`, the other side's `game` and `slot`, `result`, `lent`, `got`, `back` the species ours came back as, `dex` new in the Pokédex, `kept`, `frames`); `RunView.record.trades` the count done; the feed's `EVENT_TRADE` |
 
 `StatsGame` holds track D's `DexEntry`, so a change to it changes the record's layout: bump `STATS_VERSION`. Not
 recorded here: `lives_in` is the ROM's (above), and lessons themselves stay the lessons file. Games from before the recorder aren't

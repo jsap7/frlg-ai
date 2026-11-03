@@ -619,6 +619,7 @@ static void runPair(Fleet *f) {
         snprintf(names[i], sizeof names[i], "%s", sent[i].nickname);
         runs[i]->bot.activity = BOT_TRADE;
     }
+    for (int i = 0; i < 2 && !why; i++) statsTradeBegin(&runs[i]->rec, runs[i]->fr, slot[i], runs[!i]->rec.game.id, index[!i]);
     int tries = 0;
 again:;
     Trade *x = why ? NULL : tradeOpen(runs[0]->fr, runs[1]->fr, slot[0], slot[1], 2);
@@ -667,6 +668,7 @@ again:;
     for (int i = 0; i < 2; i++) {
         Run *r = runs[i];
         if (why && x) frLoadState(r->fr, saved[i]); /* (nothing to undo if it never linked) */
+        statsTradeEnd(&r->rec, r->fr, !x ? 0 : why ? 2 : 1); /* (its record goes back with it) */
         FRMonData back;
         uint8_t owned[49];
         frDexFlags(r->fr, owned, seen);

@@ -121,7 +121,8 @@ typedef struct {
     int healSpecies, healLevel; /* a Revive in battle: on which one */
     int forget;                 /* learning a move: which of the four to forget for it, -1 not to learn it */
     int moveTried, refused;     /* the move it picked this turn, and (bits) moves the game wouldn't take this turn */
-    bool running, cantRun;      /* it picked RUN; and that didn't work (Arena Trap, Mean Look, bad luck), so it fights */
+    bool running, cantRun;      /* it picked RUN; and that didn't work four times (Arena Trap, Mean Look), so it fights */
+    int runFails;               /* RUN tried and failed, this battle */
     int throws;                 /* Poké Balls thrown this battle: 8 and it stops (a ghost can't be caught) */
     char foe[48];               /* the last battle's: "RIVAL's CHARMANDER Lv 9", "wild ZUBAT Lv 8" (for the blackout log) */
     int foeSeen;                /* the foe out now (its party slot + 1): a trainer's next one allows another switch */
@@ -170,7 +171,7 @@ enum {
     EFFECT_SOLAR_BEAM = 151, EFFECT_SEMI_INVULNERABLE = 155, EFFECT_SOFTBOILED = 157, EFFECT_SPIT_UP = 161, EFFECT_FOCUS_PUNCH = 170,
     EFFECT_YAWN = 187, EFFECT_LOW_KICK = 196, EFFECT_DOUBLE_EDGE = 198
 };
-enum { TYPE_NORMAL = 0, TYPE_GROUND = 4, TYPE_FIRE = 10, TYPE_WATER = 11, TYPE_ELECTRIC = 13, TYPE_ICE = 15 };
+enum { TYPE_NORMAL = 0, TYPE_GROUND = 4, TYPE_MYSTERY = 9, TYPE_FIRE = 10, TYPE_WATER = 11, TYPE_ELECTRIC = 13, TYPE_ICE = 15 };
 double botExpectedDamage(FR *fr, const FRBattler *attacker, const FRBattler *defender, int move); /* on average, per turn */
 bool botExplodes(FR *fr, int move); /* Selfdestruct, Explosion: the user faints */
 
