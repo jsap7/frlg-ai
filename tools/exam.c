@@ -21,8 +21,9 @@
 enum { LEADER, RIVAL, LEAGUE };
 
 /* team: the line each member starts as (the starter's comes first), caught at Lv 5 unless "/level" says otherwise
-   (a gift); each is raised to the cap as the bot would (teamGrow). hms: taught as the story would, to whoever gives up
-   least for it (see bot.c's teach). The cap: the next leader's top level + 2; none after 8 badges. */
+   (a gift); each is raised to the cap as the bot would (teamGrow), or to "@level" ("STARTER@35": the starter's: a team
+   as the old bot raised them, one carry and filler). hms: taught as the story would, to whoever gives up least for it
+   (see bot.c's teach). The cap: the next leader's top level + 2; none after 8 badges. */
 typedef struct {
     const char *name, *story;  /* the exam, and the story step the bot's on (Bot.storyFrom) */
     int kind;
@@ -35,6 +36,9 @@ static const Exam EXAMS[] = {
     {"brock", "Pewter Gym · Brock", LEADER, "PewterCity_Gym", "_EventScript_Brock", 0, 16, "CATERPIE WEEDLE PIDGEY RATTATA MANKEY", "", "POTION 3"},
     {"misty", "Cerulean Gym · Misty", LEADER, "CeruleanCity_Gym", "_EventScript_Misty", 1, 23, "PIDGEY CATERPIE ABRA MANKEY PARAS", "", "POTION 5"},
     {"rival-cerulean", "Bill · the S.S. Ticket", RIVAL, "CeruleanCity", "_EventScript_RivalTriggerMid", 2, 26, "PIDGEY CATERPIE ABRA MANKEY PARAS", "", "POTION 5"},
+    {"carry-cerulean", "Bill · the S.S. Ticket", RIVAL, "CeruleanCity", "_EventScript_RivalTriggerMid", 2, 26, /* (run 2's blackout: Wartortle 35, the
+                                                                                                    rest Lv 2-7, healing that over-fired) */
+     "STARTER@35 BEEDRILL@13 BUTTERFREE@11 RATTATA@3 WEEDLE@6 PIDGEY@4", "", "POTION 5"},
     {"rival-ssanne", "S.S. Anne · HM01 Cut", RIVAL, "SSAnne_2F_Corridor", "_EventScript_RivalTriggerMid", 2, 26, "PIDGEY CATERPIE ABRA MANKEY DIGLETT", "", "SUPER POTION 5"},
     {"surge", "Vermilion Gym · Lt. Surge", LEADER, "VermilionCity_Gym", "_EventScript_LtSurge", 2, 26, "DIGLETT GEODUDE PIDGEY CATERPIE ABRA", "CUT", "SUPER POTION 5"},
     {"erika", "Celadon Gym · Erika", LEADER, "CeladonCity_Gym", "_EventScript_Erika", 3, 31, "PIDGEY SPEAROW CATERPIE DROWZEE DIGLETT", "CUT", "SUPER POTION 8 REVIVE 2"},
@@ -268,14 +272,23 @@ static bool build(const Exam *e, int starter) {
     int count = 0, species[6], levels[6], moves[6][4];
     char words[160];
     snprintf(words, sizeof words, "%s", e->team);
+    int to[6] = {e->level - under};
     species[count] = STARTERS[starter], levels[count++] = 5;
     for (char *w = strtok(words, " "); w && count < 6; w = strtok(NULL, " ")) {
-        char *at = strchr(w, '/');
+        char *at = strchr(w, '/'), *fixed = strchr(w, '@');
+        if (fixed) *fixed++ = 0;
         if (at) *at++ = 0;
+        if (!strcmp(w, "STARTER")) {
+            to[0] = fixed ? atoi(fixed) : to[0];
+            continue;
+        }
         if (!(species[count] = speciesNamed(fr, w))) return fprintf(stderr, "%s: no species %s\n", e->name, w), false;
-        levels[count++] = at ? atoi(at) : 5;
+        to[count] = fixed ? atoi(fixed) : e->level - under;
+        levels[count] = at ? atoi(at) : to[count] < 5 ? to[count] : 5;
+        count++;
     }
-    for (int i = 0, level = e->level - under; i < count; i++) {
+    for (int i = 0; i < count; i++) {
+        int level = to[i];
         teamWildMoves(fr, species[i], levels[i], moves[i]);
         species[i] = teamGrow(fr, species[i], levels[i], moves[i], level > levels[i] ? level : levels[i]);
         levels[i] = level > levels[i] ? level : levels[i];
