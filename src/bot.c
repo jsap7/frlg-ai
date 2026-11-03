@@ -1984,7 +1984,7 @@ static int decide(Bot *b, FR *fr) {
                                       walks it to the counter, linked) */
                 b->activity = BOT_TRADE;
                 if (labelEndsWith(fr, here, "_PokemonCenter_2F") && !s.locked) {
-                    b->tradeReady = true;
+                    b->tradeReady = true, b->activity = BOT_TRADE_WAIT;
                     snprintf(b->goal, sizeof b->goal, "%s: waiting at the Cable Club", b->tradeWhat);
                     return press(b, 0, 0, 1, "-");
                 }

@@ -90,8 +90,9 @@ int fleetArchive(Fleet *f, StatsSummary **out);
 bool fleetRecords(Fleet *f, StatsFleet *out);
 /* The feed is kept beside the saves (feed.bin), each slot's RunStats in run-NN.stats and every game's record in
    stats/game-NNNN.bin, so they outlast a restart. */
-/* Trades: two free runs trade by link cable when one's Pokédex plan says a trade is the way to a species now (the plan
-   leaves them for after the League): each lends a Pokémon from its party and gets it back, evolved if trading evolves
-   it, and each Pokédex gets the other's. One at a time; the two bots walk to a Pokémon Center's 2F, then the leader's
-   thread runs both games linked (trade.h) while the other's waits. Before linking both are saved (trade-NN.state);
-   any failure loads them back. */
+/* Trades: two free runs near a Cable Club trade by link cable, for a party member that trading evolves (Kadabra,
+   Machoke, Graveler, Haunter) or what a Pokédex plan says to get by trade (another game's own, the other starters): each
+   lends a Pokémon from its party and gets it back, evolved if trading evolves it, and each Pokédex gets the other's. One
+   at a time; the two bots walk to a Pokémon Center's 2F and wait there (5 game minutes to get there, 3 to wait), then
+   the leader's thread runs both games linked (trade.h) while the other's waits. Before linking both are saved
+   (trade-NN.state); any failure loads them back. */

@@ -243,7 +243,8 @@ static void build(FR *fr, DexTable *t) {
             uint32_t need = 0;
             if (method == 7 || method == 6) need |= param > 0 && param < 400 && items.any[param] ? items.need[param] : N(CHAMPION); /* a stone, or a held
                                                                                                                  item: where it's had */
-            if (method == 5 || method == 6) need |= N(CHAMPION); /* by trading it: another run, after the League */
+            if (method == 5) need |= N(POKEDEX); /* by trading it: another run, any time (the Cable Club wants a Pokédex) */
+            if (method == 6) need |= N(CHAMPION); /* ...holding an item: what it becomes is past Mew, for the National Pokédex */
             t->parent[into] = from;
             put(t, (DexSource){DEX_EVOLVE, method, 0, 0, method == 4 || method >= 8 ? param : 0, 0, into, from, param, -1, need});
         }
@@ -503,15 +504,20 @@ static void weigh(Weigh *x) {
         for (int pass = 0; pass < 2; pass++) /* up the families: evolving, then (after the trades) breeding, twice over for chains */
             for (int s = 1; s < DEX_SPECIES; s++) family(x, s, trades);
     }
-    for (int s = 1; s < DEX_SPECIES; s++) { /* the rest of a choice (the other starters): from another run of this game */
+    /* Other runs lend what this one can't get itself, any time it has a Pokédex (the Cable Club's): the rest of a choice
+       once it's made (the other starters), and the other game's own. What this game has some way to, even later or
+       rare, waits for the League as before: a trade that both games would wait on would never come. */
+    for (int s = 1; s < DEX_SPECIES; s++) {
+        bool own = x->best[s].ok;
         for (int i = 0; i < t->count; i++)
-            if (t->sources[i].species == s && t->sources[i].choice) {
-                Way w = {true, false, false, DEX_RUN, -1, 0, 0, 0, 0, 0, N(CHAMPION) & ~now->open, 400};
+            if (t->sources[i].species == s && t->sources[i].choice) { /* the rest of a choice: from another run of this game */
+                uint32_t need = now->taken[t->sources[i].choice] ? N(POKEDEX) : N(CHAMPION);
+                Way w = {true, false, false, DEX_RUN, -1, 0, 0, 0, 0, 0, need & ~now->open, 400};
                 if (better(&w, &x->best[s])) x->best[s] = w;
                 break;
             }
         if (x->other && x->otherAny[s]) { /* from the other game (rare there too, and someone there hunts it) */
-            Way w = {true, !x->otherSure[s], false, DEX_VERSION, -1, 0, 0, 0, 0, 0, N(CHAMPION) & ~now->open, 400};
+            Way w = {true, !x->otherSure[s], false, DEX_VERSION, -1, 0, 0, 0, 0, 0, (own ? N(CHAMPION) : N(POKEDEX)) & ~now->open, 400};
             if (better(&w, &x->best[s])) x->best[s] = w;
         }
     }

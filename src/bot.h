@@ -13,8 +13,9 @@ enum { BOT_GET_STARTER, BOT_BEAT_RIVAL, BOT_REACH_VIRIDIAN, BOT_DELIVER_PARCEL, 
    yet; BOT_BEAT_BROCK trains its lead and takes on the Pewter Gym; BOT_PLAY clears everything it can reach (item balls,
    trainers, Pokémon to catch) before each next gym, Brock then Misty */
 enum { BOT_STORY, BOT_TRAVEL, BOT_HUNT, BOT_TRAIN, BOT_HEAL, BOT_SHOP, BOT_GYM, BOT_BATTLE, BOT_CATCHING, BOT_SCENE, BOT_EVOLVE, BOT_ITEM, BOT_TRAINER,
-       BOT_TEAM, BOT_TRADE };
-/* what it's busy with, for showing */
+       BOT_TEAM, BOT_TRADE, BOT_TRADE_WAIT };
+/* what it's busy with, for showing (and the stats' time by activity; BOT_TRADE_WAIT: at a Cable Club, waiting for the
+   other run) */
 
 enum { BOT_MAX_PATH = 512 };
 
