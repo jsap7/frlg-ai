@@ -176,6 +176,26 @@ double teamHit(FR *fr, int species, int level, const int moves[4], const FRBattl
     return strongest(fr, &me, foe);
 }
 
+/* How far it can knock things out itself, raised as the bot would from `level` toward `to`: the highest level by which
+   its strongest hit still takes a foe of its level (50 in every base stat, of a type nothing's strong or weak against)
+   down in FIGHT_TURNS turns at most, at each level on the way. A Kakuna or Metapod with only Harden can't at all, nor a
+   Lv 15 Magikarp with Tackle; a Weedle only till it's a Kakuna. level - 1 if it can't now. */
+enum { FIGHT_TURNS = 6 };
+int teamFighting(FR *fr, int species, int level, const int moves[4], int to) {
+    int grown[4];
+    memcpy(grown, moves, sizeof grown);
+    for (int at = level; at <= to; at++) {
+        if (at > level) species = levelUp(fr, species, at, grown);
+        FRBattler me, foe = {.level = at, .types = {TYPE_MYSTERY, TYPE_MYSTERY}};
+        build(fr, species, at, 15, grown, &me);
+        foe.maxHp = foe.hp = 115 * at / 100 + at + 10;
+        foe.attack = foe.defense = foe.speed = foe.spAttack = foe.spDefense = 115 * at / 100 + 5;
+        for (int k = 0; k < 8; k++) foe.stages[k] = 6;
+        if (strongest(fr, &me, &foe) * FIGHT_TURNS < foe.hp) return at - 1;
+    }
+    return to;
+}
+
 double teamWorth(FR *fr, int species, int move) {
     FRSpecies sp;
     frSpeciesInfo(fr, species, &sp);
@@ -579,6 +599,20 @@ static bool readyAt(FR *fr, const FRState *s, int trainer, const FRBattler *thei
     return plan->ready && held;
 }
 
+bool teamWins(FR *fr, const FRState *s, int trainer, int tough) {
+    FRTrainerMon team[6];
+    FRBattler theirs[6], ours[6];
+    TeamPlan plan;
+    int slots[6], n, m = frTrainerTeam(fr, trainer, team);
+    for (int j = 0; j < m; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[j]);
+    healedParty(fr, s, -1, 0, ours, slots, &n);
+    if (!m || !n) return false;
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, &plan);
+    bool held = true;
+    for (int j = 0; j < m; j++) held &= theirs[j].species != tough || plan.spare[j] >= TOUGH_SPARE;
+    return plan.win && !plan.fainted && held;
+}
+
 bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, TeamPick *out) {
     FRTrainerMon team[6];
     FRBattler theirs[6];
@@ -591,29 +625,34 @@ bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, Team
     if (readyAt(fr, s, trainer, theirs, m, -1, 0, tough, &plan)) /* ready as it stands */
         return *out = (TeamPick){true, 0, 0, 0, s->party[0].speciesId, s->party[0].level, s->party[0].level, 0, ""}, memcpy(out->name, s->party[0].species, sizeof out->name), true;
     double best = -1;
-    for (int i = 0; i < s->partyCount; i++) { /* the least level that does it, by halves (more levels only help) */
-        const FRMon *mon = &s->party[i];
-        int lo = mon->level, hi = mon->level + MAX_CLIMB < cap ? mon->level + MAX_CLIMB : cap;
-        if (!mon->speciesId || hi <= lo) continue;
-        bool any = readyAt(fr, s, trainer, theirs, m, i, hi, tough, &plan);
-        if (!any && !out->found && (best < 0 || plan.score > best)) { /* no one does it yet: the one that comes closest */
-            best = plan.score;
-            *out = (TeamPick){false, i, 0, 0, mon->speciesId, mon->level, hi, 0, ""};
+    for (int pass = 0; pass < 2 && !out->found; pass++) /* those that train themselves, as far as they can; if none gets it
+                                                           there, those that lead and switch out for a share (a Metapod) */
+        for (int i = 0; i < s->partyCount; i++) { /* the least level that does it, by halves (more levels only help) */
+            const FRMon *mon = &s->party[i];
+            int lo = mon->level, hi = mon->level + MAX_CLIMB < cap ? mon->level + MAX_CLIMB : cap;
+            if (!mon->speciesId || hi <= lo) continue;
+            int fights = teamFighting(fr, mon->speciesId, lo, mon->moves, hi);
+            if (pass ? fights >= hi : (hi = fights) <= lo) continue;
+            bool any = readyAt(fr, s, trainer, theirs, m, i, hi, tough, &plan);
+            if (!any && !out->found && (best < 0 || plan.score > best)) { /* no one does it yet: the one that comes closest */
+                best = plan.score;
+                *out = (TeamPick){false, i, 0, 0, mon->speciesId, mon->level, hi, 0, ""};
+                memcpy(out->name, mon->species, sizeof out->name);
+            }
+            if (!any) continue;
+            while (hi - lo > 1) {
+                int mid = (lo + hi) / 2;
+                if (readyAt(fr, s, trainer, theirs, m, i, mid, tough, &plan)) hi = mid;
+                else lo = mid;
+            }
+            FRSpecies sp;
+            frSpeciesInfo(fr, mon->speciesId, &sp);
+            uint32_t exp = frExperience(fr, sp.growth, hi) - frExperience(fr, sp.growth, mon->level);
+            if (pass) exp *= 2; /* (half of each battle's) */
+            if (out->found && exp >= out->exp) continue;
+            *out = (TeamPick){true, i, 0, 0, mon->speciesId, mon->level, hi, exp, ""};
             memcpy(out->name, mon->species, sizeof out->name);
         }
-        if (!any) continue;
-        while (hi - lo > 1) {
-            int mid = (lo + hi) / 2;
-            if (readyAt(fr, s, trainer, theirs, m, i, mid, tough, &plan)) hi = mid;
-            else lo = mid;
-        }
-        FRSpecies sp;
-        frSpeciesInfo(fr, mon->speciesId, &sp);
-        uint32_t exp = frExperience(fr, sp.growth, hi) - frExperience(fr, sp.growth, mon->level);
-        if (out->found && exp >= out->exp) continue;
-        *out = (TeamPick){true, i, 0, 0, mon->speciesId, mon->level, hi, exp, ""};
-        memcpy(out->name, mon->species, sizeof out->name);
-    }
     if (!out->found) out->exp = 0;
     return out->found;
 }
