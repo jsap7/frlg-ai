@@ -320,6 +320,7 @@ void frTap(FR *fr, uint32_t keys) {
 long frFrames(FR *fr) { return fr->frames; }
 
 struct mCore *frCore(FR *fr) { return fr->core; }
+void frRan(FR *fr, int frames) { fr->frames += frames; }
 
 
 /* A Pokémon's data sits in four 12-byte substructures (G growth: species, then EXP at 4; A attacks: moves; E EVs; M
