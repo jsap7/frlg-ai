@@ -1,7 +1,8 @@
-// fleetrun saves-folder [runs] [seconds] [trade|cut[N]]: the fleet headless and flat out, as ./fr serve plays it, from the
+// fleetrun saves-folder [runs] [seconds] [trade|cut[N]|wait]: the fleet headless and flat out, as ./fr serve plays it, from the
 // saves in a folder (copies: never the mini's own) for a while. Prints the fleet's log, each run's goal now and then, and
 // the feed as it comes. trade: stops once a trade's done or failed; cut: stops the fleet 5 (or N) seconds into a linked trade
-// (which puts both games back as they were).
+// (which puts both games back as they were); wait: stops it as soon as a run waits at a Cable Club for the other (which
+// calls the trade off).
 #include "fleet.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@ int main(int argc, char **argv) {
     int runs = argc > 2 ? atoi(argv[2]) : 6, seconds = argc > 3 ? atoi(argv[3]) : 60;
     bool untilTrade = argc > 4 && !strcmp(argv[4], "trade"), cut = argc > 4 && !strncmp(argv[4], "cut", 3);
     int cutAfter = cut && argv[4][3] ? atoi(argv[4] + 3) : 5;
+    bool waitStop = argc > 4 && !strcmp(argv[4], "wait");
     int linkedAt = 0;
     char lessons[600];
     snprintf(lessons, sizeof lessons, "%s/lessons.txt", argv[1]);
@@ -39,6 +41,10 @@ int main(int argc, char **argv) {
             if (!strncmp(view.bot.goal, "Trading ", 8)) linkedAt = s, printf("%4ds run %d linked: %s\n", s, r + 1, view.bot.goal);
         }
         traded |= linkedAt && s - linkedAt >= cutAfter;
+        for (int r = 0; r < fleetCount(f) && waitStop && !traded; r++) {
+            fleetView(f, r, &view);
+            if (strstr(view.bot.goal, "waiting at the Cable Club")) traded = true, printf("%4ds run %d: %s; stopping\n", s, r + 1, view.bot.goal);
+        }
         if (s % 10 && !traded) continue;
         for (int r = 0; r < fleetCount(f); r++) {
             fleetView(f, r, &view);

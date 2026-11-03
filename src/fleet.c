@@ -534,15 +534,16 @@ static int worth(const Card *c, const int species[3], int *wanted) {
     return n;
 }
 
-/* Each time a card's renewed, with none on: the best trade there is between two open runs, both near a Cable Club. Each lends one
-   of its party and gets it back (so nothing's lost, nothing disobeys, no team's broken up). What it's worth: a party
-   member that comes back evolved (Kadabra, Machoke, Graveler, Haunter), 5 each, always worth a trip; the species new to
-   each Pokédex, the plan's wants 3 and any other 1. It takes an evolution or a want, so trades come from the team and
-   the plans; and without an evolution, both rested since their last. The rules: party only, no eggs, never a party's
-   last one able to fight, nothing past Mew unless both have the National Pokédex, and an Everstone means no evolution. */
+/* Each time a card's renewed, with none on: the best trade there is between two open runs, both near a Cable Club.
+   Each lends one of its party and gets it back (so nothing's lost, nothing disobeys, no team's broken up). What it's
+   worth: a party member that comes back evolved (Kadabra, Machoke, Graveler, Haunter), 5 each, always worth a trip; the
+   species new to each Pokédex, the plan's wants 3 and any other 1. It takes an evolution or a want, so trades come from
+   the team and the plans; and without an evolution, both rested since their last. The rules: party only, no eggs,
+   never a party's last one able to fight, nothing past Mew unless both have the National Pokédex, and an Everstone
+   means no evolution. */
 static void match(Fleet *f) {
     pthread_mutex_lock(&f->lock);
-    if (f->trade.state != SWAP_OFF) return (void)pthread_mutex_unlock(&f->lock);
+    if (f->trade.state != SWAP_OFF || f->stopping) return (void)pthread_mutex_unlock(&f->lock);
     int best = 0, pick[4] = {0};
     for (int i = 0; i < f->count; i++)
         for (int j = i + 1; j < f->count; j++) {
@@ -601,6 +602,8 @@ static void showTrade(Fleet *f, Run *r) {
    speed, their screens and goals kept current, and unlinked. Any failure, or the fleet stopping, loads the saves back. */
 static void runPair(Fleet *f) {
     pthread_mutex_lock(&f->lock);
+    if (f->trade.state != SWAP_ON || !f->trade.parked) return (void)pthread_mutex_unlock(&f->lock); /* called off (the fleet
+                                                                     stopping): the other may be saving its game already */
     f->trade.state = SWAP_LINKED;
     int index[2] = {f->trade.run[0], f->trade.run[1]}, slot[2] = {f->trade.slot[0], f->trade.slot[1]};
     pthread_mutex_unlock(&f->lock);
@@ -616,6 +619,8 @@ static void runPair(Fleet *f) {
         snprintf(names[i], sizeof names[i], "%s", sent[i].nickname);
         runs[i]->bot.activity = BOT_TRADE;
     }
+    int tries = 0;
+again:;
     Trade *x = why ? NULL : tradeOpen(runs[0]->fr, runs[1]->fr, slot[0], slot[1], 2);
     double last = now(), owed = 0, shown = 0;
     int state = x ? TRADE_GOING : TRADE_FAILED;
@@ -647,6 +652,14 @@ static void runPair(Fleet *f) {
     if (!why && state != TRADE_DONE) why = strcpy(failed, tradeWhy(x)); /* (kept past tradeClose) */
     long frames = x ? tradeFrames(x) : 0;
     tradeClose(x);
+    if (why && x && strstr(why, "link") && !f->stopping && tries < 2) { /* a link error is the two games' timing (the same pair a
+                                                       frame apart goes through): both back, the leader a frame or two on, again */
+        for (int i = 0; i < 2; i++) frLoadState(runs[i]->fr, saved[i]);
+        frRun(runs[0]->fr, 0, ++tries);
+        printf("Trade between runs %d and %d: %s; trying again\n", index[0] + 1, index[1] + 1, why);
+        why = NULL;
+        goto again;
+    }
     for (int i = 0; i < 2; i++) {
         Run *r = runs[i];
         if (why && x) frLoadState(r->fr, saved[i]); /* (nothing to undo if it never linked) */
@@ -764,6 +777,8 @@ static void *runLoop(void *arg) {
     double last = now(), owed = 0, published = 0;
     for (;;) {
         double t = now();
+        if (f->stopping) callOff(f, index, "the fleet stopped", 0); /* (parked, it frees itself; once linked, runPair puts both
+                                                                     back and does it) */
         if (lentOut(f, index)) { /* its game's with its trade's leader (runPair) for now */
             last = t;
             usleep(10000);
