@@ -116,28 +116,49 @@ int teamForget(FR *fr, int species, const int moves[4], int move) {
     return weakest >= 0 && worth(fr, moves[weakest], &sp) < gain ? weakest : -1;
 }
 
-/* The level it'd win at, climbing from where it is: it evolves when its level says so, and takes new moves as the bot
-   would (teamForget). 0 if not within MAX_CLIMB levels. */
-static int winsAt(FR *fr, int species, int level, const int known[4], const FRBattler *foes, int n, const int *potions, int potionCount) {
-    int moves[4], count = 0;
-    for (int k = 0; k < 4; k++)
-        if ((moves[k] = known[k])) count++;
-    for (int at = level; at <= level + MAX_CLIMB && at <= 100; at++) {
-        if (at > level) { /* level up: evolve, then learn what this level teaches */
-            int into, evolves = frEvolution(fr, species, &into);
-            if (evolves && at >= evolves) species = into;
-            int learn[64], levels[64], total = frLearnset(fr, species, learn, levels, 64);
-            for (int i = 0; i < total; i++) {
-                bool has = false;
-                for (int k = 0; k < count; k++) has |= moves[k] == learn[i];
-                if (levels[i] != at || has) continue;
-                if (count < 4) moves[count++] = learn[i];
-                else {
-                    int forget = teamForget(fr, species, moves, learn[i]);
-                    if (forget >= 0) moves[forget] = learn[i];
-                }
-            }
+/* Reaching level `at`: it evolves if its level says so, then learns what that level teaches (a free slot, else in place
+   of what teamForget picks). Returns the species it is now. */
+static int levelUp(FR *fr, int species, int at, int moves[4]) {
+    int into, evolves = frEvolution(fr, species, &into);
+    if (evolves && at >= evolves) species = into;
+    int learn[64], levels[64], total = frLearnset(fr, species, learn, levels, 64);
+    for (int i = 0; i < total; i++) {
+        bool has = false;
+        int free = -1;
+        for (int k = 0; k < 4; k++) has |= moves[k] == learn[i], free = free < 0 && !moves[k] ? k : free;
+        if (levels[i] != at || has) continue;
+        if (free >= 0) moves[free] = learn[i];
+        else {
+            int forget = teamForget(fr, species, moves, learn[i]);
+            if (forget >= 0) moves[forget] = learn[i];
         }
+    }
+    return species;
+}
+
+int teamGrow(FR *fr, int species, int level, int moves[4], int to) {
+    for (int at = level + 1; at <= to && at <= 100; at++) species = levelUp(fr, species, at, moves);
+    return species;
+}
+
+void teamWildMoves(FR *fr, int species, int level, int moves[4]) {
+    int learn[64], levels[64], total = frLearnset(fr, species, learn, levels, 64), known = 0;
+    memset(moves, 0, 4 * sizeof *moves);
+    for (int i = 0; i < total && levels[i] <= level; i++) {
+        bool has = false;
+        for (int k = 0; k < known; k++) has |= moves[k] == learn[i];
+        if (has) continue;
+        if (known == 4) memmove(moves, moves + 1, 3 * sizeof *moves), known = 3;
+        moves[known++] = learn[i];
+    }
+}
+
+/* The level it'd win at, climbing from where it is (see levelUp). 0 if not within MAX_CLIMB levels. */
+static int winsAt(FR *fr, int species, int level, const int known[4], const FRBattler *foes, int n, const int *potions, int potionCount) {
+    int moves[4];
+    memcpy(moves, known, sizeof moves);
+    for (int at = level; at <= level + MAX_CLIMB && at <= 100; at++) {
+        if (at > level) species = levelUp(fr, species, at, moves);
         if (wins(fr, species, at, moves, foes, n, potions, potionCount)) return at;
     }
     return 0;

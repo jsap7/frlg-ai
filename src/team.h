@@ -22,6 +22,11 @@ int teamCandidates(FR *fr, int trainer, int margin, bool boxes, TeamPick *out, i
    average, and (taken) the battler's against it. */
 double teamHit(FR *fr, int species, int level, const int moves[4], const FRBattler *foe, double *taken);
 
+/* Raising one a level at a time from `level` to `to`, as the bot would: it evolves when its level says so and takes new
+   moves by teamForget. Returns the species it ends as; moves are updated. */
+int teamGrow(FR *fr, int species, int level, int moves[4], int to);
+void teamWildMoves(FR *fr, int species, int level, int moves[4]); /* what one met wild knows: the last four it learned */
+
 /* Learning a fifth move: which of the four to forget for it, or -1 to pass on it. */
 int teamForget(FR *fr, int species, const int moves[4], int move);
 bool teamHM(int move); /* an HM move: the game won't let it be forgotten */

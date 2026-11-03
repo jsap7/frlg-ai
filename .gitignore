@@ -3,7 +3,7 @@
 *.sav
 
 # Saves, build output and the binary stay on each machine
-/states/
+/states
 /build
 /out/
 /fr
@@ -14,3 +14,6 @@
 
 .DS_Store
 /tools/bin/
+
+# The exams build their saves here (tools/exam.c)
+/exams/

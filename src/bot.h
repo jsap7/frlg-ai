@@ -52,7 +52,8 @@ typedef struct {
     int noWay;                       /* times it found no way to its next door, edge or object since reaching this map */
     long movedAt;                    /* the last frame it changed tile or map, or wasn't free to walk (a watchdog for loops) */
     int storyDone;                   /* story steps done when it last looked: more, and what it had given up on gets a retry */
-    bool rush;                       /* for tests: straight on with the story, leaving what's in reach */
+    bool rush;                       /* for tests: straight on with the story, leaving what's in reach, and into its fights
+                                        as the team stands (no training for them) */
     int movedMap, movedX, movedY;
     int repairs;                     /* times it started its plans over without getting off this map (see decide) */
     long progress, progressAt;       /* a sum that only grows (battles, catches, story steps, badges, levels), and

@@ -64,7 +64,9 @@ in `src/fr.c`.
 
 **C. Battles and teams** (the critical path, in order):
 1. Gym exams: saves in front of every leader, rival and the League, teams set to the cap, each fight replayed with
-   different timing (idle frames before it change the game's randomness) for a win rate.
+   different timing (idle frames before it change the game's randomness) for a win rate. `tools/mk.sh exam`, then
+   `tools/bin/exam` prints the table (`-u 4`: teams 4 levels under the cap, a harder tier; `-v brock 2 40`: one
+   trial out loud). Its saves build from `states/exams/base-fr.state` (a copy of run 3's, 8 badges); see its first line.
 2. Battle logic: lead with the plan's opener per fight; switch on matchups; items mid-fight (healing and status are
    in; Revives aren't); protect the only answer to their ace; later, status moves. Note what the sim misses today:
    fixed-damage moves (Night Shade, Seismic Toss), sleep and confusion, PP across the League gauntlet.

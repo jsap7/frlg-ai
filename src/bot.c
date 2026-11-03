@@ -1147,7 +1147,7 @@ static bool ambushReady(Bot *b, FR *fr, const FRState *s, int trainer) {
         b->ambushReady = readyAgainst(fr, s, trainer, b->trainBonus, &b->ambushNeed);
         b->ambushFor = trainer, b->ambushParty = party, b->ambushAt = frFrames(fr);
     }
-    return b->ambushReady || s->party[0].level >= b->ambushNeed;
+    return b->ambushReady || s->party[0].level >= b->ambushNeed || b->rush;
 }
 
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
@@ -1777,7 +1777,7 @@ static int decide(Bot *b, FR *fr) {
                     if (b->lowPP) because(b, "%s's attacks are nearly out of PP", lead->species);
                     else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
                     else because(b, "%s is down to %d%% HP", lead->species, leadHp);
-                } else if (lead->level < b->trainTo) {
+                } else if (lead->level < b->trainTo && !b->rush) { /* (tests: the fight as the team stands) */
                     hunt = train = true, depth = 4;
                     if (p->found) because(b, "%s would beat %s at Lv %d%s", lead->species, leader, b->trainTo, b->trainBonus ? " (with a lesson's levels)" : " (with 2 to spare)");
                     else if (b->trainBonus) because(b, "A lesson from earlier runs: Lv %d before %s", b->trainTo, STORY[step].name);

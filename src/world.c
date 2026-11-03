@@ -38,6 +38,7 @@ static _Thread_local World *worlds[4], *W; /* W: the run being planned for */
 static _Thread_local int worldCount;
 static _Thread_local struct { FR *fr; int map, area, exit; long until; } blocks[256]; /* ways out a run found shut, for a while */
 static _Thread_local int blockCount;
+bool worldLeague;
 static _Thread_local int keys[32], keyCount; /* flags the way depends on: an elevator panel's key, the Bicycle, the hide
                                                  flag of something lying across a road (Snorlax) */
 
@@ -356,10 +357,11 @@ static void link(FR *fr, int map) {
                         frLevels(q->level[dy * q->width + dx], q->level[y * q->width + x]))
                         doorLinks(p, i, to, areaAt(q, x, y)), landed = true;
                 }
-                /* (Walled in all round, as in the Elite Four's rooms, which shut their doorway on load and walk you
-                   in: left unlinked on purpose for now, so no run challenges the League until its team can win it.
-                   Linking the floor 2-3 tiles north is the fix: see run3-league-fixes.patch in the session notes.) */
-                (void)landed;
+                /* Walled in all round, as in the Elite Four's rooms, which shut their doorway on load and walk you
+                   in: the floor a few steps on. Only for tests (the exams) for now, so no run challenges the League
+                   until its team can win it. */
+                for (int k = 2; k <= 3 && !landed && worldLeague; k++)
+                    if (areaAt(q, dx, dy - k)) doorLinks(p, i, to, areaAt(q, dx, dy - k)), landed = true;
             }
             continue;
         }
