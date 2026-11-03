@@ -65,7 +65,7 @@ struct StatsWork {
     double fpsAt;
     uint64_t fpsFrames;
     bool resolved;      /* the ids below, looked up once */
-    int storyCount, storyItem[64], storyMove[64], hm[7], safariEntrance, prizeRoom;
+    int storyCount, storyItem[64], storyMove[64], hm[7], safariEntrance, prizeRoom, tradeRoom;
     uint32_t safariBalls, player;
     int wantedMap, wantedHabitat, wantedOwned, wanted[24], wantedCount; /* hunting: species still wanted where it is */
     uint32_t unpaired, unpairedAt; /* money spent on nothing that came, and when: what comes just after was bought with it */
@@ -183,6 +183,7 @@ static void resolve(StatsWork *w, FR *fr) {
     int g, n;
     w->safariEntrance = frFindMap(fr, "FuchsiaCity_SafariZone_Entrance", &g, &n) ? g << 8 | n : -1;
     w->prizeRoom = frFindMap(fr, "CeladonCity_GameCorner_PrizeRoom", &g, &n) ? g << 8 | n : -1;
+    w->tradeRoom = frFindMap(fr, "TradeCenter", &g, &n) ? g << 8 | n : -1; /* a link-cable trade (fleet.c) */
     w->safariBalls = frSym(fr, "gNumSafariBalls");
     w->player = frTrainerIdNumber(fr);
 }
@@ -237,7 +238,7 @@ static Battle *recentBattle(StatsWork *w) { return w->battle.on ? &w->battle : w
 /* How a Pokémon came, that the battle didn't bring: by its own data. */
 static int howCame(StatsWork *w, int national, int otId, int metLevel) {
     if (w->frame - w->evolvedAt < RECENT) return GOT_EVOLVED;
-    if ((uint32_t)otId != w->player) return GOT_TRADE;
+    if ((uint32_t)otId != w->player || w->map == w->tradeRoom) return GOT_TRADE; /* (its own, traded back evolved) */
     if (metLevel == 0) return GOT_BRED;
     if (national == 138 || national == 140 || national == 142) return GOT_FOSSIL; /* Omanyte, Kabuto, Aerodactyl */
     if (w->map == w->prizeRoom) return GOT_PRIZE;
@@ -271,7 +272,7 @@ static void firstOwned(StatsGame *g, StatsWork *w, FR *fr, int national, StatsWh
             if (g->mons[i].before) sp->how = howCame(w, national, g->mons[i].now.otId, g->mons[i].metLevel);
             return;
         }
-    sp->how = w->frame - w->evolvedAt < RECENT ? GOT_EVOLVED : GOT_GIFT;
+    sp->how = w->frame - w->evolvedAt < RECENT ? GOT_EVOLVED : w->map == w->tradeRoom ? GOT_TRADE : GOT_GIFT;
     w->scanPC = true; /* it may have gone straight to the PC */
 }
 

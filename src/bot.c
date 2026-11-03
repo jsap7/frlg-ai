@@ -24,6 +24,25 @@ static const int DX[4] = {0, 0, -1, 1}, DY[4] = {1, -1, 0, 0};
 static const uint32_t KEY[4] = {FR_DOWN, FR_UP, FR_LEFT, FR_RIGHT};
 static const char *DIR[4] = {"down", "up", "left", "right"};
 
+void botTrade(Bot *b, FR *fr, const char *what) {
+    b->trade = true, b->tradeReady = false;
+    snprintf(b->tradeWhat, sizeof b->tradeWhat, "%s", what);
+    /* plans afresh, as a self-repair would: whatever it had given up on (a door, a tile) was for what it was doing; and
+       standing still for that (waiting at the Plateau) isn't standing still for this */
+    worldForget(fr);
+    memset(b->skipUntil, 0, sizeof b->skipUntil);
+    memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
+    b->avoidCount = b->noWay = b->repairs = 0, b->sticky = 0;
+    b->movedAt = b->progressAt = frFrames(fr);
+}
+
+void botTraded(Bot *b, FR *fr) {
+    b->trade = b->tradeReady = false;
+    b->movedAt = b->progressAt = frFrames(fr); /* the trade's minutes weren't time standing still */
+    b->todoAt = b->pickAt = b->sixAt = b->readyAt = b->openAt = -100000; /* what's in reach, and the team's plans: afresh */
+    b->hold = b->rest = 0;
+}
+
 const char *botStarterName(int starter) { return NAMES[starter]; }
 
 const char *botMissionName(int mission) { return (const char *[]){"starter", "rival", "viridian", "parcel", "catch", "brock", "play"}[mission]; }
@@ -1557,12 +1576,14 @@ static int decide(Bot *b, FR *fr) {
     /* Moved: off this map, or (unless it's walking the grass on purpose) more than 2 tiles from where it last counted as
        moving; going round and round in a few tiles (the spinning floor) is standing still. */
     int reach = b->activity == BOT_HUNT || b->activity == BOT_TRAIN ? 0 : 2;
-    if (s.battle || s.locked || !s.overworld || (s.mapGroup << 8 | s.mapNum) != b->movedMap || abs(s.x - b->movedX) + abs(s.y - b->movedY) > reach)
+    if (s.battle || s.locked || !s.overworld || (s.mapGroup << 8 | s.mapNum) != b->movedMap || abs(s.x - b->movedX) + abs(s.y - b->movedY) > reach ||
+        b->tradeReady) /* (waiting at the Cable Club for the other run isn't being stuck) */
         b->movedAt = frFrames(fr), b->movedMap = s.mapGroup << 8 | s.mapNum, b->movedX = s.x, b->movedY = s.y;
     long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges); /* only what can't go back: wins,
                                       not battles (crossing grass back and forth between two goals meets plenty, all run from) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
-    if (progress != b->progress || !s.partyCount) b->progress = progress, b->progressAt = frFrames(fr);
+    if (progress != b->progress || !s.partyCount || b->tradeReady) b->progress = progress, b->progressAt = frFrames(fr);
+    b->tradeReady = false; /* (until it's seen to be there, below) */
     if (frFrames(fr) - b->progressAt > 10 * 3600) { /* moving, maybe, but getting nowhere (two goals trading places, a
                                                        loop through doors): count it, and start its plans over */
         b->stuck++, b->progressAt = b->movedAt = frFrames(fr), b->repairs++;
@@ -1889,6 +1910,16 @@ static int decide(Bot *b, FR *fr) {
             bool swap = !hurt && !b->rush && gym >= 0 && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
+            } else if (b->trade) { /* a trade lined up: any Pokémon Center's 2F, where the fleet plugs in the cable (trade.c
+                                      walks it to the counter, linked) */
+                b->activity = BOT_TRADE;
+                if (labelEndsWith(fr, here, "_PokemonCenter_2F") && !s.locked) {
+                    b->tradeReady = true;
+                    snprintf(b->goal, sizeof b->goal, "%s: waiting at the Cable Club", b->tradeWhat);
+                    return press(b, 0, 0, 1, "-");
+                }
+                kindOf = "_PokemonCenter_2F", what = b->tradeWhat;
+                because(b, "Trades are at a Pokémon Center's Cable Club, upstairs");
             } else if (swap) { /* at a Pokémon Center: the six for the road (swapFor), one from the PC at a time */
                 b->teamOp = TEAM_FETCH, b->swapping = true;
                 kindOf = "_PokemonCenter_1F", pc = true;

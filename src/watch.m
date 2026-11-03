@@ -208,9 +208,9 @@ static void status(const RunView *v, BOOL card, NSString **label, unsigned *colo
         else *label = @"WILD BATTLE";
     } else {
         static NSString *labels[] = {@"STORY", @"TRAVELING", @"HUNTING", @"TRAINING", @"HEALING", @"SHOPPING", @"TO THE GYM", @"BATTLE", @"CATCHING", @"CUTSCENE",
-                                     @"EVOLVING", @"ITEM", @"TRAINER", @"TEAM"};
-        static const unsigned colors[] = {SOFT, BLUE, CYAN, AMBER, GREEN, GREEN, FLAME, FLAME, CYAN, SOFT, VIOLET, CYAN, FLAME, VIOLET};
-        int a = b->activity >= 0 && b->activity <= BOT_TEAM ? b->activity : BOT_TRAVEL;
+                                     @"EVOLVING", @"ITEM", @"TRAINER", @"TEAM", @"TRADING"};
+        static const unsigned colors[] = {SOFT, BLUE, CYAN, AMBER, GREEN, GREEN, FLAME, FLAME, CYAN, SOFT, VIOLET, CYAN, FLAME, VIOLET, GOLD};
+        int a = b->activity >= 0 && b->activity <= BOT_TRADE ? b->activity : BOT_TRAVEL;
         *label = labels[a], *color = colors[a];
     }
 }
@@ -1061,6 +1061,12 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
         }
     } else if (l->kind == EVENT_LESSON) head = @"LESSON", rest = l->text, headColor = LILAC, pic = 4, iconBg = 0x1E1830, sym = @"lightbulb";
     else if (l->kind == EVENT_RECORD) head = @"RECORD", rest = l->text, headColor = GOLD, pic = 4, iconBg = GOLD_BG, sym = @"trophy.fill";
+    else if (l->kind == EVENT_TRADE) { /* "Traded with run 4: KADABRA came back as ALAKAZAM, +2 in the Pokédex" */
+        NSRange colon = [l->text rangeOfString:@": "];
+        head = [l->text containsString:@" failed: "] ? @"TRADE FAILED" : @"TRADED", headColor = GOLD, rest = colon.location != NSNotFound ? [l->text substringFromIndex:NSMaxRange(colon)] : l->text;
+        sub = colon.location != NSNotFound ? [l->text substringToIndex:colon.location] : nil;
+        pic = l->species ? 1 : 4, iconBg = GOLD_BG, sym = @"arrow.left.arrow.right";
+    }
     else if (l->kind == EVENT_STUCK) {
         NSString *why = [l->text hasPrefix:@"Stuck, repairing: "] ? [l->text substringFromIndex:18] : l->text;
         head = l->count > 1 ? [NSString stringWithFormat:@"STUCK ×%d", l->count] : @"STUCK";
