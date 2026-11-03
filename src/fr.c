@@ -42,6 +42,7 @@ struct FR {
     uint32_t enemyParty, trainers, trainerClassNames, opponent, rng;
     uint32_t speciesInfo, learnsets, evolutions, experience, storage, startCursor, startCount, startOrder, menu, partyInternal;
     uint32_t boxArea, boxSlot, forgetCursor, menuTasks[16], listMenuTask, tmhm, moveToLearn, battleStruct, battlerParty, disableStructs;
+    uint32_t battleResults, attacker, failedToRun; /* the stats recorder's */
     int pc; /* the PC's behavior */
     int learnMoveOp, stopLearningOp; /* the battle script commands that ask about a new move */
     char typeNames[18][7];
@@ -264,6 +265,9 @@ FR *frOpen(const char *rom, const char *symbols) {
     fr->battleStruct = frSym(fr, "gBattleStruct");
     fr->battlerParty = frSym(fr, "gBattlerPartyIndexes");
     fr->disableStructs = frSym(fr, "gDisableStructs");
+    fr->battleResults = frSym(fr, "gBattleResults");
+    fr->attacker = frSym(fr, "gBattlerAttacker");
+    fr->failedToRun = frSym(fr, "BattleScript_PrintFailedToRunString");
     static const char *menuTasks[16] = {NULL, "Task_StartMenuHandleInput", "Task_HandleChooseMonInput", "Task_HandleSelectionMenuInput",
                                         "Task_MultichoiceMenu_HandleInput", "Task_PCMainMenu", "Task_PokeStorageMain", "Task_OnSelectedMon",
                                         "Task_DepositMenu", "Task_OnBPressed", "Task_InputHandler_SelectOrForgetMove", "Task_BagMenu_HandleInput",
@@ -1299,4 +1303,146 @@ bool frGifClose(FRGif *g) {
     free(g->path);
     free(g);
     return ok;
+}
+
+/* For the stats recorder. */
+
+/* SaveBlock1.gameStats, at 0x1200: u32s, each XORed with the encryption key. */
+uint32_t frGameStat(FR *fr, int stat) {
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    return stat >= 0 && stat < 52 && inRAM(sb1) ? frRead(fr, sb1 + 0x1200 + 4 * stat, 4) ^ encryptionKey(fr) : 0;
+}
+
+int frMapNow(FR *fr, int *x, int *y) {
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    if (!inRAM(sb1)) return -1;
+    if (x) *x = (int16_t)frRead(fr, sb1, 2);
+    if (y) *y = (int16_t)frRead(fr, sb1 + 2, 2);
+    return frRead(fr, sb1 + 4, 1) << 8 | frRead(fr, sb1 + 5, 1);
+}
+
+int frScreen(FR *fr) {
+    uint32_t callback2 = frRead(fr, fr->main + 4, 4) & ~1u;
+    return callback2 == fr->overworld ? FR_SCREEN_FIELD : callback2 == fr->battle ? FR_SCREEN_BATTLE : callback2 == fr->evolutionCallback
+           ? FR_SCREEN_EVOLVING : callback2 == fr->whiteoutCallback ? FR_SCREEN_WHITEOUT : FR_SCREEN_OTHER;
+}
+
+int frBattleOutcome(FR *fr) { return frRead(fr, fr->outcome, 1); }
+
+uint32_t frPlaySeconds(FR *fr) {
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    return inRAM(sb2) ? frRead(fr, sb2 + 0xE, 2) * 3600 + frRead(fr, sb2 + 0x10, 1) * 60 + frRead(fr, sb2 + 0x11, 1) : 0;
+}
+
+uint32_t frTrainerIdNumber(FR *fr) { /* SaveBlock2.playerTrainerId, after the name and gender */
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    return inRAM(sb2) ? frRead(fr, sb2 + 0xA, 4) : 0;
+}
+
+void frDexFlags(FR *fr, uint8_t owned[49], uint8_t seen[49]) {
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    for (int i = 0; i < 49; i++) owned[i] = inRAM(sb2) ? frRead(fr, sb2 + 0x28 + i, 1) : 0, seen[i] = inRAM(sb2) ? frRead(fr, sb2 + 0x5C + i, 1) : 0;
+}
+
+int frBagCounts(FR *fr, uint16_t counts[400]) {
+    memset(counts, 0, 400 * sizeof *counts);
+    uint32_t key = encryptionKey(fr) & 0xFFFF;
+    int total = 0;
+    for (int p = 0; fr->bagPockets && p < 5; p++) {
+        uint32_t slots = frRead(fr, fr->bagPockets + 8 * p, 4);
+        int capacity = frRead(fr, fr->bagPockets + 8 * p + 4, 1);
+        for (int i = 0; inRAM(slots) && i < capacity; i++) {
+            uint32_t slot = frRead(fr, slots + 4 * i, 4), item = slot & 0xFFFF, n = (slot >> 16 ^ key) & 0xFFFF;
+            if (item && item < 400 && n < 1000) counts[item] += n, total += n;
+        }
+    }
+    return total;
+}
+
+int frItemPocket(FR *fr, int item) { return fr->items && item > 0 && item < 375 ? frRead(fr, fr->items + 44 * item + 26, 1) : 0; }
+
+/* The 80 bytes every Pokémon has (a party one's level and HP follow, at 84): misc (M) has its met location at 1, then
+   its origins: met level in bits 0-6, the ball in bits 11-14; the egg flag is bit 30 of the word after. False if its
+   checksum (at 28, the sum of the decrypted substructures' halfwords) is off: read while the game was moving it. */
+static bool readData(FR *fr, uint32_t mon, bool party, FRMonData *d) {
+    memset(d, 0, sizeof *d);
+    uint32_t key = frRead(fr, mon, 4) ^ frRead(fr, mon + 4, 4);
+    uint16_t sum = 0;
+    for (int i = 0; i < 12; i++) {
+        uint32_t word = frRead(fr, mon + 32 + 4 * i, 4) ^ key;
+        sum += (word & 0xFFFF) + (word >> 16);
+    }
+    if (sum != frRead(fr, mon + 28, 2)) return false;
+    d->personality = frRead(fr, mon, 4), d->otId = frRead(fr, mon + 4, 4);
+    decode(fr, mon + 8, 10, d->nickname);
+    uint32_t growth = substruct(fr, mon, 'G', 0), misc = substruct(fr, mon, 'M', 0);
+    d->speciesId = growth & 0xFFFF, d->item = growth >> 16;
+    d->exp = substruct(fr, mon, 'G', 4);
+    d->metLocation = misc >> 8 & 0xFF, d->metLevel = misc >> 16 & 0x7F, d->ball = misc >> 27 & 0xF;
+    d->egg = substruct(fr, mon, 'M', 4) >> 30 & 1;
+    movesOf(fr, mon, d->moves);
+    if (party) d->level = frRead(fr, mon + 84, 1), d->hp = frRead(fr, mon + 86, 2), d->maxHp = frRead(fr, mon + 88, 2);
+    return true;
+}
+
+bool frPartyData(FR *fr, int slot, FRMonData *out) {
+    if (slot < 0 || slot >= 6 || slot >= (int)frRead(fr, fr->partyCount, 1)) return false;
+    return readData(fr, fr->party + slot * MON_SIZE, true, out) && out->speciesId > 0 && out->speciesId < 440;
+}
+
+bool frEnemyData(FR *fr, int slot, FRMonData *out) {
+    if (slot < 0 || slot >= 6) return false;
+    return readData(fr, fr->enemyParty + slot * MON_SIZE, true, out) && out->speciesId > 0 && out->speciesId < 440 && out->maxHp;
+}
+
+int frStoredData(FR *fr, FRMonData *out, int max) {
+    uint32_t storage = frRead(fr, fr->storage, 4);
+    int n = 0;
+    for (int i = 0; inRAM(storage) && i < 14 * 30 && n < max; i++) {
+        uint32_t mon = storage + 4 + 80 * i;
+        if (!frRead(fr, mon, 4) || !(frRead(fr, mon + 19, 1) & 2)) continue; /* no one there */
+        FRSpecies sp;
+        if (!readData(fr, mon, false, &out[n]) || out[n].egg || out[n].speciesId <= 0 || out[n].speciesId >= 412 || !frSpeciesInfo(fr, out[n].speciesId, &sp)) continue;
+        int lo = 1, hi = 100; /* the highest level its EXP has reached */
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if (frExperience(fr, sp.growth, mid) <= out[n].exp) lo = mid;
+            else hi = mid - 1;
+        }
+        out[n++].level = lo;
+    }
+    return n;
+}
+
+void frMapSectionName(FR *fr, int section, char out[24]) {
+    out[0] = 0;
+    if (section == 0xFE) snprintf(out, 24, "IN-GAME TRADE");
+    else if (section == 0xFD) snprintf(out, 24, "AN EGG");
+    else if (section == 0xFF) snprintf(out, 24, "FATEFUL ENCOUNTER");
+    else if (fr->mapNames && section >= 0x58 && section < 0x58 + 109) decode(fr, frRead(fr, fr->mapNames + 4 * (section - 0x58), 4), 20, out);
+}
+
+int frBattlerHp(FR *fr, int battler) { return frRead(fr, fr->battleMons + 0x58 * battler + 0x28, 2); }
+int frBattlerSpecies(FR *fr, int battler, int *level) {
+    if (level) *level = frRead(fr, fr->battleMons + 0x58 * battler + 0x2A, 1);
+    return frRead(fr, fr->battleMons + 0x58 * battler, 2);
+}
+
+void frPartyHp(FR *fr, int *hp, int *maxHp) {
+    *hp = *maxHp = 0;
+    for (int i = 0, n = frRead(fr, fr->partyCount, 1); i < n && i < 6; i++) {
+        uint32_t both = frRead(fr, fr->party + i * MON_SIZE + 86, 4);
+        *hp += both & 0xFFFF, *maxHp += both >> 16;
+    }
+}
+
+int frBattlerSlot(FR *fr, int battler) { return frRead(fr, fr->battlerParty + 2 * battler, 2); }
+int frBattleAttacker(FR *fr) { return frRead(fr, fr->attacker, 1); }
+int frBattleTurns(FR *fr) { return frRead(fr, fr->battleResults + 0x13, 1); } /* gBattleResults.battleTurnCounter */
+
+/* BattleScript_PrintFailedToRunString: printfromtable, waitmessage, end2 (9 bytes); the script pointer sits in it while
+   the message is up. */
+bool frRunFailed(FR *fr) {
+    uint32_t at = frRead(fr, fr->scriptInstr, 4);
+    return fr->failedToRun && at >= fr->failedToRun && at < fr->failedToRun + 9;
 }

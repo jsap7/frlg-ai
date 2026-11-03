@@ -40,6 +40,10 @@ typedef struct {
     int badgeRead, badgeReads;  /* a badge count, and how many reads in a row it's held: a new one counts once it's held */
     uint8_t ownedReads[387];    /* ...the same for each species newly caught (a read mid-change can show what isn't there) */
     Frontier frontier;
+    StatsRecorder rec;  /* this game's record (stats.h) */
+    StatsGame *shown;   /* ...as last published (under the lock), for fleetGame */
+    double shownAt;
+    int shownEnd;       /* the end it had then: a Champion's record is kept at once */
     RunView view, next; /* view: the published snapshot (under the lock); next: the one being built */
     uint32_t screen[240 * 160]; /* the latest frame, published more often than the rest (under the lock) */
     long screenFrames;
@@ -57,6 +61,13 @@ typedef struct { /* a fleet on another Mac, as seen from here */
     int focus, speed, paused;
     long screenFrames[FLEET_MAX];
     uint16_t last[FLEET_MAX][240 * 160]; /* each run's last picture, which the next arrives as changes to */
+    StatsGame *games[FLEET_MAX];         /* the stats, as last received (under the lock): each run's current game, */
+    struct { int id; StatsGame *game; double asked; } byId[4]; /* ...the latest few asked for by id, */
+    StatsSummary *archive;                                     /* ...every game in short, */
+    int archiveCount;
+    bool haveArchive, haveRecords;
+    StatsFleet records;                                        /* ...and the records */
+    double askedGame[FLEET_MAX], askedArchive;
 } Remote;
 
 struct Fleet {
@@ -69,7 +80,11 @@ struct Fleet {
     volatile int newGame[FLEET_MAX];
     FleetEvent feed[FLEET_FEED];
     int feedCount;
-    char from[512], lessons[512], saves[512];
+    char from[512], lessons[512], saves[512], stats[600]; /* stats: the game records' folder */
+    StatsSummary *archive; /* every game kept, in short, by id (under the lock); a live one as it was last kept */
+    int archiveCount, archiveCap, nextId;
+    StatsFleet records;    /* (under the lock) */
+    double recordsAt;
     double started;
     volatile bool stopping;
 };
@@ -103,6 +118,34 @@ static void readDex(FR *fr, bool owned[387]) {
     for (int n = 1; n <= 386; n++) owned[n] = frOwned(fr, n);
 }
 
+/* A game in short into the archive (by id), its milestones into the bests. */
+static void remember(Fleet *f, const StatsGame *g) {
+    StatsSummary s;
+    statsSummarize(g, &s);
+    pthread_mutex_lock(&f->lock);
+    int i = 0;
+    while (i < f->archiveCount && f->archive[i].id != g->id) i++;
+    if (i == f->archiveCount && f->archiveCount == f->archiveCap)
+        f->archive = realloc(f->archive, (f->archiveCap = f->archiveCap ? f->archiveCap * 2 : 64) * sizeof *f->archive);
+    if (i == f->archiveCount) f->archiveCount++;
+    f->archive[i] = s;
+    statsBests(g, &f->records);
+    pthread_mutex_unlock(&f->lock);
+}
+
+/* ...and onto disk. */
+static void keep(Fleet *f, const StatsGame *g) {
+    if (f->stats[0]) statsSave(g, f->stats);
+    remember(f, g);
+}
+
+static int newId(Fleet *f) {
+    pthread_mutex_lock(&f->lock);
+    int id = f->nextId++;
+    pthread_mutex_unlock(&f->lock);
+    return id;
+}
+
 /* A fresh bot for the game a run has loaded, knowing the lessons so far. */
 static void startBot(Fleet *f, Run *r) {
     FRState s;
@@ -123,6 +166,10 @@ static void startBot(Fleet *f, Run *r) {
 
 /* A new game for a run: its first from `from` (when given), every one after from its game's bedroom. */
 static void newGame(Fleet *f, Run *r, int index) {
+    if (r->rec.work && r->rec.game.end == STATS_PLAYING) { /* a game left unfinished: a new one was asked for */
+        statsEnd(&r->rec, r->fr, &r->bot, STATS_ABANDONED);
+        keep(f, &r->rec.game);
+    }
     bool first = !r->attempt;
     char bedroom[256];
     snprintf(bedroom, sizeof bedroom, "%s/bedroom.state", GAMES[r->game].states);
@@ -136,6 +183,8 @@ static void newGame(Fleet *f, Run *r, int index) {
     r->stats.games++;
     memset(r->stats.badgeAt, 0, sizeof r->stats.badgeAt);
     startBot(f, r);
+    statsBegin(&r->rec, r->fr, newId(f), index, r->attempt, r->game, r->starter, r->seed, frPlaySeconds(r->fr) < 60);
+    r->shownAt = 0, r->shownEnd = r->rec.game.end;
     r->savedAt = 0; /* save it straight away */
     if (r->attempt > 1) event(f, index, EVENT_NEWGAME, 0, "New %s game · seed %06X", GAMES[r->game].name, r->seed & 0xFFFFFF);
 }
@@ -145,6 +194,7 @@ static void newGame(Fleet *f, Run *r, int index) {
 static void saveRun(Fleet *f, Run *r, int index) {
     r->savedAt = now();
     if (!f->saves[0]) return;
+    keep(f, &r->rec.game);
     char path[600], fresh[620];
     snprintf(path, sizeof path, "%s/run-%02d.stats", f->saves, index + 1); /* its stats, blackout or not */
     snprintf(fresh, sizeof fresh, "%s.new", path);
@@ -178,7 +228,7 @@ static void saveRun(Fleet *f, Run *r, int index) {
     snprintf(fresh, sizeof fresh, "%s.new", path);
     FILE *file = fopen(fresh, "w");
     if (!file) return;
-    fprintf(file, "%d %d %u %d\n", r->attempt, r->starter, r->seed, r->game);
+    fprintf(file, "%d %d %u %d %d\n", r->attempt, r->starter, r->seed, r->game, r->rec.game.id); /* and its stats' id */
     fclose(file);
     rename(fresh, path);
 }
@@ -201,17 +251,20 @@ static void loadStats(Fleet *f, Run *r, int index) {
 /* Picks a run up from its save, if it has one made by this slot's game and starter. */
 static bool resumeRun(Fleet *f, Run *r, int index) {
     char path[600];
-    int attempt, starter, game = 0;
+    int attempt, starter, game = 0, id = 0;
     unsigned seed;
     snprintf(path, sizeof path, "%s/run-%02d.txt", f->saves, index + 1);
     FILE *file = fopen(path, "r");
-    bool ok = file && fscanf(file, "%d %d %u %d", &attempt, &starter, &seed, &game) >= 3 && attempt > 0 && starter == r->starter && game == r->game;
+    bool ok = file && fscanf(file, "%d %d %u %d %d", &attempt, &starter, &seed, &game, &id) >= 3 && attempt > 0 && starter == r->starter && game == r->game;
     if (file) fclose(file);
     snprintf(path, sizeof path, "%s/run-%02d.state", f->saves, index + 1);
     if (!ok || !frLoadState(r->fr, path)) return false;
     r->attempt = attempt, r->seed = seed;
     if (!r->stats.games) r->stats.games = attempt, r->stats.blackouts = attempt - 1; /* from before the stats were kept */
     startBot(f, r);
+    if (!(id > 0 && statsResume(&r->rec, r->fr, f->stats, id) && r->rec.game.slot == index && r->rec.game.attempt == attempt))
+        statsBegin(&r->rec, r->fr, newId(f), index, attempt, r->game, r->starter, seed, false); /* one it hadn't seen: from here on */
+    r->shownAt = 0, r->shownEnd = r->rec.game.end;
     for (int k = r->badges; k < 8; k++) r->stats.badgeAt[k] = 0; /* none past what the save has (a bad read once put some there) */
     r->savedAt = now();
     printf("Run %d picked up where it left off (attempt %d)\n", index + 1, attempt); /* the log, not the feed: it outlasts restarts */
@@ -279,6 +332,16 @@ static void publish(Fleet *f, Run *r, int index) {
     if (r->badges > r->stats.bestBadges) r->stats.bestBadges = r->badges;
     if (v->ownedCount > r->stats.bestDex) r->stats.bestDex = v->ownedCount;
     v->stats = r->stats;
+    statsSummarize(&r->rec.game, &v->record);
+    double t = now();
+    if (t - r->shownAt > 1) { /* the whole record, for fleetGame, each second; a Champion's is kept at once */
+        if (r->rec.game.end == STATS_CHAMPION && r->shownEnd != STATS_CHAMPION) keep(f, &r->rec.game);
+        pthread_mutex_lock(&f->lock);
+        memcpy(r->shown, &r->rec.game, sizeof *r->shown);
+        statsBests(&r->rec.game, &f->records);
+        pthread_mutex_unlock(&f->lock);
+        r->shownAt = t, r->shownEnd = r->rec.game.end;
+    }
     /* What's left in reach: rescanned every few seconds of game time, while it's free to walk. */
     if (focus && v->haveMap && !v->state.locked && v->frames - r->lastFrontier > 300) {
         frontierScan(fr, v->map.group << 8 | v->map.num, v->state.x, v->state.y, 5, &r->frontier);
@@ -296,7 +359,7 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         if (r->bot.blackedOut && now() - r->endedAt > 3) newGame(f, r, index);
         return;
     }
-    for (int i = 0; i < frames && !r->bot.done; i++) frRun(r->fr, botStep(&r->bot, r->fr), 1);
+    for (int i = 0; i < frames && !r->bot.done; i++) frRun(r->fr, botStep(&r->bot, r->fr), 1), statsFrame(&r->rec, r->fr, &r->bot);
     if (r->bot.stuck != r->stuckSeen) { /* stuck (it repairs itself): say where, and keep a save to replay it from */
         r->stuckSeen = r->bot.stuck;
         FRState s;
@@ -327,8 +390,33 @@ static void play(Fleet *f, Run *r, int index, int frames) {
             snprintf(r->stats.lastBlackout, sizeof r->stats.lastBlackout, "%s on %s", r->bot.foe[0] ? r->bot.foe : "wild Pokémon", place);
             if (r->bot.trainerBattle) event(f, index, EVENT_LESSON, 0, "%s now trains %d levels more", botStarterName(r->starter), r->bot.trainBonus);
             else event(f, index, EVENT_LESSON, 0, "%s now heals at %d%% HP", botStarterName(r->starter), r->bot.healAt);
+            statsEnd(&r->rec, r->fr, &r->bot, STATS_BLACKOUT);
         }
+        statsSettle(&r->rec, r->fr);
+        keep(f, &r->rec.game); /* ended: a blackout's record is final; the Champion's goes on (post-game) */
     }
+}
+
+/* The fleet's records, every 10 seconds, over every game kept and every run's own; one changing hands goes to the feed. */
+static void records(Fleet *f) {
+    char news[8][96];
+    int newsSlot[8], newsCount = 0;
+    pthread_mutex_lock(&f->lock);
+    if (now() - f->recordsAt < 10) return (void)pthread_mutex_unlock(&f->lock); /* another run's thread just did */
+    f->recordsAt = now();
+    StatsSummary *all = malloc((f->archiveCount + f->count) * sizeof *all);
+    int n = f->archiveCount;
+    memcpy(all, f->archive, n * sizeof *all);
+    for (int i = 0; i < f->count; i++) {
+        const StatsSummary *live = &f->runs[i].view.record;
+        int k = 0;
+        while (k < n && all[k].id != live->id) k++;
+        if (live->id > 0) all[k] = *live, n += k == n;
+    }
+    statsRecords(all, n, &f->records, news, newsSlot, 8, &newsCount);
+    pthread_mutex_unlock(&f->lock);
+    free(all);
+    for (int i = 0; i < newsCount; i++) event(f, newsSlot[i], EVENT_RECORD, 0, "%s", news[i]);
 }
 
 static void *runLoop(void *arg) {
@@ -366,6 +454,7 @@ static void *runLoop(void *arg) {
             pthread_mutex_unlock(&f->lock);
         }
         if (t - published > 1 / 30.0) publish(f, r, index), published = t; /* the rest, 30 times a second */
+        if (t - f->recordsAt > 10) records(f);
         if (f->speed) usleep(4000);
     }
     return NULL;
@@ -387,9 +476,18 @@ Fleet *fleetOpen(int count, const char *roms[2], const char *from, const char *l
     snprintf(path, sizeof path, "%s/feed.bin", f->saves);
     FILE *feed = f->saves[0] && !f->from[0] ? fopen(path, "rb") : NULL; /* the feed from before, oldest first */
     if (feed) f->feedCount = (int)fread(f->feed, sizeof f->feed[0], FLEET_FEED, feed), fclose(feed);
+    if (f->saves[0]) snprintf(f->stats, sizeof f->stats, "%s/stats", f->saves);
+    int *ids, kept = f->stats[0] ? statsList(f->stats, &ids) : 0; /* every game so far, into the archive and the bests */
+    StatsGame *g = malloc(sizeof *g);
+    for (int k = 0; k < kept; k++)
+        if (statsRead(f->stats, ids[k], g)) remember(f, g);
+    f->nextId = kept ? ids[kept - 1] + 1 : 1;
+    if (kept) free(ids);
+    free(g);
     for (int i = 0; i < f->count; i++) {
         Run *r = &f->runs[i];
         r->fleet = f, r->index = i;
+        r->shown = calloc(1, sizeof *r->shown);
         if (!f->from[0]) loadStats(f, r, i);
         r->game = roms[1] ? i / 3 % 2 : 0; /* threes: FireRed, then LeafGreen, ... */
         r->starter = (int[]){BOT_BULBASAUR, BOT_SQUIRTLE, BOT_CHARMANDER}[i % 3];
@@ -484,6 +582,66 @@ int fleetLessons(Fleet *f, char *out, int size) {
     return n;
 }
 
+bool fleetGame(Fleet *f, int run, StatsGame *out) {
+    if (run < 0 || run >= f->count) return false;
+    Remote *r = f->remote;
+    if (r && now() - r->askedGame[run] > 1) r->askedGame[run] = now(), command(f, 'G', run);
+    pthread_mutex_lock(&f->lock);
+    const StatsGame *g = r ? r->games[run] : f->runs[run].shown;
+    if (g) memcpy(out, g, sizeof *out);
+    pthread_mutex_unlock(&f->lock);
+    return g != NULL;
+}
+
+bool fleetGameById(Fleet *f, int id, StatsGame *out) {
+    Remote *r = f->remote;
+    if (!r) { /* a run's own, or from its file */
+        for (int i = 0; i < f->count; i++)
+            if (f->runs[i].rec.game.id == id) return fleetGame(f, i, out);
+        return f->stats[0] && statsRead(f->stats, id, out);
+    }
+    pthread_mutex_lock(&f->lock);
+    int k = 0, oldest = 0;
+    while (k < 4 && r->byId[k].id != id) k++;
+    for (int i = 1; k == 4 && i < 4; i++)
+        if (r->byId[i].asked < r->byId[oldest].asked) oldest = i;
+    if (k == 4) k = oldest, r->byId[k].id = id, r->byId[k].asked = 0, free(r->byId[k].game), r->byId[k].game = NULL;
+    bool ask = now() - r->byId[k].asked > 1, have = r->byId[k].game != NULL;
+    if (ask) r->byId[k].asked = now();
+    if (have) memcpy(out, r->byId[k].game, sizeof *out);
+    pthread_mutex_unlock(&f->lock);
+    if (ask) command(f, 'B', id);
+    return have;
+}
+
+static int byId(const void *a, const void *b) { return ((const StatsSummary *)a)->id - ((const StatsSummary *)b)->id; }
+
+int fleetArchive(Fleet *f, StatsSummary **out) {
+    Remote *r = f->remote;
+    if (r && now() - r->askedArchive > 1) r->askedArchive = now(), command(f, 'A', 0);
+    pthread_mutex_lock(&f->lock);
+    int n = r ? r->archiveCount : f->archiveCount;
+    *out = malloc((n + f->count + 1) * sizeof **out);
+    memcpy(*out, r ? r->archive : f->archive, n * sizeof **out);
+    for (int i = 0; !r && i < f->count; i++) { /* the live ones as they are now */
+        const StatsSummary *live = &f->runs[i].view.record;
+        int k = 0;
+        while (k < n && (*out)[k].id != live->id) k++;
+        if (live->id > 0) (*out)[k] = *live, n += k == n;
+    }
+    pthread_mutex_unlock(&f->lock);
+    qsort(*out, n, sizeof **out, byId);
+    return n;
+}
+
+bool fleetRecords(Fleet *f, StatsFleet *out) {
+    pthread_mutex_lock(&f->lock);
+    bool have = !f->remote || f->remote->haveRecords;
+    *out = f->remote ? f->remote->records : f->records;
+    pthread_mutex_unlock(&f->lock);
+    return have;
+}
+
 const char *fleetHost(Fleet *f) { return f->remote ? f->remote->serverHost : NULL; }
 bool fleetConnected(Fleet *f) { return !f->remote || f->remote->connected; }
 
@@ -536,6 +694,47 @@ static void unpack(const void *data, uint32_t length, void *out, size_t size) {
     if (length > 1) uncompress(out, &n, (const Bytef *)data + 1, length - 1);
 }
 
+/* The stats that came back: G, a run's game (its index, then the game); B, a game by id (its id, then the game, or
+   nothing if there's no such); A, the archive (how many, then them); K, the records. Unpacked off to the side, then
+   swapped in under the lock. */
+static void stats(Fleet *f, char type, const uint8_t *data, uint32_t length) {
+    Remote *r = f->remote;
+    uLongf n = sizeof(StatsGame);
+    if (type == 'G' && length > 1 && data[0] < f->count) {
+        StatsGame *g = malloc(sizeof *g);
+        if (uncompress((Bytef *)g, &n, data + 1, length - 1) != Z_OK || n != sizeof *g) return free(g);
+        pthread_mutex_lock(&f->lock);
+        free(r->games[data[0]]), r->games[data[0]] = g;
+        pthread_mutex_unlock(&f->lock);
+    } else if (type == 'B' && length >= 4) {
+        int32_t id;
+        memcpy(&id, data, 4);
+        StatsGame *g = length > 4 ? malloc(sizeof *g) : NULL;
+        if (g && (uncompress((Bytef *)g, &n, data + 4, length - 4) != Z_OK || n != sizeof *g)) free(g), g = NULL;
+        pthread_mutex_lock(&f->lock);
+        for (int k = 0; k < 4; k++)
+            if (r->byId[k].id == id && g) free(r->byId[k].game), r->byId[k].game = g, g = NULL;
+        pthread_mutex_unlock(&f->lock);
+        free(g);
+    } else if (type == 'A' && length >= 4) {
+        uint32_t count;
+        memcpy(&count, data, 4);
+        StatsSummary *list = count < 1 << 20 ? malloc((count + 1) * sizeof *list) : NULL;
+        n = count * sizeof *list;
+        if (!list || (count && (uncompress((Bytef *)list, &n, data + 4, length - 4) != Z_OK || n != count * sizeof *list))) return free(list);
+        pthread_mutex_lock(&f->lock);
+        free(r->archive), r->archive = list, r->archiveCount = count, r->haveArchive = true;
+        pthread_mutex_unlock(&f->lock);
+    } else if (type == 'K' && length > 1) {
+        StatsFleet records;
+        n = sizeof records;
+        if (uncompress((Bytef *)&records, &n, data + 1, length - 1) != Z_OK || n != sizeof records) return;
+        pthread_mutex_lock(&f->lock);
+        r->records = records, r->haveRecords = true;
+        pthread_mutex_unlock(&f->lock);
+    }
+}
+
 /* Reads what the server sends into the views; dials again whenever the connection drops. */
 static void *receive(void *arg) {
     Fleet *f = arg;
@@ -576,6 +775,7 @@ static void *receive(void *arg) {
             }
             else if (type == 'L') snprintf(r->lessons, sizeof r->lessons, "%.*s", (int)length, (char *)data);
             pthread_mutex_unlock(&f->lock);
+            if (type == 'G' || type == 'B' || type == 'A' || type == 'K') stats(f, type, data, length);
             free(data);
         }
         if (r->connected) hangUp(r);

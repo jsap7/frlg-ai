@@ -614,7 +614,7 @@ static CGImageRef screenImage(const uint32_t *pixels) {
     panel(feedPanel);
     caps(@"Live feed", rx + 18, y + 18, TEXT2);
     if (!feedCount) text(@"Catches, badges and blackouts show up here.", sans(13, 500), TEXT3, rx + 18, y + 50, 0);
-    static const unsigned kinds[] = {CYAN, AMBER, RED, VIOLET, TEXT2, FLAME, RED};
+    static const unsigned kinds[] = {CYAN, AMBER, RED, VIOLET, TEXT2, FLAME, RED, AMBER}; /* by EVENT_..., a record last */
     for (int i = 0; i < feedCount && y + 46 + (i + 1) * 36 < NSMaxY(feedPanel) - 8; i++) {
         CGFloat ry = y + 46 + i * 36;
         [[NSColor colorWithWhite:1 alpha:0.05] setFill];

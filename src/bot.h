@@ -119,6 +119,9 @@ uint32_t botStep(Bot *bot, FR *fr); /* the keys to hold for the next frame */
 const char *botStarterName(int starter);
 int botStoryCount(void);           /* the story's steps, in order: Pewter Gym · Brock ... The Champion */
 const char *botStoryName(int step); /* ...one's name (Bot.storyDone is the next one's index), NULL past the end */
+/* ...what marks one done, the first of these that's set: a badge (1-8), a story var at a value, a flag, a move someone
+   in the party knows, an item held (for the stats: Victory Road's switches count here as they're pushed, not as passed) */
+bool botStoryMark(int step, int *badge, int *var, int *value, int *flag, const char **move, const char **item);
 const char *botMissionName(int mission); /* "starter", "rival" ... "play" */
 double botExpectedDamage(FR *fr, const FRBattler *attacker, const FRBattler *defender, int move); /* on average, per use */
 

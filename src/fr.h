@@ -294,3 +294,38 @@ typedef struct FRGif FRGif;
 FRGif *frGifOpen(const char *path, int scale);
 void frGifAdd(FRGif *gif, FR *fr, double delay);
 bool frGifClose(FRGif *gif);
+
+/* For the stats recorder (stats.c): reads only, cheap enough to make every few frames. */
+uint32_t frGameStat(FR *fr, int stat); /* the game's own counters, its GAME_STAT_* (0-51): 5 steps, 7 battles (8 wild, 9
+                                          trainers), 10 Hall of Fame entries, 11 captures, 15 Pokémon Center visits, 43 ledges */
+int frMapNow(FR *fr, int *x, int *y);  /* where the player is: group << 8 | num (-1 while the save block isn't there), and
+                                          the tile (x and y may be NULL) */
+enum { FR_SCREEN_OTHER, FR_SCREEN_FIELD, FR_SCREEN_BATTLE, FR_SCREEN_EVOLVING, FR_SCREEN_WHITEOUT };
+int frScreen(FR *fr);                  /* which the game is on, by gMain.callback2 (the bag or party screen in a battle: other) */
+int frBattleOutcome(FR *fr);           /* the last battle's: 1 won, 2 lost, 4 ran, 7 caught it... (kept till the next) */
+uint32_t frPlaySeconds(FR *fr);        /* the game's clock */
+uint32_t frTrainerIdNumber(FR *fr);    /* the player's (full, secret half too): a Pokémon with another came by trade */
+void frDexFlags(FR *fr, uint8_t owned[49], uint8_t seen[49]); /* the Pokédex's bits, from national number 1 */
+int frBagCounts(FR *fr, uint16_t counts[400]); /* each item's count over every pocket, by item id; returns the total */
+int frItemPocket(FR *fr, int item);    /* 1 items, 2 key items, 3 Poké Balls, 4 TMs and HMs, 5 berries */
+typedef struct {
+    uint32_t personality, otId, exp;
+    int speciesId, item, level, hp, maxHp, moves[4];
+    int metLocation, metLevel, ball; /* where it was met (a map section), its level then (0: hatched), its ball (an item id) */
+    bool egg;
+    char nickname[11];
+} FRMonData;
+bool frPartyData(FR *fr, int slot, FRMonData *out); /* false if no one's there */
+bool frEnemyData(FR *fr, int slot, FRMonData *out); /* the other side's, in a battle */
+int frStoredData(FR *fr, FRMonData *out, int max);  /* everyone in the PC, eggs left out (level from their EXP) */
+static inline bool frShiny(uint32_t personality, uint32_t otId) {
+    return ((otId >> 16) ^ (otId & 0xFFFF) ^ (personality >> 16) ^ (personality & 0xFFFF)) < 8;
+}
+void frMapSectionName(FR *fr, int section, char out[24]); /* a met location: "ROUTE 12", "MT. MOON" */
+int frBattlerHp(FR *fr, int battler);   /* in a battle: 0 and 2 yours, 1 and 3 theirs */
+int frBattlerSpecies(FR *fr, int battler, int *level);
+void frPartyHp(FR *fr, int *hp, int *maxHp); /* the party's, summed */
+int frBattlerSlot(FR *fr, int battler); /* ...its party slot */
+int frBattleAttacker(FR *fr);           /* ...the battler whose move (or its effect) is playing out */
+int frBattleTurns(FR *fr);              /* ...turns so far */
+bool frRunFailed(FR *fr);               /* ..."Can't escape!" is up */

@@ -55,6 +55,11 @@ typedef struct {
     const char *lessons;
     volatile int focus;
     volatile bool gone;
+    pthread_mutex_t asks;         /* the stats asked for, till sent: */
+    unsigned wantGames;           /* runs' current games (bits) */
+    int wantIds[8], wantIdCount;  /* games by id */
+    bool wantArchive;
+    StatsGame game;               /* for sending one */
     uint8_t *buffer; /* for squeezing */
     size_t capacity;
     RunView view;
@@ -74,13 +79,41 @@ static bool sendScreen(Viewer *v, int run, const uint16_t *screen) {
     return wireSend(v->fd, 'P', v->buffer, (uint32_t)size + 9);
 }
 
-/* A message of a run's index and some bytes, squeezed. */
-static bool sendPacked(Viewer *v, char type, int run, const void *data, size_t n) {
+/* A message of some bytes as they are (a run's index, an id...), then some squeezed. */
+static bool sendWith(Viewer *v, char type, const void *head, size_t headSize, const void *data, size_t n) {
     uLongf size = compressBound(n);
-    if (size + 1 > v->capacity) v->buffer = realloc(v->buffer, v->capacity = size + 1);
-    v->buffer[0] = run;
-    if (compress2(v->buffer + 1, &size, data, n, 1) != Z_OK) return false;
-    return wireSend(v->fd, type, v->buffer, (uint32_t)size + 1);
+    if (size + headSize > v->capacity) v->buffer = realloc(v->buffer, v->capacity = size + headSize);
+    memcpy(v->buffer, head, headSize);
+    if (n && compress2(v->buffer + headSize, &size, data, n, 1) != Z_OK) return false;
+    return wireSend(v->fd, type, v->buffer, (uint32_t)((n ? size : 0) + headSize));
+}
+
+static bool sendPacked(Viewer *v, char type, int run, const void *data, size_t n) { return sendWith(v, type, &(uint8_t){run}, 1, data, n); }
+
+/* The stats asked for since the last time. */
+static bool sendStats(Fleet *f, Viewer *v) {
+    pthread_mutex_lock(&v->asks);
+    unsigned games = v->wantGames;
+    int ids[8], idCount = v->wantIdCount;
+    memcpy(ids, v->wantIds, sizeof ids);
+    bool archive = v->wantArchive;
+    v->wantGames = 0, v->wantIdCount = 0, v->wantArchive = false;
+    pthread_mutex_unlock(&v->asks);
+    bool ok = true;
+    for (int i = 0; ok && i < fleetCount(f); i++)
+        if (games >> i & 1 && fleetGame(f, i, &v->game)) ok = sendPacked(v, 'G', i, &v->game, sizeof v->game);
+    for (int k = 0; ok && k < idCount; k++) {
+        int32_t id = ids[k];
+        bool have = fleetGameById(f, id, &v->game);
+        ok = sendWith(v, 'B', &id, 4, &v->game, have ? sizeof v->game : 0);
+    }
+    if (ok && archive) {
+        StatsSummary *list;
+        uint32_t n = fleetArchive(f, &list);
+        ok = sendWith(v, 'A', &n, 4, list, n * sizeof *list);
+        free(list);
+    }
+    return ok;
 }
 
 static void *commands(void *arg) { /* what the viewer asks for */
@@ -94,6 +127,13 @@ static void *commands(void *arg) { /* what the viewer asks for */
         else if (type == 'S') fleetSpeed(v->fleet, value);
         else if (type == 'Z') fleetPause(v->fleet, value);
         else if (type == 'N') fleetNewGame(v->fleet, value);
+        else if (type == 'G' || type == 'B' || type == 'A') {
+            pthread_mutex_lock(&v->asks);
+            if (type == 'G' && value >= 0 && value < 32) v->wantGames |= 1u << value;
+            if (type == 'B' && v->wantIdCount < 8) v->wantIds[v->wantIdCount++] = value;
+            if (type == 'A') v->wantArchive = true;
+            pthread_mutex_unlock(&v->asks);
+        }
         free(data);
     }
     v->gone = true;
@@ -112,7 +152,7 @@ static void stream(Fleet *f, Viewer *viewer) {
     long sent[FLEET_MAX];
     for (int i = 0; i < runs; i++) sent[i] = -1;
     FleetEvent *feed = viewer->feed;
-    int feedSent = -1;
+    int feedSent = -1, recordsSent = -1;
     double feedAt = -1;
     for (long tick = 0; !viewer->gone; tick++) { /* 120 a second, so each new frame goes out within a few ms of existing */
         struct timespec began;
@@ -139,6 +179,12 @@ static void stream(Fleet *f, Viewer *viewer) {
         if (ok && tick % 16 == 0) {
             int n = fleetFeed(f, feed, FLEET_FEED);
             if (n != feedSent || (n && feed[0].at != feedAt)) ok = sendPacked(viewer, 'E', 0, feed, n * sizeof *feed), feedSent = n, feedAt = n ? feed[0].at : -1;
+        }
+        if (ok && tick % 16 == 8) { /* stats: what was asked for, and the records when they change */
+            ok = sendStats(f, viewer);
+            StatsFleet records;
+            if (ok && fleetRecords(f, &records) && records.changes != recordsSent)
+                ok = sendPacked(viewer, 'K', 0, &records, sizeof records), recordsSent = records.changes;
         }
         if (ok && tick % 240 == 0) {
             char text[8192] = "";
@@ -219,6 +265,7 @@ int fleetServe(int runs, int speed, const char *roms[2], const char *socketPath,
         if (c < 0) continue;
         Viewer *viewer = calloc(1, sizeof *viewer);
         viewer->fleet = f, viewer->fd = c, viewer->lessons = lessons, viewer->focus = -1;
+        pthread_mutex_init(&viewer->asks, NULL);
         pthread_t thread;
         pthread_create(&thread, NULL, serveViewer, viewer);
         pthread_detach(thread);
