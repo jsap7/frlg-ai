@@ -74,9 +74,12 @@ in `src/fr.c`.
    fixed-damage moves (Night Shade, Seismic Toss), sleep and confusion, PP across the League gauntlet.
 3. Team plan: replace "can one Pokémon beat their whole team" (`team.c`) with a team-versus-team plan: an answer for
    each of theirs, played in order with HP carried over, switch-in hits and their items counted.
-4. The cap, choosing the six from the party and every PC box, a training rotation that spreads EXP (the one in
-   training leads; capped ones only come in to save it; trainers' EXP goes to whoever needs it; Exp. Share; Repels
-   when everyone's capped), and lessons reworked as above.
+4. The cap, choosing the six from the party and every PC box, a training rotation that spreads EXP without a grind
+   (before a gym, only whoever gets the team ready by the plan trains, and it has to knock things out itself: a Metapod
+   only leads and switches out for a share when nothing else will do; the road's trainers' EXP goes to the lowest
+   under the cap; capped ones only come in to save it; Exp. Share; Repels when everyone's capped), and lessons reworked
+   as above. The pace is measured from a new game: `BADGES=4 QUIET=1 tools/bin/play states/bedroom.state 3000000`
+   prints the frame each badge came at.
 
 **D. Pokédex planner and fishing.** A whole-game table built from the ROM: every encounter table (grass, caves,
 surfing, the three rods, Rock Smash), gifts, in-game trades, fossils, Game Corner prizes, evolutions of every kind,

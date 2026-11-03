@@ -1315,8 +1315,11 @@ static const struct { const char *before, *trigger; } ROAD[] = {
 /* The six for the road to the next gym (team.h's teamChoose) from the party and every PC box, at the cap: whoever beats
    the leader best, someone for each field move the way needs (Cut, Surf, Strength), and a spare: one that evolves by
    level, at or under the cap, into a species the Pokédex lacks (the least EXP away). Worked out again when the badges,
-   the party or the PC change. True if one of them's in the PC: b->fetch, the first such; storeSpecies and storeLevel, who
-   in the party makes room. A swap that hasn't gone through in 3 game minutes is let be till something changes. */
+   the party or the PC change. True if one of them's in the PC: b->fetch, the highest such; storeSpecies and storeLevel,
+   who in the party makes room: only one at most SWAP_GAP levels above it, since nothing grinds it up to the cap after
+   (a Lv 18 Charmeleon stored for a Lv 3 Pikachu left a team of Lv 3-12 for Mt. Moon, and a blackout). A swap that hasn't
+   gone through in 3 game minutes is let be till something changes. */
+enum { SWAP_GAP = 5 };
 static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
@@ -1353,11 +1356,12 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     bool in[6] = {0};
     for (int c = 0; c < chosen; c++) {
         if (out[c] < s->partyCount) in[out[c]] = true;
-        else if (fetch < 0) fetch = out[c];
+        else if (fetch < 0 || have[out[c]].level > have[fetch].level) fetch = out[c];
     }
     for (int i = 0; i < s->partyCount; i++)
         if (!in[i] && (store < 0 || s->party[i].level < s->party[store].level)) store = i;
-    b->sixKey = key, b->sixAt = frFrames(fr), b->sixSwap = fetch >= 0 && (s->partyCount < 6 || store >= 0);
+    b->sixKey = key, b->sixAt = frFrames(fr);
+    b->sixSwap = fetch >= 0 && (s->partyCount < 6 || (store >= 0 && s->party[store].level <= have[fetch].level + SWAP_GAP));
     if (b->sixSwap) {
         const FRStored *st = &stored[fetch - s->partyCount];
         b->fetch = (TeamPick){true, -1, st->box, st->slot, st->speciesId, st->level, st->level, 0, ""};
@@ -1372,6 +1376,20 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
    what level (teamTrainee). */
 static bool readyAgainst(const Bot *b, FR *fr, const FRState *s, int trainer, TeamPick *trainee) {
     return teamTrainee(fr, s, trainer, b->cap, lostTo(b, trainer, NULL), trainee) && trainee->need <= s->party[trainee->partySlot].level;
+}
+
+/* A fight that needn't be won, that those under the cap couldn't win by themselves (healed, with no one down): the
+   capped would fight it, and its EXP only takes them past the cap, so it can wait (the S.S. Anne's cabins took a
+   Charmeleon from 25 to 30 at a cap of 26, with a Rattata leading). */
+static bool pastCap(const Bot *b, FR *fr, const FRState *s, int trainer) {
+    static _Thread_local FRState under;
+    bool any = false;
+    if (b->cap >= 100 || mustWin(fr, trainer)) return false;
+    under = *s;
+    for (int i = 0; i < under.partyCount; i++)
+        if (under.party[i].level >= b->cap) under.party[i].speciesId = 0;
+        else any |= under.party[i].speciesId != 0;
+    return !any || !teamWins(fr, &under, trainer, 0);
 }
 
 /* Ready for a trainer whose scene starts on a step (a rival), as for any trainer. Worked out again when the party
@@ -1395,6 +1413,16 @@ static int levelCap(FR *fr, const FRState *s) {
     return top ? top + 2 : 100;
 }
 
+/* Who leads into the road's trainers while no one's training for the gym (see open): the lowest under the cap, so the
+   EXP on the way evens the team out (it stays first for the wild ones after). One that can't knock things out itself
+   still leads: whoever comes in for it shares the EXP. -1 if everyone's at the cap. */
+static int roadLead(const FRState *s, int cap) {
+    int low = -1;
+    for (int i = 0; i < s->partyCount; i++)
+        if (s->party[i].speciesId && s->party[i].hp > 0 && s->party[i].level < cap && (low < 0 || s->party[i].level < s->party[low].level)) low = i;
+    return low;
+}
+
 /* The gym's fighter (b->pick) still training for it: it leads meanwhile. Tests (rush) fight as the team stands. */
 static bool training(const Bot *b, const FRState *s) {
     return !b->rush && b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level < b->pick.need;
@@ -1410,9 +1438,9 @@ static void lead_(Bot *b, const FRState *s, int i, const char *against) {
 }
 
 /* Before a trainer's fight: whoever the plan (team.h) sends out first against their first leads; against one that needn't
-   be won at all costs, the one in training (b->pick) instead, if the plan with it out first still wins with no one
-   down: its EXP. Worked out again when the party changes, and now and then. True if that's someone else: it's put first
-   (b->opener, TEAM_LEAD). */
+   be won at all costs, the one in training (b->pick) instead, or else the road's lead (roadLead), if the plan with it
+   out first still wins with no one down: its EXP. Worked out again when the party changes, and now and then. True if
+   that's someone else: it's put first (b->opener, TEAM_LEAD). */
 static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name) {
     uint32_t party = 0;
     for (int i = 0; i < s->partyCount; i++) party = party * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level) * 2 + (s->party[i].hp > 0);
@@ -1422,8 +1450,8 @@ static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name
         bool must = mustWin(fr, trainer);
         teamPlan(fr, s, trainer, must ? 101 : b->cap, -1, &plan);
         b->openFor = trainer, b->openParty = party, b->openAt = frFrames(fr), b->openSlot = plan.lead;
-        int t = b->pick.partySlot;
-        if (!must && b->pick.found && t >= 0 && t < s->partyCount && s->party[t].hp > 0 && s->party[t].level < b->cap) {
+        int t = training(b, s) ? b->pick.partySlot : roadLead(s, b->cap);
+        if (!must && t >= 0 && t < s->partyCount && s->party[t].hp > 0 && s->party[t].level < b->cap) {
             teamPlan(fr, s, trainer, b->cap, t, &plan);
             if (plan.win && !plan.fainted) b->openSlot = t;
         }
@@ -1435,27 +1463,19 @@ static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name
     return true;
 }
 
-/* Who trains for a gym's leader (b->pick), worked out again when the party changes, and now and then. Under a cap, the
-   whole team goes up to it, the lowest first (no one or two carrying the rest); after the 8th badge, whoever'd get the
-   team ready for the League for the least EXP (teamTrainee). It leads while it trains; once it's there, the plan's
-   opener leads into the fight (see open). */
+/* Who trains for a gym's leader (b->pick), worked out again when the party changes, and now and then: whoever'd get the
+   team ready for them for the least EXP (teamTrainee), up to the cap, one that can knock things out itself first. If no
+   one gets it there alone and it'd lose, the one that comes closest, as far as it goes, then the next; if it'd win with
+   no one down, the bag's the margin (Charmeleon at the cap of 16 beats Brock with 13% to spare, and the rest of a Viridian
+   Forest team is weak to Rock). No one once it's ready as it stands. It leads while it trains; once it's there, the
+   plan's opener leads into the fight (see open). The rest of the team's EXP comes from the road (roadLead), not a grind:
+   raising the whole six to the cap before every gym kept a new game from Brock's badge for 400k frames. */
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     bool there = b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level >= b->pick.need;
     if (step == b->pickGym && b->pickParty == s->party[0].speciesId * 8 + s->partyCount && frFrames(fr) - b->pickAt <= 1800 && !there) return;
-    if (b->cap < 100) {
-        int low = -1;
-        for (int i = 0; i < s->partyCount; i++)
-            if (s->party[i].speciesId && s->party[i].level < b->cap && (low < 0 || s->party[i].level < s->party[low].level)) low = i;
-        memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
-        if (low >= 0) {
-            FRSpecies sp;
-            frSpeciesInfo(fr, s->party[low].speciesId, &sp);
-            b->pick = (TeamPick){true, low, 0, 0, s->party[low].speciesId, s->party[low].level, b->cap,
-                                 frExperience(fr, sp.growth, b->cap) - frExperience(fr, sp.growth, s->party[low].level), ""};
-            memcpy(b->pick.name, s->party[low].species, sizeof b->pick.name);
-        }
-    } else
-        teamTrainee(fr, s, storyTrainer(fr, step), 100, lostTo(b, storyTrainer(fr, step), NULL), &b->pick);
+    int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
+    teamTrainee(fr, s, leader, b->cap, tough, &b->pick);
+    if (!b->pick.found && b->pick.partySlot >= 0 && b->pick.need > b->pick.level && !teamWins(fr, s, leader, tough)) b->pick.found = true;
     b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = s->party[0].speciesId * 8 + s->partyCount;
 }
 
@@ -1885,7 +1905,9 @@ static int decide(Bot *b, FR *fr) {
                 b->raising |= keep;
             }
             bool lineup = !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
-                          !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)); /* (a fight next: its opener leads) */
+                          !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)) && /* (a fight next: its opener leads... */
+                          !(b->openFor > 0 && !frTrainerBeaten(fr, b->openFor) && frFrames(fr) - b->openAt <= 1800); /* ...one whose
+                                         scene's on the way too: Mt. Moon's Super Nerd, and the trainee and Metapod swapped places 59 times) */
             bool swap = !hurt && !b->rush && gym >= 0 && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
@@ -1921,6 +1943,10 @@ static int decide(Bot *b, FR *fr) {
                 /* Ready by the team plan (see readyAgainst); if not, whoever'd get the team there trains (leading). */
                 if (b->readyFor != trainer->trainer || b->readyParty != s.party[0].speciesId * 8 + s.partyCount || frFrames(fr) - b->readyAt > 1800) {
                     b->ready = readyAgainst(b, fr, &s, trainer->trainer, &b->readyPick);
+                    bool room = false; /* (they can wait, while there's room to put them off: more than that and they'd
+                                              push each other out and back, and it'd never move: Routes 24 and 25) */
+                    for (int i = 0; i < 8; i++) room |= b->skipUntil[i] <= frFrames(fr);
+                    if (b->ready && room && pastCap(b, fr, &s, trainer->trainer)) b->ready = b->readyPick.found = false;
                     b->readyFor = trainer->trainer, b->readyParty = s.party[0].speciesId * 8 + s.partyCount, b->readyAt = frFrames(fr);
                 }
                 const TeamPick *t = &b->readyPick;

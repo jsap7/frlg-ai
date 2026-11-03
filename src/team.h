@@ -43,10 +43,14 @@ void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *thei
 void teamBattler(FR *fr, const FRMon *mon, FRBattler *out); /* a party Pokémon as a battler: its own stats, HP, PP, status */
 
 /* Who to train for a trainer's fight, and how far: of the party (as it'd stand healed), the one whose levels make the
-   team plan ready for the least EXP, each raised as the bot would (teamGrow) up to `cap`. found: someone does it (need:
+   team plan ready for the least EXP, each raised as the bot would (teamGrow) up to `cap`: first those that can train
+   themselves (teamFighting), as far as they can; only if none of them does it, those that can't (a Metapod: it leads,
+   and whoever comes in for it shares the EXP, so it counts double). found: someone does it (need:
    the level; ready already: the lead, at its level); else partySlot is whoever comes closest, need as high as it goes. */
 bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, TeamPick *out); /* tough: a species of theirs that beat
                                                                                          an earlier run (0: none) */
+bool teamWins(FR *fr, const FRState *s, int trainer, int tough); /* the party, healed, beats them with no one down, if not with
+                                                                   HP to spare (the bag's the margin) */
 int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap); /* of what we have, who'd beat that one of
                                                     the trainer's (by species) one on one at the cap, best; -1 if no one */
 
@@ -61,6 +65,8 @@ int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *tra
 /* A party Pokémon (by species, level and moves, its stats estimated) against a battler: its strongest hit per turn, on
    average, and (taken) the battler's against it. */
 double teamHit(FR *fr, int species, int level, const int moves[4], const FRBattler *foe, double *taken);
+int teamFighting(FR *fr, int species, int level, const int moves[4], int to); /* how far toward `to` it can train itself:
+                          the highest level by which it still knocks things out on its own at each level, level - 1 if not now */
 
 /* Raising one a level at a time from `level` to `to`, as the bot would: it evolves when its level says so and takes new
    moves by teamForget. Returns the species it ends as; moves are updated. */
