@@ -130,6 +130,15 @@ static bool blocked(const FRMap *m, const Bot *b, int x, int y) {
     return avoided(b, x, y);
 }
 
+/* Which way from a tile there's water a rod reaches (an index into DX/DY: no wall in it, and not a current), or -1. */
+static int fishFrom(const FRMap *m, int x, int y) {
+    for (int d = 0; d < 4; d++) {
+        int nx = x + DX[d], ny = y + DY[d], i = ny * m->width + nx;
+        if (nx >= 0 && ny >= 0 && nx < m->width && ny < m->height && m->water[i] && !m->wall[i] && !frRough(m->behavior[i])) return d;
+    }
+    return -1;
+}
+
 /* Which way a ledge tile can be hopped (an index into DX/DY), or -1. */
 static int ledge(const FRMap *m, int i) {
     int b = m->behavior[i];
@@ -689,24 +698,20 @@ static bool labelEndsWith(FR *fr, int map, const char *suffix) {
     return a >= b && !strcmp(label + a - b, suffix);
 }
 
-/* The grass Pokémon you don't have yet on a map, as their summed encounter odds, and their names. */
 static _Thread_local bool ghostsHidden; /* no Silph Scope: Pokémon Tower's ghosts can't be caught (set as each decision starts) */
 
-static int missingThere(FR *fr, int map, char *names, size_t size) {
-    FRWild wild[16];
-    if (names) names[0] = 0;
-    if (ghostsHidden && strstr(frMapLabel(fr, map >> 8, map & 255), "PokemonTower")) return 0;
-    int n = frWild(fr, map >> 8, map & 255, FR_LAND, wild, 16), odds = 0;
-    size_t used = 0;
-    for (int i = 0; i < n; i++) {
-        if (frOwned(fr, frNational(fr, wild[i].species))) continue;
-        if (wild[i].percent <= 5 && teamRaisable(fr, wild[i].species)) continue; /* a rare one (Haunter) is quicker raised */
-        odds += wild[i].percent;
-        char name[13];
-        frSpeciesName(fr, wild[i].species, name);
-        if (names && used < size) used += snprintf(names + used, size - used, "%s%s", used ? ", " : "", name);
+/* What the Pokédex plan wants caught now (dex.h) that an area of a map can get at, as their summed odds: in its grass (or
+   a cave's floor), on its water (an area of water: with Surf), or from its shore with a rod it has; the best of those,
+   and how. A rare one that can be got later some other way isn't wanted, so it isn't hunted. */
+static int huntOdds(FR *fr, int map, int area, int *how) {
+    int best = 0, way = DEX_GRASS;
+    for (int h = DEX_GRASS; h <= DEX_SUPER_ROD; h++) {
+        if (!(h == DEX_GRASS ? worldGrass(fr, map, area) : h == DEX_SURF ? worldWet(fr, map, area) : worldShore(fr, map, area))) continue;
+        int odds = dexWantedThere(fr, map, h, NULL, 0);
+        if (odds > best) best = odds, way = h;
     }
-    return odds;
+    if (how) *how = way;
+    return best;
 }
 
 /* The story, in order. A step is done with its badge, its item, its flag, or (teach) once someone knows the move its
@@ -729,6 +734,8 @@ static const struct {
     {STEP_TALK, "S.S. Anne · HM01 Cut", "SSAnne_CaptainsOffice", {"_EventScript_Captain"}, 0, "HM01"},
     {STEP_TEACH, "Teach Cut", NULL, {NULL}, 0, "HM01", "CUT"},
     {STEP_GYM, "Vermilion Gym · Lt. Surge", "VermilionCity_Gym", {"_EventScript_LtSurge"}, 3, NULL, NULL, {24, 30, 28}},
+    /* The rods, from the Fishing Guru and his brothers (YES, you like to fish): where the Pokédex plan fishes (dex.h) */
+    {STEP_TALK, "Vermilion · the Old Rod", "VermilionCity_House1", {"_EventScript_FishingGuru"}, 0, "OLD ROD"},
     {STEP_GYM, "Celadon Gym · Erika", "CeladonCity_Gym", {"_EventScript_Erika"}, 4, NULL, NULL, {32, 36, 30}},
     /* the Poké Flute, to wake the Snorlax on the way to Fuchsia: the Game Corner's poster opens the Rocket Hideout; a
        grunt there drops the Lift Key for the elevator down to Giovanni and the Silph Scope; with it, Pokémon Tower's ghosts
@@ -743,7 +750,9 @@ static const struct {
                                                                                          Celadon's Cut tree */
     {STEP_TALK, "Route 12 gate · TM27 Return", "Route12_NorthEntrance_2F", {"_EventScript_Lass"}, 0, NULL, NULL, {0}, 0x25B},
     {STEP_TALK, "Route 12 · Snorlax", "Route12", {"_EventScript_Snorlax"}, 0, NULL, NULL, {0}, 0x54},
+    {STEP_TALK, "Route 12 · the Super Rod", "Route12_FishingHouse", {"_EventScript_FishingGuruBrother"}, 0, "SUPER ROD"},
     {STEP_GYM, "Fuchsia Gym · Koga", "FuchsiaCity_Gym", {"_EventScript_Koga"}, 5, NULL, NULL, {40, 40, 40}},
+    {STEP_TALK, "Fuchsia · the Good Rod", "FuchsiaCity_House2", {"_EventScript_FishingGurusBrother"}, 0, "GOOD ROD"},
     /* The Safari Zone ($500 and 600 steps a trip): the Gold Teeth (done by its ball's flag: the Warden takes them) and HM03
        in the West area's Secret House; the Warden swaps the teeth for HM04. */
     {STEP_TALK, "Safari Zone · the Gold Teeth", "SafariZone_West", {"_EventScript_ItemGoldTeeth"}, 0, NULL, NULL, {0}, 0x189},
@@ -930,6 +939,30 @@ static int healMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     case FR_MENU_PARTY: return pickRow(b, mu->cursor, b->healTarget, s->party[b->healTarget].species);
     case FR_MENU_NONE: return press(b, FR_A, 4, 12, "A"); /* its message */
     }
+    return press(b, FR_B, 4, 12, "B");
+}
+
+/* START, BAG, the Key Items pocket, the rod, USE: the bag closes and the line goes out (facing the water: see FISH). */
+static int rodMenus(Bot *b, FR *fr, const FRMenu *mu) {
+    static const char *rods[3] = {"OLD ROD", "GOOD ROD", "SUPER ROD"};
+    const char *rod = rods[b->huntHow >= DEX_OLD_ROD && b->huntHow <= DEX_SUPER_ROD ? b->huntHow - DEX_OLD_ROD : 0];
+    b->activity = BOT_HUNT;
+    snprintf(b->goal, sizeof b->goal, "Get the %s out of the bag", rod);
+    switch (mu->menu) {
+    case FR_MENU_START:
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_START_BAG) return pickRow(b, mu->cursor, i, "BAG");
+        break;
+    case FR_MENU_BAG: {
+        int pocket, index, slot = frBagSlot(fr, 1, frItemId(fr, rod));
+        if (!frBagCursor(fr, &pocket, &index) || slot < 0) break;
+        if (pocket != 1) return press(b, pocket < 1 ? FR_RIGHT : FR_LEFT, 4, 12, pocket < 1 ? "right" : "left");
+        return pickRow(b, index, slot, rod);
+    }
+    case FR_MENU_ITEM_ACTIONS: return pickRow(b, mu->cursor, 0, "USE");
+    case FR_MENU_NONE: return press(b, 0, 0, 4, "wait"); /* between screens */
+    }
+    b->fishing = false; /* not where it should be: out, and try again from the field */
     return press(b, FR_B, 4, 12, "B");
 }
 
@@ -1224,6 +1257,7 @@ static int decide(Bot *b, FR *fr) {
     frState(fr, &s);
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
     ghostsHidden = !frHasItem(fr, b->scopeItem);
+    if (s.partyCount && frFrames(fr) - b->dexAt > 120) b->dex = *dexNow(fr), b->dexAt = frFrames(fr); /* the plan, for showing */
     storyFrom = b->storyFrom;
     if (!b->storyDone && b->mission == BOT_PLAY && s.partyCount) /* where the story's at from the start (the window shows the next
                                                                     step), not only once the story's next */
@@ -1291,6 +1325,15 @@ static int decide(Bot *b, FR *fr) {
         /* the step that opened them: once that move's known it backs out (not on to the next HM, with this learner) */
         return teachMenus(b, fr, &s, &mu, STORY[b->teachStep].item, STORY[b->teachStep].move);
     }
+    int fish = frFishing(fr);
+    if (fish >= 0) { /* the line's out: nothing while the dots come (A then reels in nothing), A through what follows */
+        b->fishing = false, b->activity = BOT_HUNT;
+        snprintf(b->goal, sizeof b->goal, fish >= FR_FISH_HOOKED ? "Fishing: reel it in" : "Fishing with the %s", dexHowName(b->huntHow));
+        if (fish >= FR_FISH_HOOKED) return press(b, FR_A, 2, 2, "A");
+        return press(b, 0, 0, 1, "-");
+    }
+    if (b->fishing && frFrames(fr) - b->fishingAt > 600) b->fishing = false; /* the menus never got there: from the field again */
+    if (b->fishing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return rodMenus(b, fr, &mu);
     if (s.bag) { /* the bag, opened from a battle to throw a ball (Poké Balls pocket, 2) or heal (Items, 0): the pocket, the
                     item's slot, A to pick, A to use */
         bool heal = !b->throwing && b->healItem;
@@ -1458,7 +1501,7 @@ static int decide(Bot *b, FR *fr) {
     b->huntMap = -1;
     static _Thread_local uint8_t goal[128 * 128];
     memset(goal, 0, sizeof goal);
-    enum { NONE, DOOR, TRIGGER, TALK, EDGE, WALK } kind = NONE;
+    enum { NONE, DOOR, TRIGGER, TALK, EDGE, WALK, FISH } kind = NONE;
     int talkX = -1, talkY = -1, push = 1;
     uint32_t sign = 0; /* talking to a sign-like event (it may cover several tiles) */
     int statueX = -1, statueY = -1; /* the Pokémon Mansion: a switch to press */
@@ -1646,7 +1689,7 @@ static int decide(Bot *b, FR *fr) {
                 bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
                 stage = armed && seen && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
-                    return worldGrass(fr, map, area) && missingThere(fr, map, NULL, 0) >= 1; /* rare ones too */
+                    return huntOdds(fr, map, area, NULL) >= 1; /* rare ones too (those the plan hunts) */
                 }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
             }
         }
@@ -1849,7 +1892,8 @@ static int decide(Bot *b, FR *fr) {
                                  in Mt. Moon: 1F 1%, B2F 6%) */
         if (hunt && !train)
             worldReach(fr, here, s.x, s.y, depth, ^(int map, int area, int d) {
-                if (worldGrass(fr, map, area)) best = missingThere(fr, map, NULL, 0) > best ? missingThere(fr, map, NULL, 0) : best;
+                int odds = huntOdds(fr, map, area, NULL);
+                if (odds > best) best = odds;
             });
         for (int pass = 0; pass < 3 && !found; pass++) { /* hunting: somewhere they're common, else where the odds are within a
                                                              third of the best; training: close by, else further (deep in the
@@ -1861,7 +1905,7 @@ static int decide(Bot *b, FR *fr) {
             found = worldRoute(fr, here, s.x, s.y, reach, ^bool(int map, int area) {
                 bool wild = worldGrass(fr, map, area); /* tall grass, or a cave's floor */
                 if (train) return wild && trainingGround(fr, map);
-                if (hunt) return wild && missingThere(fr, map, NULL, 0) >= odds;
+                if (hunt) return huntOdds(fr, map, area, NULL) >= odds;
                 bool near = !destArea.count;
                 for (int k = 0; k < destArea.count; k++) near |= area == destArea.area[k];
                 return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination && near;
@@ -1911,21 +1955,23 @@ static int decide(Bot *b, FR *fr) {
         int dg, dn, dx, dy; /* an elevator set to the wrong floor: the panel first */
         bool panel = r.doors && !r.hop.edge && r.hop.group < 0 && worldElevator(fr, here) && frDynamicWarp(fr, &dg, &dn, &dx, &dy) && (dg << 8 | dn) != r.hopMap;
         const char *place = frMapLabel(fr, r.map >> 8, r.map & 255);
-        if (hunt && !train) b->huntMap = r.map;
+        if (hunt && !train) b->huntMap = r.map, huntOdds(fr, r.map, r.area, &b->huntHow);
+        if (!hunt || train) b->huntHow = DEX_GRASS;
         b->passing = b->mission == BOT_PLAY && !train && !(b->pick.found && b->pick.partySlot == 0 && lead->level < b->pick.need); /* the
                      fighter in training fights on the way; hunting, the rest are run from (a Lv 80 lead knocking out every Zubat
                      in Mt. Moon only runs out of PP and walks back to the Center) */
         if (hunt) {
             char name[64];
             worldPretty(place, name, sizeof name);
-            missingThere(fr, r.map, wantedNames, sizeof wantedNames);
+            int odds = train ? 0 : dexWantedThere(fr, r.map, b->huntHow, wantedNames, sizeof wantedNames);
             if (raiseInto[0]) snprintf(text, sizeof text, "Raise %s into %s: Lv %d of %d", s.party[0].species, raiseInto, s.party[0].level, b->trainTo);
             else if (trainFor) snprintf(text, sizeof text, "Train for %s: Lv %d of %d", who, s.party[0].level, b->trainTo);
             else if (train) snprintf(text, sizeof text, "Train on %s: %s Lv %d of %d", name, s.party[0].species, s.party[0].level, b->trainTo);
-            else snprintf(text, sizeof text, "Hunt on %s: %s", name, wantedNames);
+            else if (b->huntHow >= DEX_OLD_ROD) snprintf(text, sizeof text, "Fish on %s with the %s: %s", name, dexHowName(b->huntHow), wantedNames);
+            else snprintf(text, sizeof text, "%s on %s: %s", b->huntHow == DEX_SURF ? "Surf" : "Hunt", name, wantedNames);
             what = text;
             b->activity = train ? BOT_TRAIN : BOT_HUNT;
-            if (!train) because(b, "%d%% of encounters there are new to the Pokédex", missingThere(fr, r.map, NULL, 0));
+            if (!train) because(b, "%d%% of encounters%s there are ones the Pokédex plan wants now", odds, b->huntHow >= DEX_OLD_ROD ? " (bites)" : "");
         }
         snprintf(b->goal, sizeof b->goal, "%s", what);
         snprintf(b->plan, sizeof b->plan, "%s", r.plan);
@@ -1946,10 +1992,19 @@ static int decide(Bot *b, FR *fr) {
                 same &= m.warps[i].warp == r.hop.warp || abs(m.warps[i].x - r.hop.x) + abs(m.warps[i].y - r.hop.y) <= 1;
                 if (same && worldArea(fr, here, m.warps[i].x, m.warps[i].y, true) == from) kind = DOOR, doorGoal(&m, b, i, goal);
             }
-        } else if (hunt) { /* walk the grass (or a cave's floor) until something jumps out */
+        } else if (hunt && !train && b->huntHow >= DEX_OLD_ROD) { /* fish: to ground beside water a rod reaches (then, there, the
+                                                                    rod: below) */
             for (int y = 0; y < m.height; y++)
                 for (int x = 0; x < w; x++)
-                    if ((x != s.x || y != s.y) && !blocked(&m, b, x, y) && worldWildTile(fr, here, x, y)) goal[y * w + x] = 1;
+                    if (!blocked(&m, b, x, y) && !m.water[y * w + x] && fishFrom(&m, x, y) >= 0) goal[y * w + x] = 1;
+            for (int i = 0; i < m.warpCount; i++) /* not onto a door: that's leaving */
+                if (m.warps[i].x >= 0 && m.warps[i].y >= 0 && m.warps[i].x < w && m.warps[i].y < m.height) goal[m.warps[i].y * w + m.warps[i].x] = 0;
+            kind = FISH;
+        } else if (hunt) { /* walk the grass (or a cave's floor), or surf the water, until something jumps out */
+            bool surf = !train && b->huntHow == DEX_SURF;
+            for (int y = 0; y < m.height; y++)
+                for (int x = 0; x < w; x++)
+                    if ((x != s.x || y != s.y) && !blocked(&m, b, x, y) && (surf ? worldWetTile(fr, here, x, y) : worldWildTile(fr, here, x, y))) goal[y * w + x] = 1;
             for (int i = 0; i < w * m.height; i++) /* not onto spinning floor: that's a ride */
                 if (frSpinWay(m.behavior[i]) >= 0) goal[i] = 0;
             for (int i = 0; i < m.warpCount; i++) /* not onto a ladder or stairs: that's leaving */
@@ -2162,6 +2217,16 @@ static int decide(Bot *b, FR *fr) {
             return press(b, 0, 0, 8, "wait");
         }
         if (kind == EDGE) return press(b, KEY[push], 40, 0, DIR[push]);
+        if (kind == FISH) { /* face the water, then the rod (see rodMenus) */
+            int d = fishFrom(&m, s.x, s.y);
+            if (d < 0) return press(b, 0, 0, 4, "wait");
+            if (b->facing != d) {
+                b->facing = d;
+                return press(b, KEY[d], 6, 6, DIR[d]);
+            }
+            b->facing = -1, b->fishing = true, b->fishingAt = frFrames(fr);
+            return press(b, FR_START, 4, 12, "START");
+        }
         /* Doors, stairs and mats warp when you push against them (the bedroom stairs: left). Pushing toward open
            floor would just step off, so take turns pushing at each blocked side. */
         int sides[4], n = 0;

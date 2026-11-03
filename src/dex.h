@@ -1,0 +1,103 @@
+// dex.h: the Pokédex plan. A whole-game table of where each species comes from, read from the ROM: every encounter
+// table (grass and caves, surfing, the three rods, Rock Smash), the gifts and one-off battles in the maps' scripts,
+// in-game trades and what they want, fossils, the Game Corner's prizes, evolutions of every kind and breeding families,
+// each source with what opens it. From the table and the game as it stands, a plan per species: catch it now, hunt it,
+// or leave it for later and say how it'll be got.
+//
+// The rule (the user's): catch now what's over 10% somewhere open, or what a trade or the team needs. One at 10% or
+// lower waits if it can be got later some other way (a better place further on, a gift, raising one, breeding at Four
+// Island, a trade from another run); one whose family has no way in but rare encounters is hunted, where the odds are best
+// (now, if what's open is within 2/3 of the best there is).
+#pragma once
+#include "fr.h"
+#include <stddef.h>
+
+enum { DEX_KANTO = 151, DEX_SPECIES = 252 }; /* the plan covers Kanto's; the table, the first two generations (babies hatch
+                                               from Kanto's: Pichu from Pikachu) */
+
+/* How a species is got. The first six are wild encounters. */
+enum {
+    DEX_GRASS, DEX_SURF, DEX_OLD_ROD, DEX_GOOD_ROD, DEX_SUPER_ROD, DEX_ROCK_SMASH,
+    DEX_STARTER,  /* Oak's lab: one of three */
+    DEX_GIFT,     /* someone hands it over (Eevee, Lapras, the Dojo's, the Magikarp salesman) */
+    DEX_STATIC,   /* a one-off battle (Snorlax, the birds) */
+    DEX_TRADE,    /* an in-game trade, for `from` */
+    DEX_FOSSIL,   /* revived on Cinnabar from the item `param` */
+    DEX_PRIZE,    /* the Game Corner's, for `param` coins */
+    DEX_EVOLVE,   /* from `from`: `method` and `param` as the game has them (level, item...) */
+    DEX_BREED,    /* hatched at Four Island's Day Care from `from` (with a Ditto), then raised */
+    DEX_RUN,      /* traded from another run of this game (one of a choice it didn't make: a starter, a fossil) */
+    DEX_VERSION,  /* traded from a run of the other game */
+    DEX_HOWS
+};
+static inline bool dexWild(int how) { return how <= DEX_ROCK_SMASH; }
+
+/* What opens a source, as bits, in story order: a source opens once it has all of its bits, so when it opens is its last.
+   Badges, field moves the bot can use, key items, the Hall of Fame. */
+enum {
+    DEX_NEED_POKEDEX, DEX_NEED_BOULDER, DEX_NEED_CASCADE, DEX_NEED_CUT, DEX_NEED_OLD_ROD, DEX_NEED_THUNDER, DEX_NEED_BICYCLE,
+    DEX_NEED_RAINBOW, DEX_NEED_COINS, DEX_NEED_SCOPE, DEX_NEED_FLUTE, DEX_NEED_GOOD_ROD, DEX_NEED_SUPER_ROD, DEX_NEED_SOUL,
+    DEX_NEED_SURF, DEX_NEED_STRENGTH, DEX_NEED_TEA, DEX_NEED_MARSH, DEX_NEED_VOLCANO, DEX_NEED_TRI_PASS, DEX_NEED_ROCK_SMASH,
+    DEX_NEED_EARTH, DEX_NEED_CHAMPION, DEX_NEED_RAINBOW_PASS, DEX_NEED_CAVE, DEX_NEEDS
+};
+
+typedef struct {
+    uint8_t how, method;  /* DEX_GRASS...; for DEX_EVOLVE the game's method (4 level, 7 item, 5 trade, 1 friendship...) */
+    uint8_t choice;       /* one of a set the game lets you take only one of: 1 the starters, 2 Mt. Moon's fossils, 3 the Dojo's */
+    uint8_t percent;      /* wild: the chance an encounter there (a bite, for a rod) is this one */
+    uint8_t minLevel, maxLevel;
+    int16_t species, from, param; /* from: evolve, the species before; trade, the one they want; param: evolve's level or
+                                     item, a fossil's item, a prize's coins */
+    int16_t map;          /* group << 8 | num, -1 for none */
+    uint32_t need;        /* 1 << DEX_NEED_... */
+} DexSource;
+
+typedef struct {
+    char game[12];        /* "FireRed" */
+    int count;
+    DexSource sources[4096];
+    int16_t parent[DEX_SPECIES]; /* what each evolves from (0: nothing) */
+    int16_t egg[DEX_SPECIES];    /* what its eggs hatch as: its family's first */
+    bool breeds[DEX_SPECIES];    /* can leave an egg at the Day Care (not in the Undiscovered group: legendaries, babies,
+                                    Nidorina and Nidoqueen) */
+    int16_t ditto;               /* Ditto's species: the partner for breeding */
+    uint16_t wildFirst[43 << 8], wildCount[43 << 8]; /* each map's wild ones, a run of sources */
+} DexTable;
+
+const DexTable *dexTable(FR *fr); /* this game's, built the first time it's asked for (thread-safe) */
+const DexTable *dexOther(FR *fr); /* the other game's (FireRed's for LeafGreen), from its ROM in this folder; NULL without */
+
+/* The plan for one species. */
+enum { DEX_OWNED, DEX_CATCH, DEX_HUNT, DEX_NEED, DEX_GET, DEX_LATER, DEX_NONE, DEX_ACTIONS };
+/* CATCH: over 10% somewhere open; HUNT: rare, but its family's only way in, and the best odds are open now; NEED: rare,
+   but a trade (or the team) needs one now; GET: open now another way (a gift, a trade, raising or evolving one); LATER:
+   when `need` opens; NONE: no way in this game or by trade (Mew). */
+typedef struct {
+    uint8_t action, how, percent;
+    uint8_t need;      /* LATER: the step it waits for, DEX_NEED_...; DEX_NEEDS when it's open now */
+    int16_t map, from; /* where (wild, gift...), and from what (evolve, breed, trade) */
+    char text[80];     /* "Route 24 · grass 15%", "later: breed from Nidoking at Four Island (Rainbow Pass)" */
+} DexEntry;
+
+typedef struct {
+    int counts[DEX_ACTIONS];   /* how many species are in each */
+    DexEntry e[DEX_KANTO + 1]; /* by national number, 1-151 */
+} DexPlan;
+
+/* The plan as the game stands (`team`: species the team wants, by national number, or NULL). */
+void dexPlan(FR *fr, const bool *team, DexPlan *out);
+/* This run's current plan, kept per thread and redone as the game moves on (catches, badges, items) or every few seconds. */
+const DexPlan *dexNow(FR *fr);
+void dexForget(FR *fr); /* a new game: plan afresh */
+static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught now, by looking for it */
+    return national > 0 && national <= DEX_KANTO && (p->e[national].action == DEX_CATCH || p->e[national].action == DEX_HUNT || p->e[national].action == DEX_NEED);
+}
+/* The wild ones wanted now at a map by a way of meeting them (DEX_GRASS, DEX_SURF, a rod...), as their summed odds,
+   and their names. */
+int dexWantedThere(FR *fr, int map, int how, char *names, size_t size);
+/* The wild ones a map has by a way of meeting them that's open now (a rod held, Surf), wanted or not. */
+int dexWildAt(FR *fr, int map, int how, FRWild *out, int max);
+bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open now */
+const char *dexHowName(int how);     /* "grass", "Old Rod"... */
+const char *dexNeedName(int need);   /* "the Poké Flute"... */
+const char *dexActionName(int action); /* "caught", "catch", "hunt"... */

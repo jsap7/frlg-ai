@@ -2,6 +2,7 @@
 // the rival's battle. It reads the map and battles from memory and plans its own routes and moves, so it doesn't
 // depend on a recorded button sequence.
 #pragma once
+#include "dex.h"
 #include "fr.h"
 #include "frontier.h"
 #include "team.h"
@@ -68,6 +69,11 @@ typedef struct {
     bool wasLocked, steppedOff; /* steppedOff: tried stepping off a door that did nothing, to step back on */
     int parcel;                 /* Oak's Parcel's item id */
     int huntMap;                /* where it's hunting new Pokémon (group << 8 | num), or -1 */
+    int huntHow;                /* ...and how: DEX_GRASS (walking the grass or a cave's floor), DEX_SURF, or a rod */
+    bool fishing;               /* through the bag to the rod, to cast it (facing the water) */
+    long fishingAt;             /* ...since when */
+    DexPlan dex;                /* the Pokédex plan (dex.h), for showing, as it stood a moment ago */
+    long dexAt;
     char story[48];             /* the next story step: "Pewter Gym · Brock" */
     Frontier todo;              /* BOT_PLAY: what's left in reach, rescanned as it goes */
     int todoMap;

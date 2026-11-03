@@ -1,0 +1,697 @@
+// dex.c: see dex.h. The table is read once per game: the encounter tables from gWildMonHeaders (each habitat only where
+// its map has tiles for it), the maps' scripts walked down every branch for what they give (givemon), start
+// (setwildbattle), trade (sInGameTrades, by the index a script sets) and sell (pokemart), and gEvolutionTable and
+// gSpeciesInfo's egg groups for families. When each source opens comes from its map (PLACES, in the game's own labels)
+// and how it's met (Surf, a rod). The plan weighs every way to each species against what's open now.
+#include "dex.h"
+#include "world.h"
+#include <dirent.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define N(x) (1u << DEX_NEED_##x)
+
+/* When a map opens, by its label: an entry ending in '_' takes every map starting with it; any other takes that map and
+   its insides (CeruleanCity, CeruleanCity_House3). The first that fits wins. In story order as the bot plays it, which
+   isn't always the only way (Saffron's open from the Tea on, but it goes after Fuchsia). */
+static const struct { const char *label; uint32_t need; } PLACES[] = {
+    {"PalletTown_ProfessorOaksLab", 0},
+    {"PalletTown", N(POKEDEX)}, {"Route1", N(POKEDEX)}, {"ViridianCity", N(POKEDEX)}, {"Route22", N(POKEDEX)},
+    {"Route2_House", N(BOULDER)}, /* by Diglett's Cave, or Cut */
+    {"Route2", N(POKEDEX)}, {"ViridianForest", N(POKEDEX)}, {"PewterCity", N(POKEDEX)},
+    {"Route3", N(BOULDER)}, {"MtMoon_", N(BOULDER)}, {"Route4", N(BOULDER)}, {"CeruleanCity", N(BOULDER)}, {"Route24", N(BOULDER)},
+    {"Route25", N(BOULDER)}, {"Route5", N(BOULDER)}, {"Route6", N(BOULDER)}, {"UndergroundPath_", N(BOULDER)},
+    {"VermilionCity", N(BOULDER)}, {"SSAnne_", N(BOULDER)}, {"Route11", N(BOULDER)}, {"DiglettsCave_", N(BOULDER)},
+    {"Route9", N(CUT)}, {"Route10", N(CUT)}, {"RockTunnel_", N(CUT)}, {"LavenderTown", N(CUT)}, {"Route8", N(CUT)},
+    {"Route7", N(CUT)}, {"CeladonCity", N(CUT)}, {"PokemonTower_", N(CUT) | N(SCOPE)}, /* ghosts can't be caught unseen */
+    {"Route12_FishingHouse", N(FLUTE)}, {"Route12", N(CUT)}, {"Route16_House", N(CUT)}, {"Route16", N(CUT) | N(FLUTE)},
+    {"Route13", N(FLUTE)}, {"Route14", N(FLUTE)}, {"Route15", N(FLUTE)}, {"Route17", N(FLUTE) | N(BICYCLE)}, /* Cycling Road */
+    {"Route18", N(FLUTE)}, {"FuchsiaCity", N(FLUTE)}, {"SafariZone_", N(FLUTE)},
+    {"SaffronCity", N(TEA)}, {"SilphCo_", N(TEA)},
+    {"PowerPlant", N(SURF)}, {"Route19", N(SURF)}, {"Route20", N(SURF)}, {"Route21_", N(SURF)},
+    {"SeafoamIslands_B3F", N(SURF) | N(STRENGTH)}, {"SeafoamIslands_B4F", N(SURF) | N(STRENGTH)}, {"SeafoamIslands_", N(SURF)},
+    {"CinnabarIsland", N(SURF)}, {"PokemonMansion_", N(SURF)},
+    {"Route23", N(EARTH)}, {"VictoryRoad_", N(EARTH) | N(STRENGTH)}, {"IndigoPlateau", N(EARTH)},
+    {"CeruleanCave_", N(CAVE) | N(SURF)},
+    {"MtEmber_RubyPath", N(CHAMPION) | N(TRI_PASS) | N(STRENGTH) | N(ROCK_SMASH)}, /* the Ruby's for after the League */
+    {"MtEmber_Summit", N(TRI_PASS) | N(STRENGTH) | N(ROCK_SMASH)}, {"MtEmber_", N(TRI_PASS)},
+    {"TwoIsland_CapeBrink", N(TRI_PASS) | N(SURF)}, {"ThreeIsland_BerryForest", N(TRI_PASS) | N(SURF)},
+    {"OneIsland", N(TRI_PASS)}, {"TwoIsland", N(TRI_PASS)}, {"ThreeIsland", N(TRI_PASS)},
+    {"FourIsland", N(RAINBOW_PASS)}, {"FiveIsland", N(RAINBOW_PASS)}, {"SixIsland", N(RAINBOW_PASS)}, {"SevenIsland", N(RAINBOW_PASS)},
+};
+
+static uint32_t placeNeed(const char *label) {
+    for (size_t i = 0; i < sizeof PLACES / sizeof *PLACES; i++) {
+        size_t n = strlen(PLACES[i].label);
+        if (!strncmp(label, PLACES[i].label, n) && (PLACES[i].label[n - 1] == '_' || !label[n] || label[n] == '_')) return PLACES[i].need;
+    }
+    return N(CHAMPION); /* anywhere else: after the League */
+}
+
+static int rank(uint32_t need) { return need ? 32 - __builtin_clz(need) : 0; } /* how late it opens: 0 for now */
+
+const char *dexHowName(int how) {
+    static const char *names[DEX_HOWS] = {"grass", "surfing", "Old Rod", "Good Rod", "Super Rod", "Rock Smash", "starter", "gift", "battle",
+                                          "trade", "fossil", "prize", "evolve", "breed", "another run", "the other game"};
+    return how >= 0 && how < DEX_HOWS ? names[how] : "?";
+}
+
+const char *dexNeedName(int need) {
+    static const char *names[DEX_NEEDS] = {"Pokédex", "Boulder Badge", "Cascade Badge", "Cut", "Old Rod", "Thunder Badge", "Bicycle",
+                                           "Rainbow Badge", "Coin Case", "Silph Scope", "Poké Flute", "Good Rod", "Super Rod", "Soul Badge",
+                                           "Surf", "Strength", "Tea", "Marsh Badge", "Volcano Badge", "Tri-Pass", "Rock Smash", "Earth Badge",
+                                           "Hall of Fame", "Rainbow Pass", "Cerulean Cave"};
+    return need >= 0 && need < DEX_NEEDS ? names[need] : "";
+}
+
+const char *dexActionName(int action) {
+    static const char *names[DEX_ACTIONS] = {"caught", "catch", "hunt", "needed", "get", "later", "none"};
+    return action >= 0 && action < DEX_ACTIONS ? names[action] : "?";
+}
+
+/* ---- The table ---- */
+
+/* Key items that open things, by the bit they stand for. */
+static const struct { int need; const char *item; } KEYS[] = {
+    {DEX_NEED_OLD_ROD, "OLD ROD"}, {DEX_NEED_GOOD_ROD, "GOOD ROD"}, {DEX_NEED_SUPER_ROD, "SUPER ROD"}, {DEX_NEED_BICYCLE, "BICYCLE"},
+    {DEX_NEED_COINS, "COIN CASE"}, {DEX_NEED_SCOPE, "SILPH SCOPE"}, {DEX_NEED_FLUTE, "POKé FLUTE"}, {DEX_NEED_TEA, "TEA"},
+    {DEX_NEED_TRI_PASS, "TRI-PASS"}, {DEX_NEED_RAINBOW_PASS, "RAINBOW PASS"}};
+
+static int gameOf(FR *fr) { return frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); } /* 1: LeafGreen */
+
+static void put(DexTable *t, DexSource s) {
+    if (t->count < (int)(sizeof t->sources / sizeof *t->sources) && s.species > 0 && s.species < DEX_SPECIES) t->sources[t->count++] = s;
+}
+
+/* Where each item can be had (an item ball, someone's gift, a Mart), as the earliest that opens: for stones and fossils. */
+typedef struct { uint32_t need[400]; bool any[400]; int16_t map[400]; } Items;
+
+static void itemAt(Items *items, int item, uint32_t need, int map) {
+    if (item <= 0 || item >= 400) return;
+    if (!items->any[item] || rank(need) < rank(items->need[item])) items->need[item] = need, items->map[item] = map;
+    items->any[item] = true;
+}
+
+/* A map's tiles that wild Pokémon turn up on: land (and of those, how many are tall grass), water. */
+static void tilesOf(FR *fr, int group, int num, int *land, int *grass, int *water) {
+    *land = *grass = *water = 0;
+    int w, h;
+    if (!frMapSize(fr, group, num, &w, &h)) return;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int type = frEncounterType(fr, group, num, x, y);
+            *land += type == 1, *water += type == 2;
+        }
+    static _Thread_local FRMap m;
+    if (*land && frMapAt(fr, group, num, &m))
+        for (int i = 0; i < m.width * m.height; i++) *grass += m.behavior[i] == FR_GRASS;
+}
+
+static void build(FR *fr, DexTable *t) {
+    memset(t, 0, sizeof *t);
+    snprintf(t->game, sizeof t->game, "%s", gameOf(fr) ? "LeafGreen" : "FireRed");
+    static Items items;
+    memset(&items, 0, sizeof items);
+    static FRMap m;
+    uint32_t tradeInfo = frSym(fr, "EventScript_GetInGameTradeSpeciesInfo"), trades = frSym(fr, "sInGameTrades");
+    static int fossilScientists, gifts; /* (static: the script walks below fill them; built under a lock) */
+    static struct { int16_t species, map, level; } fossils[4];
+    static struct { int16_t species, level, price; } given[16];
+    fossilScientists = 0;
+
+    /* Every map: its wild Pokémon, then what its scripts do. */
+    for (int g = 0; g < 43; g++)
+        for (int n = 0; n < 256; n++) {
+            const char *label = frMapLabel(fr, g, n);
+            if (!label[0] || !strncmp(label, "gMapGroup", 9)) break;
+            int map = g << 8 | n;
+            uint32_t need = placeNeed(label);
+            static const int habitats[6] = {FR_LAND, FR_WATER, FR_OLD_ROD, FR_GOOD_ROD, FR_SUPER_ROD, FR_ROCK_SMASH};
+            static const uint32_t extra[6] = {0, N(SURF), N(OLD_ROD), N(GOOD_ROD), N(SUPER_ROD), N(ROCK_SMASH)};
+            int land = -1, grass = 0, water = 0;
+            t->wildFirst[map] = t->count;
+            for (int k = 0; k < 6; k++) {
+                FRWild wild[16];
+                int count = frWild(fr, g, n, habitats[k], wild, 16);
+                if (count && land < 0) tilesOf(fr, g, n, &land, &grass, &water);
+                if ((k == 0 && !land) || (k == 1 && !water)) continue; /* a table the map never uses (Route 21 South's grass) */
+                uint32_t more = extra[k] | (k == 0 && !strcmp(label, "Route12") ? N(FLUTE) : 0); /* Route 12's grass is past Snorlax */
+                for (int i = 0; i < count; i++)
+                    put(t, (DexSource){k, 0, 0, wild[i].percent, wild[i].minLevel, wild[i].maxLevel, frNational(fr, wild[i].species), 0,
+                                       k == 0 && !grass, map, need | more}); /* param 1: a cave's floor, not grass */
+            }
+            t->wildCount[map] = t->count - t->wildFirst[map];
+            if (!frMapAt(fr, g, n, &m)) continue;
+            uint32_t roots[256];
+            int r = 0;
+            for (int i = 0; i < m.templateCount; i++) roots[r++] = m.templates[i].script;
+            for (int i = 0; i < m.coordCount; i++) roots[r++] = m.coords[i].script;
+            for (int i = 0; i < m.signCount; i++) roots[r++] = m.signs[i].script;
+            r += frMapScripts(fr, g, n, roots + r, 256 - r);
+            gifts = 0;
+            for (int i = 0; i < r; i++) {
+                __block int giveVar = 0, giveLevel = 0, setCount = 0, tradeIndex = -1, traded = 0, statics = 0;
+                __block uint32_t wants = 0;
+                static uint32_t staticAt[4];
+                static struct { int var, value, price; } set[32];
+                frScriptEach(fr, roots[i], ^(uint32_t a, int op) {
+                    if (op == 0x79) { /* givemon species level item */
+                        int species = frRead(fr, a + 1, 2), level = frRead(fr, a + 3, 1);
+                        if (species >= 0x4000) giveVar = species, giveLevel = level; /* from a var: set below */
+                        else if (strstr(label, "_PokemonLab_ExperimentRoom") && fossilScientists < 4)
+                            fossils[fossilScientists++] = (typeof(fossils[0])){frNational(fr, species), map, level};
+                        else if (gifts < 16) given[gifts++] = (typeof(given[0])){frNational(fr, species), level, -1};
+                    }
+                    if (op == 0x47) /* checkitem: a key item it wants first */
+                        for (int k = 0; k < (int)(sizeof KEYS / sizeof *KEYS); k++)
+                            if ((int)frRead(fr, a + 1, 2) == frItemId(fr, KEYS[k].item)) wants |= 1u << KEYS[k].need;
+                    if (frSymName(fr, a) && strstr(frSymName(fr, a), "NoPokeFlute")) wants |= N(FLUTE); /* Snorlax: a special looks */
+                    if (op == 0xB6 && !strstr(label, "PokemonTower") && statics < 4) { /* setwildbattle (not the Marowak's ghost) */
+                        int species = frRead(fr, a + 1, 2);
+                        if (species > 0 && species < 412) staticAt[statics++] = a;
+                    }
+                    if (op == 0x16 && setCount < 32) { /* setvar: a var a givemon reads, and maybe a price right after */
+                        int next = frRead(fr, a + 5, 1) == 0x16 ? frRead(fr, a + 8, 2) : -1;
+                        set[setCount++] = (typeof(set[0])){frRead(fr, a + 1, 2), frRead(fr, a + 3, 2), next};
+                        if (frRead(fr, a + 1, 2) == 0x8008) tradeIndex = frRead(fr, a + 3, 2);
+                    }
+                    if (op == 0x04 && tradeInfo && frRead(fr, a + 1, 4) == tradeInfo) traded = 1;
+                    if (op == 0x1A && frRead(fr, a + 1, 2) == 0x8000) itemAt(&items, frRead(fr, a + 3, 2), need, map); /* an item given or found */
+                    if (op == 0x86) /* pokemart: its list */
+                        for (uint32_t p = frRead(fr, a + 1, 4), k = 0; p >> 24 == 8 && k < 32 && frRead(fr, p, 2); p += 2, k++) itemAt(&items, frRead(fr, p, 2), need, map);
+                });
+                for (int k = 0; k < statics; k++)
+                    put(t, (DexSource){DEX_STATIC, 0, 0, 0, frRead(fr, staticAt[k] + 3, 1), frRead(fr, staticAt[k] + 3, 1), frNational(fr, frRead(fr, staticAt[k] + 1, 2)),
+                                       0, 0, map, need | wants});
+                for (int k = 0; giveVar && k < setCount; k++)
+                    if (set[k].var == giveVar && set[k].value > 0 && set[k].value < 412 && gifts < 16) {
+                        bool prize = strstr(label, "PrizeRoom") != NULL;
+                        given[gifts++] = (typeof(given[0])){frNational(fr, set[k].value), giveLevel, prize ? set[k].price : -1};
+                    }
+                if (traded && tradeIndex >= 0 && tradeIndex < 16 && trades) { /* InGameTrade: 60 bytes, species at 0xC, wanted at 0x38 */
+                    uint32_t trade = trades + 60 * tradeIndex;
+                    put(t, (DexSource){DEX_TRADE, 0, 0, 0, 0, 0, frNational(fr, frRead(fr, trade + 0xC, 2)), frNational(fr, frRead(fr, trade + 0x38, 2)), 0, map, need});
+                }
+            }
+            /* What this map's people hand over: Oak's three, the Dojo's two (one of each set), prizes, the rest. */
+            bool starters = !strcmp(label, "PalletTown_ProfessorOaksLab"), prizes = strstr(label, "PrizeRoom") != NULL;
+            int distinct = 0;
+            for (int i = 0; i < gifts; i++) {
+                bool again = false;
+                for (int j = 0; j < i; j++) again |= given[j].species == given[i].species;
+                distinct += !again;
+            }
+            for (int i = 0; i < gifts; i++) {
+                bool again = false;
+                for (int j = 0; j < i; j++) again |= given[j].species == given[i].species;
+                if (again) continue;
+                int how = starters ? DEX_STARTER : prizes ? DEX_PRIZE : DEX_GIFT, choice = starters ? 1 : !prizes && distinct > 1 ? 3 : 0;
+                put(t, (DexSource){how, 0, choice, 0, given[i].level, given[i].level, given[i].species, 0, prizes ? given[i].price : 0, map,
+                                   need | (prizes ? N(COINS) : 0)});
+            }
+        }
+
+    /* Fossils: revived on Cinnabar from the item each is named for; Mt. Moon's two are one or the other. */
+    static const char *fossilItems[][2] = {{"OMANYTE", "HELIX FOSSIL"}, {"KABUTO", "DOME FOSSIL"}, {"AERODACTYL", "OLD AMBER"}};
+    for (int i = 0; i < fossilScientists; i++) {
+        char name[13];
+        frSpeciesName(fr, fossils[i].species, name);
+        for (int k = 0; k < 3; k++) {
+            int item = frItemId(fr, fossilItems[k][1]);
+            if (strcmp(name, fossilItems[k][0]) || item <= 0 || item >= 400) continue;
+            bool moon = items.any[item] && !strncmp(frMapLabel(fr, items.map[item] >> 8, items.map[item] & 255), "MtMoon", 6);
+            put(t, (DexSource){DEX_FOSSIL, 0, moon ? 2 : 0, 0, fossils[i].level, fossils[i].level, fossils[i].species, 0, item, fossils[i].map,
+                               placeNeed(frMapLabel(fr, fossils[i].map >> 8, fossils[i].map & 255)) | (items.any[item] ? items.need[item] : N(CHAMPION))});
+        }
+    }
+
+    /* Families: gEvolutionTable (5 of {method, param, target} per species) and the egg groups (gSpeciesInfo + 20, 21:
+       15 is Undiscovered, 13 Ditto). */
+    uint32_t evolutions = frSym(fr, "gEvolutionTable"), info = frSym(fr, "gSpeciesInfo");
+    for (int s = 1; s < 412; s++) {
+        int from = frNational(fr, s);
+        if (from <= 0 || from >= DEX_SPECIES) continue;
+        int g1 = frRead(fr, info + 28 * s + 20, 1), g2 = frRead(fr, info + 28 * s + 21, 1);
+        t->breeds[from] = g1 != 15 && g2 != 15;
+        if (g1 == 13) t->ditto = from;
+        for (int i = 0; evolutions && i < 5; i++) {
+            uint32_t e = evolutions + 40 * s + 8 * i;
+            int method = frRead(fr, e, 2), param = frRead(fr, e + 2, 2), into = frNational(fr, frRead(fr, e + 4, 2));
+            if (!method || into <= 0 || into >= DEX_SPECIES) continue;
+            uint32_t need = 0;
+            if (method == 7 || method == 6) need |= param > 0 && param < 400 && items.any[param] ? items.need[param] : N(CHAMPION); /* a stone, or a held
+                                                                                                                 item: where it's had */
+            if (method == 5 || method == 6) need |= N(CHAMPION); /* by trading it: another run, after the League */
+            t->parent[into] = from;
+            put(t, (DexSource){DEX_EVOLVE, method, 0, 0, method == 4 || method >= 8 ? param : 0, 0, into, from, param, -1, need});
+        }
+    }
+    for (int s = 1; s < DEX_SPECIES; s++) {
+        int e = s;
+        for (int depth = 0; t->parent[e] && depth < 4; depth++) e = t->parent[e];
+        t->egg[s] = e;
+    }
+}
+
+static pthread_mutex_t building = PTHREAD_MUTEX_INITIALIZER;
+static DexTable *tables[2];
+static bool otherTried[2];
+
+const DexTable *dexTable(FR *fr) {
+    int game = gameOf(fr);
+    pthread_mutex_lock(&building);
+    if (!tables[game]) {
+        DexTable *t = malloc(sizeof *t);
+        build(fr, t);
+        tables[game] = t;
+    }
+    pthread_mutex_unlock(&building);
+    return tables[game];
+}
+
+/* The other game's ROM, found in this folder by the code in its header (0xAC) and its revision (0xBC) the symbols fit. */
+const DexTable *dexOther(FR *fr) {
+    int other = !gameOf(fr);
+    pthread_mutex_lock(&building);
+    if (!tables[other] && !otherTried[other]) {
+        otherTried[other] = true;
+        const char *code = other ? "BPGE" : "BPRE", *symbols = other ? "data/pokeleafgreen_rev1.sym" : "data/pokefirered.sym";
+        DIR *d = opendir(".");
+        for (struct dirent *e; d && (e = readdir(d)) && !tables[other];) {
+            size_t n = strlen(e->d_name);
+            if (n <= 4 || strcasecmp(e->d_name + n - 4, ".gba")) continue;
+            FILE *f = fopen(e->d_name, "rb");
+            char header[0x14] = {0};
+            if (f && fseek(f, 0xAC, SEEK_SET) == 0) fread(header, 1, sizeof header, f);
+            if (f) fclose(f);
+            if (memcmp(header, code, 4) || header[0xBC - 0xAC] != other) continue;
+            FR *them = frOpen(e->d_name, symbols);
+            if (!them) continue;
+            DexTable *t = malloc(sizeof *t);
+            build(them, t);
+            tables[other] = t;
+            frClose(them);
+        }
+        if (d) closedir(d);
+    }
+    pthread_mutex_unlock(&building);
+    return tables[other];
+}
+
+/* ---- The plan ---- */
+
+/* The game as it stands, for weighing ways: what's open, owned and in hand. */
+typedef struct {
+    uint32_t open;
+    bool owned[DEX_SPECIES];
+    int held[DEX_SPECIES];
+    bool taken[4]; /* a choice made: 1 the starter, 2 a fossil, 3 the Dojo's */
+    int fossil;    /* ...the fossil taken, while it's still to revive */
+} Now;
+
+static int item(FR *fr, const char *name) { /* item ids by name, looked up once per game */
+    static _Thread_local struct { FR *fr; char name[16]; int id; } cache[32];
+    static _Thread_local int count;
+    for (int i = 0; i < count; i++)
+        if (cache[i].fr == fr && !strcmp(cache[i].name, name)) return cache[i].id;
+    int id = frItemId(fr, name);
+    if (count < 32) cache[count].fr = fr, snprintf(cache[count].name, 16, "%s", name), cache[count++].id = id;
+    return id;
+}
+
+static bool has(FR *fr, const char *name) { return frHasItem(fr, item(fr, name)); }
+
+static uint32_t openNow(FR *fr) {
+    uint32_t o = 0;
+    static const int badges[8] = {DEX_NEED_BOULDER, DEX_NEED_CASCADE, DEX_NEED_THUNDER, DEX_NEED_RAINBOW, DEX_NEED_SOUL, DEX_NEED_MARSH,
+                                  DEX_NEED_VOLCANO, DEX_NEED_EARTH};
+    for (int i = 0; i < 8; i++)
+        if (frFlag(fr, 0x820 + i)) o |= 1u << badges[i];
+    if (frFlag(fr, FR_FLAG_GOT_POKEDEX)) o |= N(POKEDEX);
+    if (worldCanCut(fr)) o |= N(CUT);
+    if (worldCanSurf(fr)) o |= N(SURF);
+    if (frFlag(fr, 0x823) && has(fr, "HM04")) o |= N(STRENGTH);
+    if (frFlag(fr, 0x825) && has(fr, "HM06")) o |= N(ROCK_SMASH);
+    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++)
+        if (has(fr, KEYS[i].item)) o |= 1u << KEYS[i].need;
+    if (frFlag(fr, 0x2A6)) o |= N(TEA); /* (the guards drank it) */
+    if (frFlag(fr, 0x82C)) o |= N(CHAMPION);
+    static _Thread_local FR *caveFor;
+    static _Thread_local int caveFlag;
+    if (caveFor != fr) { /* Cerulean Cave's guard: gone once his flag's set (after the Hall of Fame and the Sevii Islands) */
+        static _Thread_local FRMap m;
+        int g, n;
+        caveFor = fr, caveFlag = 0;
+        if (frFindMap(fr, "CeruleanCity", &g, &n) && frMapAt(fr, g, n, &m))
+            for (int i = 0; i < m.templateCount; i++)
+                if (frSymName(fr, m.templates[i].script) && strstr(frSymName(fr, m.templates[i].script), "CeruleanCaveGuard")) caveFlag = m.templates[i].flag;
+    }
+    if (caveFlag && frFlag(fr, caveFlag)) o |= N(CAVE);
+    return o;
+}
+
+bool dexOpen(FR *fr, uint32_t need) { return !(need & ~openNow(fr)); }
+
+static void lookAround(FR *fr, Now *now) {
+    memset(now, 0, sizeof *now);
+    now->open = openNow(fr);
+    for (int s = 1; s < DEX_SPECIES; s++) now->owned[s] = frOwned(fr, s);
+    FRState st;
+    frState(fr, &st);
+    for (int i = 0; i < st.partyCount; i++) {
+        int s = frNational(fr, st.party[i].speciesId);
+        if (s > 0 && s < DEX_SPECIES) now->held[s]++;
+    }
+    static _Thread_local FRStored stored[420];
+    int count = frStored(fr, stored, 420);
+    for (int i = 0; i < count; i++) {
+        int s = frNational(fr, stored[i].speciesId);
+        if (s > 0 && s < DEX_SPECIES) now->held[s]++;
+    }
+    now->taken[1] = frFlag(fr, FR_FLAG_GOT_POKEMON);
+    now->fossil = has(fr, "HELIX FOSSIL") ? item(fr, "HELIX FOSSIL") : has(fr, "DOME FOSSIL") ? item(fr, "DOME FOSSIL") : 0;
+    now->taken[2] = now->fossil || frOwned(fr, 138) || frOwned(fr, 140) || frVar(fr, 0x4069) == 1 || frVar(fr, 0x4069) == 2;
+    now->taken[3] = frFlag(fr, 0x278);
+}
+
+/* A way to one: how, where, what it still waits for, whether it rests on a rare encounter, and a rough cost (encounters,
+   or the like) to break ties. */
+typedef struct {
+    bool ok, rare, once;
+    int how, map, percent, from, param, method, minLevel;
+    uint32_t need;
+    int effort;
+} Way;
+
+/* When it opens, for comparing: everything after the League counts as one time. */
+static int tier(uint32_t need) { return rank(need) < rank(N(CHAMPION)) ? rank(need) : rank(N(CHAMPION)); }
+
+/* Better: a sure way over a rare one; then one open now, the cheaper of two that are; of two that aren't, the one that
+   opens first (it's how it'll be got: once open, it's caught), then the cheaper. So a rare family's hunt goes for its
+   first form (Cubone in Pokémon Tower, not Marowak on Seven Island). */
+static bool better(const Way *a, const Way *b) {
+    if (!a->ok) return false;
+    if (!b->ok) return true;
+    if (a->rare != b->rare) return !a->rare;
+    if (!a->need != !b->need) return !a->need;
+    if (a->need && tier(a->need) != tier(b->need)) return tier(a->need) < tier(b->need);
+    if (a->effort != b->effort) return a->effort < b->effort;
+    return rank(a->need) < rank(b->need);
+}
+
+static Way direct(FR *fr, const DexSource *s, const Now *now) {
+    Way w = {true, dexWild(s->how) && s->percent <= 10, false, s->how, s->map, s->percent, s->from, s->param, s->method, s->minLevel, s->need & ~now->open};
+    static const int factor[6] = {1, 1, 2, 2, 2, 3}; /* a rod's bite comes one cast in two; Rock Smash, one rock in a few */
+    if (!dexWild(s->how)) {
+        w.once = s->how != DEX_PRIZE, w.effort = s->how == DEX_PRIZE ? s->param / 5 : s->how == DEX_TRADE ? 30 : 10;
+        if (s->how == DEX_PRIZE && frMoney(fr) < s->param * 20) w.need |= N(CHAMPION) & ~now->open; /* coins are ₽20 each: the
+                                                                     dear ones wait for the money (Porygon's 9999) */
+        return w;
+    }
+    w.effort = 1000 * factor[s->how] / (s->percent ? s->percent : 1); /* (in tenths of an encounter) */
+    const char *label = s->map >= 0 ? frMapLabel(fr, s->map >> 8, s->map & 255) : "";
+    if (!strncmp(label, "SafariZone_", 11)) w.effort *= 3; /* ₽500 a trip, and balls thrown blind */
+    if (!strncmp(label, "SSAnne_", 7)) w.effort *= 2;      /* the dock, while the ship's in */
+    return w;
+}
+
+typedef struct {
+    FR *fr;
+    const DexTable *t, *other;
+    const Now *now;
+    Way best[DEX_SPECIES];     /* the best way to one (another one, if it's owned) */
+    Way bestWild[DEX_SPECIES]; /* the best odds anywhere, and open now: */
+    Way openWild[DEX_SPECIES];
+    bool otherSure[DEX_SPECIES], otherAny[DEX_SPECIES]; /* the other game gets it without a rare hunt; at all */
+} Weigh;
+
+/* An evolution's own cost and what it waits for: a stone (where it's had), a trade (another run). */
+static void evolveStep(const DexSource *e, Way *w) {
+    w->effort += e->method == 4 || e->method >= 8 ? ((e->param > 20 ? (e->param - 20) / 2 : 0) + 1) * 10 : e->method == 7 ? 20 : e->method <= 3 ? 200 : 100;
+}
+
+/* The ways to s through its family: evolving one before it (in hand, or got), or breeding one of the family. */
+static void family(Weigh *x, int s, bool breed) {
+    const DexTable *t = x->t;
+    const Now *now = x->now;
+    for (int i = 0; i < t->count; i++) {
+        const DexSource *e = &t->sources[i];
+        if (e->how != DEX_EVOLVE || e->species != s) continue;
+        /* One in hand evolves into one thing (Eevee): those in hand, then a once-only one (the gift), go to the first of
+           what it becomes that's still to catch */
+        int before = 0, held = now->held[e->from];
+        for (int k = 0; k < t->count; k++)
+            before += t->sources[k].how == DEX_EVOLVE && t->sources[k].from == e->from && t->sources[k].species < s && t->sources[k].species <= DEX_KANTO &&
+                      !now->owned[t->sources[k].species];
+        const Way *another = &x->best[e->from];
+        Way w = {0};
+        if (before < held) w = (Way){true, false, false, DEX_EVOLVE, -1, 0, e->from, e->param, e->method, 0, 0, 0};
+        else if (another->ok && another->how != DEX_BREED && (!another->once || before < held + 1))
+            w = *another, w.how = DEX_EVOLVE, w.from = e->from, w.param = e->param, w.method = e->method;
+        if (!w.ok) continue;
+        w.need |= e->need & ~now->open;
+        evolveStep(e, &w);
+        if (better(&w, &x->best[s])) x->best[s] = w;
+    }
+    if (!breed || !t->ditto) return;
+    /* Bred: an egg of its family (Nidoran♀'s can be either Nidoran), hatched and raised to it. */
+    int egg = t->egg[s];
+    Way parent = {0};
+    for (int p = 1; p < DEX_SPECIES; p++) {
+        bool kin = t->egg[p] == egg || (t->egg[p] == 29 && egg == 32);
+        if (!kin || p == s || !t->breeds[p] || p == t->ditto) continue;
+        Way w = now->held[p] ? (Way){true} : x->best[p];
+        if (w.ok && w.how != DEX_BREED && better(&w, &parent)) parent = w, parent.from = p;
+    }
+    Way ditto = now->held[t->ditto] ? (Way){true} : x->best[t->ditto];
+    if (!parent.ok || !ditto.ok) return;
+    Way w = {true, parent.rare, false, DEX_BREED, -1, 0, parent.from, 0, 0, 0, (parent.need | ditto.need | N(RAINBOW_PASS)) & ~now->open,
+             parent.effort + 300};
+    for (int c = s, depth = 0; c != egg && t->parent[c] && depth < 4; c = t->parent[c], depth++) /* raised from the egg up */
+        for (int i = 0; i < t->count; i++)
+            if (t->sources[i].how == DEX_EVOLVE && t->sources[i].species == c && t->sources[i].from == t->parent[c]) {
+                w.need |= t->sources[i].need & ~now->open;
+                evolveStep(&t->sources[i], &w);
+                break;
+            }
+    if (better(&w, &x->best[s])) x->best[s] = w;
+}
+
+static void weigh(Weigh *x) {
+    const DexTable *t = x->t;
+    const Now *now = x->now;
+    memset(x->best, 0, sizeof x->best), memset(x->bestWild, 0, sizeof x->bestWild), memset(x->openWild, 0, sizeof x->openWild);
+    for (int trades = 0; trades < 2; trades++) { /* trades once what they want is weighed */
+        for (int i = 0; i < t->count; i++) {
+            const DexSource *s = &t->sources[i];
+            if (s->how == DEX_EVOLVE || (s->how == DEX_TRADE) != trades) continue;
+            if (s->choice && now->taken[s->choice] && !(s->how == DEX_FOSSIL && now->fossil == s->param)) continue; /* a choice made: the
+                                                                                         rest of its set are gone */
+            Way w = direct(x->fr, s, now);
+            if (w.once && now->owned[s->species]) continue;   /* a one-off already had */
+            if (s->how == DEX_TRADE && !now->held[s->from]) { /* what they want, first */
+                const Way *want = &x->best[s->from];
+                w.need |= want->ok ? want->need : N(CHAMPION);
+                w.rare = !want->ok || want->rare, w.effort += want->effort;
+            }
+            if (better(&w, &x->best[s->species])) x->best[s->species] = w;
+            if (dexWild(s->how) && w.percent > x->bestWild[s->species].percent) x->bestWild[s->species] = w;
+            if (dexWild(s->how) && !w.need && w.percent > x->openWild[s->species].percent) x->openWild[s->species] = w;
+        }
+        for (int pass = 0; pass < 2; pass++) /* up the families: evolving, then (after the trades) breeding, twice over for chains */
+            for (int s = 1; s < DEX_SPECIES; s++) family(x, s, trades);
+    }
+    for (int s = 1; s < DEX_SPECIES; s++) { /* the rest of a choice (the other starters): from another run of this game */
+        for (int i = 0; i < t->count; i++)
+            if (t->sources[i].species == s && t->sources[i].choice) {
+                Way w = {true, false, false, DEX_RUN, -1, 0, 0, 0, 0, 0, N(CHAMPION) & ~now->open, 400};
+                if (better(&w, &x->best[s])) x->best[s] = w;
+                break;
+            }
+        if (x->other && x->otherAny[s]) { /* from the other game (rare there too, and someone there hunts it) */
+            Way w = {true, !x->otherSure[s], false, DEX_VERSION, -1, 0, 0, 0, 0, 0, N(CHAMPION) & ~now->open, 400};
+            if (better(&w, &x->best[s])) x->best[s] = w;
+        }
+    }
+}
+
+/* What the other game can get without a rare hunt (sure), and at all, everything open and nothing owned. */
+static void otherGame(FR *fr, const DexTable *other, bool sure[DEX_SPECIES], bool any[DEX_SPECIES]) {
+    static Weigh x;
+    static Now all;
+    memset(&all, 0, sizeof all);
+    all.open = ~0u;
+    x.fr = fr, x.t = other, x.other = NULL, x.now = &all;
+    weigh(&x);
+    for (int s = 1; s < DEX_SPECIES; s++) any[s] = x.best[s].ok && x.best[s].how != DEX_RUN, sure[s] = any[s] && !x.best[s].rare;
+}
+
+static void place(FR *fr, int map, char *out, size_t size) {
+    if (map < 0) {
+        out[0] = 0;
+        return;
+    }
+    worldPretty(frMapLabel(fr, map >> 8, map & 255), out, size);
+}
+
+/* How it'll be got, in a few words: "Route 24 · grass 15%", "raise Ivysaur to Lv 32", "breed from Nidoking". */
+static void describe(FR *fr, const DexTable *t, int species, const Way *w, char *out, size_t size) {
+    char where[64], from[13], thing[16], other[16];
+    place(fr, w->map, where, sizeof where);
+    frSpeciesName(fr, w->from, from);
+    snprintf(other, sizeof other, "%s", strcmp(t->game, "FireRed") ? "FireRed" : "LeafGreen");
+    switch (w->how) {
+    case DEX_GRASS: case DEX_SURF: case DEX_OLD_ROD: case DEX_GOOD_ROD: case DEX_SUPER_ROD: case DEX_ROCK_SMASH:
+        snprintf(out, size, "%s · %s %d%%", where, w->how == DEX_GRASS && w->param ? "cave" : dexHowName(w->how), w->percent);
+        break;
+    case DEX_STARTER: snprintf(out, size, "a starter from Oak"); break;
+    case DEX_GIFT: snprintf(out, size, "a gift: %s", where); break;
+    case DEX_STATIC: snprintf(out, size, "a battle: %s, Lv %d", where, w->minLevel); break;
+    case DEX_TRADE: snprintf(out, size, "trade a %s: %s", from, where); break;
+    case DEX_FOSSIL: frItemName(fr, w->param, thing), snprintf(out, size, "revive the %s on Cinnabar", thing); break;
+    case DEX_PRIZE: snprintf(out, size, "a Game Corner prize: %d coins", w->param); break;
+    case DEX_EVOLVE:
+        if (w->method == 7 || w->method == 6) frItemName(fr, w->param, thing), snprintf(out, size, "evolve %s with a %s", from, thing);
+        else if (w->method == 5) snprintf(out, size, "trade %s to evolve it", from);
+        else if (w->method >= 1 && w->method <= 3) snprintf(out, size, "raise %s's friendship", from);
+        else snprintf(out, size, "raise %s to Lv %d", from, w->param);
+        break;
+    case DEX_BREED: snprintf(out, size, "breed from %s at Four Island", from); break;
+    case DEX_RUN: snprintf(out, size, "trade from another %s run", t->game); break;
+    case DEX_VERSION: snprintf(out, size, "trade from a %s run", other); break;
+    default: snprintf(out, size, "?");
+    }
+    (void)species;
+}
+
+void dexPlan(FR *fr, const bool *team, DexPlan *out) {
+    memset(out, 0, sizeof *out);
+    static _Thread_local Now now;
+    static _Thread_local Weigh x;
+    lookAround(fr, &now);
+    x.fr = fr, x.t = dexTable(fr), x.other = dexOther(fr), x.now = &now;
+    static bool sure[2][DEX_SPECIES], any[2][DEX_SPECIES], sureDone[2];
+    int game = gameOf(fr);
+    if (x.other) { /* (the other game's labels aren't this one's, but every map it weighs by name is in both) */
+        pthread_mutex_lock(&building);
+        if (!sureDone[!game]) otherGame(fr, x.other, sure[!game], any[!game]), sureDone[!game] = true;
+        pthread_mutex_unlock(&building);
+        memcpy(x.otherSure, sure[!game], sizeof x.otherSure), memcpy(x.otherAny, any[!game], sizeof x.otherAny);
+    }
+    weigh(&x);
+    /* What a trade wants (for one it's the best way to), Ditto (to breed), and the team's: caught now, rare or not. */
+    bool needed[DEX_SPECIES] = {0};
+    for (int s = 1; s <= DEX_KANTO; s++) {
+        if (now.owned[s]) continue;
+        if (x.best[s].how == DEX_TRADE && x.best[s].from > 0) needed[x.best[s].from] = true;
+        if (x.best[s].how == DEX_BREED && x.t->ditto) needed[x.t->ditto] = true;
+    }
+    for (int s = 1; team && s <= DEX_KANTO; s++) needed[s] |= team[s];
+    for (int s = 1; s <= DEX_KANTO; s++) {
+        DexEntry *e = &out->e[s];
+        const Way *best = &x.best[s], *open = &x.openWild[s], *anywhere = &x.bestWild[s];
+        char how[56];
+        e->need = DEX_NEEDS, e->map = -1;
+        if (now.owned[s]) {
+            e->action = DEX_OWNED;
+            snprintf(e->text, sizeof e->text, "caught");
+        } else if (open->ok && open->percent > 10) {
+            e->action = DEX_CATCH, e->how = open->how, e->map = open->map, e->percent = open->percent;
+            describe(fr, x.t, s, open, e->text, sizeof e->text);
+        } else if (needed[s] && open->ok) {
+            e->action = DEX_NEED, e->how = open->how, e->map = open->map, e->percent = open->percent;
+            describe(fr, x.t, s, open, how, sizeof how);
+            snprintf(e->text, sizeof e->text, "%s %s", team && team[s] ? "for the team:" : "for a trade:", how);
+        } else if (best->ok && (!best->rare || !dexWild(best->how))) { /* (a rare one's family: from the one hunted, or by trade) */
+            e->action = best->need ? DEX_LATER : DEX_GET, e->how = best->how, e->map = best->map, e->from = best->from, e->percent = best->percent;
+            describe(fr, x.t, s, best, how, sizeof how);
+            if (best->need) e->need = rank(best->need) - 1, snprintf(e->text, sizeof e->text, "later: %s (%s)", how, dexNeedName(e->need));
+            else snprintf(e->text, sizeof e->text, "%s", how);
+        } else if (!anywhere->ok && !best->ok) {
+            e->action = DEX_NONE;
+            snprintf(e->text, sizeof e->text, "not in %s's play: an event", x.t->game);
+        } else if (open->ok && open->percent * 3 >= anywhere->percent * 2) { /* its family's only way in: the odds open now are
+                                                                                 within 2/3 of the best there are */
+            e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
+            describe(fr, x.t, s, open, how, sizeof how);
+            snprintf(e->text, sizeof e->text, "hunt: %s", how);
+        } else {
+            const Way *w = anywhere->ok ? anywhere : best;
+            e->action = DEX_LATER, e->how = w->how, e->map = w->map, e->percent = w->percent, e->from = w->from;
+            e->need = w->need ? rank(w->need) - 1 : DEX_NEEDS;
+            describe(fr, x.t, s, w, how, sizeof how);
+            snprintf(e->text, sizeof e->text, "later: hunt at %s%s%s%s", how, w->need ? " (" : "", w->need ? dexNeedName(e->need) : "", w->need ? ")" : "");
+        }
+        out->counts[e->action]++;
+    }
+}
+
+/* Kept per thread (each run plays on its own), redone when what it depends on moves: the Pokédex, the bag, the party, the
+   badges; and every few seconds of play regardless. */
+static _Thread_local struct {
+    FR *fr;
+    long at;
+    uint32_t key;
+    DexPlan plan;
+} cached;
+
+static uint32_t stateKey(FR *fr) {
+    FRState s;
+    frState(fr, &s);
+    uint32_t h = 2166136261u;
+    for (int i = 1; i <= DEX_KANTO; i++) h = (h ^ frOwned(fr, i)) * 16777619u;
+    h = (h ^ openNow(fr)) * 16777619u;
+    for (int i = 0; i < s.partyCount; i++) h = (h ^ s.party[i].speciesId) * 16777619u;
+    return (h ^ s.partyCount) * 16777619u;
+}
+
+const DexPlan *dexNow(FR *fr) {
+    long f = frFrames(fr);
+    if (cached.fr == fr && f >= cached.at && f - cached.at < 60) return &cached.plan;
+    uint32_t key = stateKey(fr);
+    if (cached.fr != fr || key != cached.key || f < cached.at || f - cached.at > 600) dexPlan(fr, NULL, &cached.plan), cached.key = key;
+    cached.fr = fr, cached.at = f;
+    return &cached.plan;
+}
+
+void dexForget(FR *fr) {
+    if (cached.fr == fr) cached.fr = NULL;
+}
+
+static uint32_t openThisFrame(FR *fr) { /* (asked for map after map as routes are planned) */
+    static _Thread_local struct { FR *fr; long at; uint32_t open; } seen;
+    if (seen.fr != fr || seen.at != frFrames(fr)) seen.fr = fr, seen.at = frFrames(fr), seen.open = openNow(fr);
+    return seen.open;
+}
+
+int dexWildAt(FR *fr, int map, int how, FRWild *out, int max) {
+    const DexTable *t = dexTable(fr);
+    uint32_t open = openThisFrame(fr);
+    int n = 0;
+    for (int i = map >= 0 && map < 43 << 8 ? t->wildFirst[map] : 0; map >= 0 && map < 43 << 8 && i < t->wildFirst[map] + t->wildCount[map] && n < max; i++) {
+        const DexSource *s = &t->sources[i];
+        if (s->how == how && !(s->need & ~open)) out[n++] = (FRWild){s->species, s->minLevel, s->maxLevel, s->percent};
+    }
+    return n;
+}
+
+int dexWantedThere(FR *fr, int map, int how, char *names, size_t size) {
+    const DexTable *t = dexTable(fr);
+    const DexPlan *p = dexNow(fr);
+    struct { uint32_t open; } seen = {openThisFrame(fr)};
+    int odds = 0;
+    size_t used = 0;
+    if (names) names[0] = 0;
+    if (map < 0 || map >= 43 << 8) return 0;
+    for (int i = t->wildFirst[map]; i < t->wildFirst[map] + t->wildCount[map]; i++) {
+        const DexSource *s = &t->sources[i];
+        if (s->how != how || (s->need & ~seen.open) || s->species > DEX_KANTO || !dexWanted(p, s->species)) continue;
+        odds += s->percent;
+        char name[13];
+        frSpeciesName(fr, s->species, name);
+        if (names && used < size) used += snprintf(names + used, size - used, "%s%s", used ? ", " : "", name);
+    }
+    return odds;
+}

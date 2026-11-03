@@ -573,6 +573,14 @@ static int findTask(FR *fr, uint32_t function) {
 
 /* sShopData: the item list at 0x4, the list's cursor row and scroll at 0xC and 0xE, how many items at 0x10. The
    quantity box's task keeps its count in data[1]. */
+int frFishing(FR *fr) {
+    static _Thread_local FR *at;
+    static _Thread_local uint32_t task;
+    if (at != fr) at = fr, task = frSym(fr, "Task_Fishing");
+    int i = task ? findTask(fr, task) : -1;
+    return i < 0 ? -1 : (int16_t)frRead(fr, fr->tasks + 0x28 * i + 8, 2); /* tStep: its data[0] */
+}
+
 int frShop(FR *fr, FRShop *s) {
     memset(s, 0, sizeof *s);
     int quantity = findTask(fr, fr->shopTasks[2]);
@@ -696,15 +704,16 @@ bool frMonIcon(FR *fr, int species, int frame, uint32_t out[32 * 32]) {
 
 /* gWildMonHeaders: {map group, map num, then land, water, rock smash and fishing info pointers}, 20 bytes each, ending
    at group 0xFF. An info is {rate, pointer to slots}; a slot is {min level, max level, u16 species}. Each habitat
-   has fixed odds per slot. */
+   has fixed odds per slot; fishing's 10 are the Old Rod's 2, the Good Rod's 3 and the Super Rod's 5. */
 int frWild(FR *fr, int group, int num, int habitat, FRWild *out, int max) {
     static const int land[] = {20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1}, water[] = {60, 30, 5, 4, 1}, fishing[] = {70, 30, 60, 20, 20, 40, 40, 15, 4, 1};
-    const int *odds = habitat == FR_LAND ? land : habitat == FR_FISHING ? fishing : water;
-    int slots = habitat == FR_LAND ? 12 : habitat == FR_FISHING ? 10 : 5, n = 0;
+    const int *odds = habitat == FR_LAND ? land : habitat >= FR_FISHING ? fishing : water;
+    int slots = habitat == FR_LAND ? 12 : habitat >= FR_FISHING ? 10 : 5, n = 0;
+    int first = habitat == FR_GOOD_ROD ? 2 : habitat == FR_SUPER_ROD ? 5 : 0, last = habitat == FR_OLD_ROD ? 2 : habitat == FR_GOOD_ROD ? 5 : slots;
     for (uint32_t h = fr->wildHeaders; h && frRead(fr, h, 1) != 0xFF; h += 20) {
         if ((int)frRead(fr, h, 1) != group || (int)frRead(fr, h + 1, 1) != num) continue;
-        uint32_t info = frRead(fr, h + 4 + 4 * habitat, 4), list = inROM(info) ? frRead(fr, info + 4, 4) : 0;
-        for (int i = 0; inROM(list) && i < slots; i++) {
+        uint32_t info = frRead(fr, h + 4 + 4 * (habitat > FR_FISHING ? FR_FISHING : habitat), 4), list = inROM(info) ? frRead(fr, info + 4, 4) : 0;
+        for (int i = first; inROM(list) && i < last; i++) {
             int species = frRead(fr, list + 4 * i + 2, 2), lo = frRead(fr, list + 4 * i, 1), hi = frRead(fr, list + 4 * i + 1, 1), k = 0;
             while (k < n && out[k].species != species) k++;
             if (k == n) {
@@ -956,6 +965,48 @@ void frMapOnLoad(FR *fr, FRMap *m, void (^tested)(int flag)) {
         m->water[i] = frSurfable(fr, m->behavior[i]);
         return false;
     });
+}
+
+void frScriptEach(FR *fr, uint32_t script, void (^visit)(uint32_t a, int op)) {
+    enum { MAX = 1024 };
+    uint32_t todo[64], seen[MAX];
+    int pending = 0, seenCount = 0;
+    if (inROM(script)) todo[pending++] = script;
+    while (pending) {
+        uint32_t a = todo[--pending];
+        for (int steps = 0; steps < 2000 && inROM(a); steps++) {
+            bool again = false;
+            for (int i = 0; i < seenCount && !again; i++) again = seen[i] == a;
+            if (again || seenCount == MAX) break;
+            seen[seenCount++] = a;
+            int op = frRead(fr, a, 1);
+            visit(a, op);
+            if (op == 0x04 || op == 0x05 || op == 0x06 || op == 0x07) { /* call, goto, goto_if, call_if: there too */
+                uint32_t to = frRead(fr, a + (op >= 0x06 ? 2 : 1), 4);
+                if (inROM(to) && pending < 64) todo[pending++] = to;
+                if (op == 0x05) break;
+                a += op >= 0x06 ? 6 : 5;
+                continue;
+            }
+            if (op >= 0xD5 || !commandLength[op]) break; /* end, return, trainerbattle */
+            a += commandLength[op];
+        }
+    }
+}
+
+/* MapHeader's map scripts at 8: a type byte and a pointer each, ending at type 0. Types 2 and 4 (on frame, on warp into)
+   point at tables of {var, value, script}, ending at var 0. */
+int frMapScripts(FR *fr, int group, int num, uint32_t *out, int max) {
+    uint32_t header = headerOf(fr, group, num), scripts = header ? frRead(fr, header + 8, 4) : 0;
+    int n = 0;
+    for (int i = 0; inROM(scripts) && i < 16 && n < max; i++) {
+        int type = frRead(fr, scripts + 5 * i, 1);
+        uint32_t p = frRead(fr, scripts + 5 * i + 1, 4);
+        if (!type) break;
+        if (type != 2 && type != 4) out[n++] = p;
+        for (int k = 0; (type == 2 || type == 4) && inROM(p) && k < 16 && n < max && frRead(fr, p + 8 * k, 2); k++) out[n++] = frRead(fr, p + 8 * k + 4, 4);
+    }
+    return n;
 }
 
 int frScriptTrainer(FR *fr, uint32_t script) {
