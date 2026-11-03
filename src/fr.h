@@ -285,6 +285,7 @@ double frTypeEffect(FR *fr, int moveType, int type1, int type2); /* 0, 0.25 ... 
 const char *frTypeName(FR *fr, int type);
 
 bool frBootNewGame(FR *fr, int maxFrames, void (*each)(FR *, void *), void *context); /* title screen to the bedroom; each runs after every press */
+struct mCore *frCore(FR *fr);                     /* its mGBA core, for joining two with a link cable (link.h) */
 bool frSaveState(FR *fr, const char *path);
 bool frLoadState(FR *fr, const char *path);
 bool frScreenshot(FR *fr, const char *path);      /* PNG */

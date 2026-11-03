@@ -312,6 +312,8 @@ void frTap(FR *fr, uint32_t keys) {
 
 long frFrames(FR *fr) { return fr->frames; }
 
+struct mCore *frCore(FR *fr) { return fr->core; }
+
 
 /* A Pokémon's data sits in four 12-byte substructures (G growth: species, then EXP at 4; A attacks: moves; E EVs; M
    misc), encrypted (XOR with personality ^ trainer ID) and shuffled into one of 24 orders picked by personality % 24.
