@@ -304,15 +304,8 @@ static int battle(Bot *b, FR *fr) {
         if (b->moveScore[i] > b->moveScore[b->bestMove]) b->bestMove = i;
     }
     double bestScore = b->moveScore[b->bestMove];
-    /* Spare the strong moves' PP: of the moves that knock it out in as few hits as the strongest (on a low roll), the one
-       with the most PP left. Spending Flamethrower on everything left a Lv 84 Charizard with Ember for Agatha's ghosts:
-       two hits each instead of one, and time for Hypnosis. */
-    if (bestScore > 0 && foe->hp > 0) {
-        int hits = (int)ceil(foe->hp / (bestScore * 0.85)), spare = b->bestMove;
-        for (int i = 0; i < 4; i++)
-            if (b->moveScore[i] > 0 && (int)ceil(foe->hp / (b->moveScore[i] * 0.85)) <= hits && me->pp[i] > me->pp[spare]) spare = i;
-        b->bestMove = spare;
-    }
+    double danger = 0; /* the foe's strongest hit on it, on a high roll */
+    for (int k = 0; k < 4; k++) danger = fmax(danger, botExpectedDamage(fr, foe, me, k) * 1.25);
     if (me->name[0] && foe->name[0] && (foe->hp || bt.outcome)) snprintf(b->goal, sizeof b->goal, "%s: %s vs %s", bt.trainer ? "Battle" : "Wild battle", me->name, foe->name);
     if (foe->name[0] && bt.active) {
         char trainer[32] = "wild";
@@ -418,21 +411,25 @@ static int battle(Bot *b, FR *fr) {
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
         if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
     }
-    /* A trainer battle, one each: the one out low (under 40%), about to go down, or asleep for more than a turn (or
-       frozen), with the foe still standing: a healing item from the bag, unless it knocks the foe out first this turn.
-       Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down; a Full Restore wakes it. healItem: the item, while
-       it's on its way (the bag and the party screen below use it). */
+    /* A trainer battle, one each: the one out under half its HP, or where a high roll would knock it out (with a
+       quarter or more missing: a full one can't be healed, and Snorlax at full HP against Bruno looped in the bag), or
+       asleep for more than a turn (or frozen), with the foe still standing: a healing item from the bag, unless it knocks
+       the foe out first this turn. Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down; a Full Restore wakes
+       it. healItem: the item, while it's on its way (the bag and the party screen below use it). */
     if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0) {
         uint32_t status = frBattlerStatus(fr, 0);
-        double theirs = 0;
-        for (int k = 0; k < 4; k++) theirs = fmax(theirs, botExpectedDamage(fr, foe, me, k));
-        bool firstKO = me->speed > foe->speed && b->moveScore[b->bestMove] * 0.85 >= foe->hp;
-        bool ailing = (status & 7) > 1 || status & 0x20, low = me->hp * 100 < me->maxHp * 40 || theirs * 1.1 >= me->hp;
+        bool ailing = (status & 7) > 1 || status & 0x20; /* (asleep or frozen, it knocks nothing out first: Jynx's Ice
+                                                            Punch took a sleeping Charizard's last 129) */
+        bool firstKO = !ailing && me->speed > foe->speed && b->moveScore[b->bestMove] * 0.85 >= foe->hp;
+        bool low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
         b->healItem = 0;
         for (int k = 3; k >= 0 && !firstKO && (low || ailing); k--) { /* the smallest that covers what's missing, a Full
                                                                           Restore for a status; else the strongest held */
             int item = frItemId(fr, HEALS[k]);
             if (!frItemCount(fr, item) || (ailing && k != 3)) continue;
+            int restores = HEALS_HP[k] < me->maxHp - me->hp ? HEALS_HP[k] : me->maxHp - me->hp;
+            if (!ailing && restores * 1.25 <= danger) continue; /* no more than their next hit takes back: a free turn for
+                                                                   them (four Potions on Kadabra against Mr. Mime) */
             if (!b->healItem || HEALS_HP[k] >= me->maxHp - me->hp) b->healItem = item;
         }
         if (b->healItem) {
@@ -1543,7 +1540,7 @@ static int decide(Bot *b, FR *fr) {
             if (!hurt && !b->rush && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
                 WorldRoute near; /* the grass it'd train in: here, or the nearest */
                 int wild = trainingGround(fr, here) ? here : worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
-                    return (worldGrass(fr, map, area) || !worldGrass(fr, map, 0)) && trainingGround(fr, map);
+                    return worldGrass(fr, map, area) && trainingGround(fr, map);
                 }, &near) ? near.map : -1;
                 /* One being raised stays the job for 20 game minutes (judged from another spot, the cost can come out
                    different, and it'd flip between that and something else at a map's edge) */
@@ -1636,10 +1633,13 @@ static int decide(Bot *b, FR *fr) {
                 WorldRoute probe;
                 /* where: anywhere the frontier has seen them (it keeps what it saw from elsewhere), so the answer doesn't
                    flip as the horizon moves with the player; on its way to buy balls, it goes on buying */
-                bool armed = ballsHeld(b, fr) || frMoney(fr) >= 200, seen = b->wantBalls && !ballsHeld(b, fr);
+                bool walledIn = !strncmp(label, "VictoryRoad_", 12); /* leaving Victory Road sets its boulders back: no Mart
+                                                     trips from inside (it pushed 1F's onto the switch, went for balls, and
+                                                     came back to push it again); the Plateau's Mart is on the way */
+                bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
                 stage = armed && seen && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
-                    return (worldGrass(fr, map, area) || !worldGrass(fr, map, 0)) && missingThere(fr, map, NULL, 0) >= 1; /* rare ones too */
+                    return worldGrass(fr, map, area) && missingThere(fr, map, NULL, 0) >= 1; /* rare ones too */
                 }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
             }
         }
@@ -1667,6 +1667,7 @@ static int decide(Bot *b, FR *fr) {
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && healsHeld(fr) < 3 && frMoney(fr) >= SHOP_RESERVE + 1000 &&
+                   strncmp(label, "VictoryRoad_", 12) && /* (not from inside Victory Road: see walledIn) */
                    frFrames(fr) - b->healShopAt > 30 * 3600) { /* low on healing items, with money: a Mart first (once in a while:
                                                                   the nearest may not sell them) */
             kindOf = "_Mart", person = "_EventScript_Clerk", what = "Stock up on healing items at the nearest Mart", shop = true;
@@ -1841,7 +1842,7 @@ static int decide(Bot *b, FR *fr) {
                                  in Mt. Moon: 1F 1%, B2F 6%) */
         if (hunt && !train)
             worldReach(fr, here, s.x, s.y, depth, ^(int map, int area, int d) {
-                if (worldGrass(fr, map, area) || !worldGrass(fr, map, 0)) best = missingThere(fr, map, NULL, 0) > best ? missingThere(fr, map, NULL, 0) : best;
+                if (worldGrass(fr, map, area)) best = missingThere(fr, map, NULL, 0) > best ? missingThere(fr, map, NULL, 0) : best;
             });
         for (int pass = 0; pass < 3 && !found; pass++) { /* hunting: somewhere they're common, else where the odds are within a
                                                              third of the best; training: close by, else further (deep in the
@@ -1851,7 +1852,7 @@ static int decide(Bot *b, FR *fr) {
             if (pass == 2) destArea.count = 0; /* the story target's own area out of reach as the ROM lays it out (Lt. Surge behind
                                             beams the switches take down): its map will do, and what's there gets solved on arrival */
             found = worldRoute(fr, here, s.x, s.y, reach, ^bool(int map, int area) {
-                bool wild = worldGrass(fr, map, area) || !worldGrass(fr, map, 0); /* caves: anywhere */
+                bool wild = worldGrass(fr, map, area); /* tall grass, or a cave's floor */
                 if (train) return wild && trainingGround(fr, map);
                 if (hunt) return wild && missingThere(fr, map, NULL, 0) >= odds;
                 bool near = !destArea.count;
@@ -1938,11 +1939,10 @@ static int decide(Bot *b, FR *fr) {
                 same &= m.warps[i].warp == r.hop.warp || abs(m.warps[i].x - r.hop.x) + abs(m.warps[i].y - r.hop.y) <= 1;
                 if (same && worldArea(fr, here, m.warps[i].x, m.warps[i].y, true) == from) kind = DOOR, doorGoal(&m, b, i, goal);
             }
-        } else if (hunt) { /* walk the grass (or, in a cave, anywhere) until something jumps out */
-            bool grass = worldGrass(fr, here, 0);
+        } else if (hunt) { /* walk the grass (or a cave's floor) until something jumps out */
             for (int y = 0; y < m.height; y++)
                 for (int x = 0; x < w; x++)
-                    if ((x != s.x || y != s.y) && !blocked(&m, b, x, y) && (grass ? m.behavior[y * w + x] == FR_GRASS : true)) goal[y * w + x] = 1;
+                    if ((x != s.x || y != s.y) && !blocked(&m, b, x, y) && worldWildTile(fr, here, x, y)) goal[y * w + x] = 1;
             for (int i = 0; i < w * m.height; i++) /* not onto spinning floor: that's a ride */
                 if (frSpinWay(m.behavior[i]) >= 0) goal[i] = 0;
             for (int i = 0; i < m.warpCount; i++) /* not onto a ladder or stairs: that's leaving */
