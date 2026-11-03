@@ -7,7 +7,7 @@
 #include "bot.h"
 #include <stdint.h>
 
-enum { STATS_VERSION = 2 }; /* the files' layout: a record of another version is skipped, not misread */
+enum { STATS_VERSION = 3 }; /* the files' layout: a record of another version is skipped, not misread */
 
 /* How a game ended (end). A Champion's game plays on into the post-game and its record keeps going. */
 enum { STATS_PLAYING, STATS_BLACKOUT, STATS_CHAMPION, STATS_ABANDONED /* a new game was asked for */ };
@@ -84,9 +84,9 @@ typedef struct { /* one species in one game, by national number */
                                         (huntHow), while the Pokédex plan wanted it (dexWanted; past 151, while not caught) */
     uint16_t huntMap;                /* ...the last place it was hunted, */
     uint8_t huntHow, huntOdds;       /* ...how (DEX_GRASS, DEX_SURF, a rod: dex.h's, not FR_LAND...) and its odds there (%) */
-    StatsWhen deferred;              /* first put on the plan's deferred list (DEX_LATER); real 0: never */
-    bool passed;                     /* ...while it could be met already, at 10% or lower: left by the post-game rule, not for
-                                        want of a way */
+    StatsWhen passedUp;              /* first left for later by the post-game rule: on the plan's deferred list (DEX_LATER)
+                                        though it could be met already, at 10% or lower (not just for want of a way yet);
+                                        real 0: never */
 } StatsSpecies;
 
 typedef struct { /* one Pokémon's own record, from when the recorder first saw it */

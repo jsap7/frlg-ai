@@ -40,7 +40,7 @@ typedef struct { /* a battle as it plays */
     float low;            /* the party's lowest HP over its max */
     int lowSpecies, lowLevel, fainted;
     int foeSpecies, foeLevel; /* theirs that last hit */
-    int throws, lastBall, safariBalls;
+    int throws, lastBall, safariBalls; /* safariBalls: left at the last look */
     bool failing;
 } Battle;
 
@@ -466,7 +466,7 @@ static void hunt(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot, int frames)
 }
 
 /* The Pokédex plan, each time the bot redoes it (Bot.dex, every couple of seconds): each species' entry, the deferred
-   list, and which on it could be met already. */
+   list, and which on it could be met already (passed up by the post-game rule; before the Pokédex, the list is everything). */
 static void plan(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot, StatsWhen at) {
     if (bot->dexAt == w->planAt) return;
     w->planAt = bot->dexAt;
@@ -481,8 +481,7 @@ static void plan(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot, StatsWhen a
         g->plan[n] = *e;
         if (e->action != DEX_LATER) continue;
         g->planLater[n] = *e;
-        if (!g->species[n].deferred.real) g->species[n].deferred = at;
-        unpassed |= !g->species[n].passed;
+        unpassed |= !g->species[n].passedUp.real;
     }
     if (!unpassed) return;
     const DexTable *t = dexTable(fr);
@@ -491,11 +490,11 @@ static void plan(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot, StatsWhen a
     int known = 0;
     for (int i = 0; i < t->count; i++) {
         const DexSource *s = &t->sources[i];
-        if (!dexWild(s->how) || s->species <= 0 || s->species > DEX_KANTO || p->e[s->species].action != DEX_LATER || g->species[s->species].passed) continue;
+        if (!dexWild(s->how) || s->species <= 0 || s->species > DEX_KANTO || p->e[s->species].action != DEX_LATER || g->species[s->species].passedUp.real) continue;
         int k = 0;
         while (k < known && needs[k] != s->need) k++;
         if (k == known && known < 32) needs[known] = s->need, open[known++] = dexOpen(fr, s->need);
-        if (k < known && open[k]) g->species[s->species].passed = true;
+        if (k < known && open[k]) g->species[s->species].passedUp = at;
     }
 }
 
@@ -583,15 +582,20 @@ static void battleStart(StatsGame *g, StatsWork *w, FR *fr) {
         g->shinies[b->shiny = g->shinyCount++] = (__typeof__(g->shinies[0])){b->wildNational, b->map, b->at, false};
 }
 
+/* Safari Balls aren't in the bag: counted as they go (a catch is noted before its battle ends). */
+static void safariThrows(StatsGame *g, StatsWork *w, FR *fr, Battle *b) {
+    if (!b->safari || !w->safariBalls) return;
+    int left = (int)frRead(fr, w->safariBalls, 1);
+    if (left < b->safariBalls) g->thrown[5] += b->safariBalls - left, b->throws += b->safariBalls - left, b->lastBall = 5;
+    b->safariBalls = left;
+}
+
 static void battleEnd(StatsGame *g, StatsWork *w, FR *fr, bool whiteout) {
     Battle *b = &w->battle;
     b->on = false;
     b->outcome = whiteout ? 2 : frBattleOutcome(fr);
     g->wins += b->outcome == 1, g->losses += b->outcome == 2, g->escapes += b->outcome == 4, g->caught += b->outcome == 7;
-    if (b->safari && w->safariBalls) { /* Safari Balls aren't in the bag */
-        int thrown = b->safariBalls - (int)frRead(fr, w->safariBalls, 1);
-        if (thrown > 0) g->thrown[5] += thrown, b->throws += thrown, b->lastBall = 5;
-    }
+    safariThrows(g, w, fr, b);
     if (b->outcome == 7 && b->lastBall > 0 && b->lastBall <= 12) g->caughtWith[b->lastBall]++;
     if (b->outcome == 7) w->scanPC = true; /* a full party sends it to the PC */
     if (b->shiny >= 0 && b->outcome == 7) g->shinies[b->shiny].caught = true;
@@ -632,6 +636,7 @@ static void battleFrame(StatsGame *g, StatsWork *w, FR *fr, int screen) {
     if (!b->on) return;
     if (screen == FR_SCREEN_FIELD || screen == FR_SCREEN_WHITEOUT) return battleEnd(g, w, fr, screen == FR_SCREEN_WHITEOUT);
     if (screen != FR_SCREEN_BATTLE) return; /* the bag or the party screen, over it */
+    safariThrows(g, w, fr, b);
     bool counting = ++b->frames > 60; /* the first second is the battle setting up: its old numbers aren't hits */
     int attacker = frBattleAttacker(fr);
     for (int k = 0; k < (b->doubles ? 4 : 2); k++) {

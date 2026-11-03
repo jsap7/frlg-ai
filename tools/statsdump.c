@@ -125,7 +125,7 @@ static void full(const StatsGame *g) {
     printf("\n");
     for (int n = 1; n <= 386; n++) {
         const StatsSpecies *sp = &g->species[n];
-        if (!sp->seen.real && !sp->caught.real && !sp->encounters && !sp->huntFrames && !sp->deferred.real) continue;
+        if (!sp->seen.real && !sp->caught.real && !sp->encounters && !sp->huntFrames && !sp->passedUp.real) continue;
         int id = 0;
         for (int k = 1; k < 412 && !id; k++)
             if (frNational(fr, k) == n) id = k;
@@ -135,7 +135,7 @@ static void full(const StatsGame *g) {
                    item(sp->ball), sp->throws, sp->odds, sp->habitat, sp->encountersToCatch);
         printf("%u encounters, hunted %u s", sp->encounters, sp->huntFrames / 60);
         if (sp->huntFrames) printf(" (last on %s, %s %d%%)", place(sp->huntMap), dexHowName(sp->huntHow), sp->huntOdds);
-        if (sp->deferred.real) printf("; deferred %s%s", at(sp->deferred), sp->passed ? ", passed up" : "");
+        if (sp->passedUp.real) printf("; passed up %s", at(sp->passedUp));
         printf("\n");
     }
     static const char *ACTIONS[] = {"owned", "catch", "hunt", "need", "get", "later", "none"};
