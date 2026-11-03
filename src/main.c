@@ -129,7 +129,7 @@ static const char *STATES = "states"; /* where saves go: states/ for FireRed, st
 static int boot(FR *fr) {
     double start = now();
     FRGif *gif = frGifOpen("out/boot.gif", 1);
-    bool ok = frBootNewGame(fr, 60 * 60 * 15, everyFourth, gif);
+    bool ok = frBootNewGame(fr, 60 * 60 * 15, 0, NULL, everyFourth, gif);
     frGifAdd(gif, fr, 2);
     frGifClose(gif);
     printf("%s after %ld frames (%.1f minutes of game time) in %.2f s\n", ok ? "Reached the bedroom" : "Didn't reach the overworld", frFrames(fr),

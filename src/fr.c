@@ -320,6 +320,7 @@ void frTap(FR *fr, uint32_t keys) {
 long frFrames(FR *fr) { return fr->frames; }
 
 struct mCore *frCore(FR *fr) { return fr->core; }
+void frRan(FR *fr, int frames) { fr->frames += frames; }
 
 
 /* A Pokémon's data sits in four 12-byte substructures (G growth: species, then EXP at 4; A attacks: moves; E EVs; M
@@ -1259,8 +1260,15 @@ void frSeed(FR *fr, uint32_t seed) { frWrite(fr, fr->rng, seed, 4); }
 
 int frPartyCursor(FR *fr) { return (int8_t)frRead(fr, fr->partyMenu + 9, 1); } /* gPartyMenu.slotId, after two pointers and a bitfield */
 
-bool frBootNewGame(FR *fr, int maxFrames, void (*each)(FR *, void *), void *context) {
+bool frBootNewGame(FR *fr, int maxFrames, int wait, const char *name, void (*each)(FR *, void *), void *context) {
+    uint8_t *blank = malloc(0x20000); /* the cartridge's flash, wiped: no save, so the main menu starts with NEW GAME */
+    memset(blank, 0xFF, 0x20000);
+    fr->core->savedataRestore(fr->core, blank, 0x20000, true);
+    free(blank);
+    fr->core->reset(fr->core);
+    uint32_t rival = frSym(fr, "Task_OakSpeech_HandleRivalNameInput");
     long start = fr->frames;
+    bool named = false;
     for (int tap = 0; fr->frames - start < maxFrames; tap++) {
         FRState s;
         frState(fr, &s);
@@ -1269,9 +1277,27 @@ bool frBootNewGame(FR *fr, int maxFrames, void (*each)(FR *, void *), void *cont
             frRun(fr, 0, 60);
             return true;
         }
-        /* A gets through the title, menus and Oak's speech (naming the player and rival AAAAAAA); START jumps the
-           naming keyboard to OK. */
-        frTap(fr, tap % 16 == 15 ? FR_START : FR_A);
+        if (s.naming && !named) { /* the keyboard (capitals, the cursor on A): each letter, the wait, then START to OK and A */
+            static const char *ROWS[4] = {"ABCDEF .", "GHIJKL ,", "MNOPQRS", "TUVWXYZ"};
+            frRun(fr, 0, 60);
+            for (int x = 0, y = 0; name && *name; name++)
+                for (int row = 0; row < 4; row++) {
+                    const char *at = strchr(ROWS[row], *name);
+                    if (!at || *name == ' ') continue;
+                    for (; y != row; y += y < row ? 1 : -1) frTap(fr, y < row ? FR_DOWN : FR_UP);
+                    for (; x != at - ROWS[row]; x += x < at - ROWS[row] ? 1 : -1) frTap(fr, x < at - ROWS[row] ? FR_RIGHT : FR_LEFT);
+                    frTap(fr, FR_A);
+                    break;
+                }
+            frRun(fr, 0, wait);
+            frTap(fr, FR_START), frTap(fr, FR_A);
+            named = true;
+        } else if (findTask(fr, rival) >= 0) { /* the rival's: the first of the game's own names, under NEW NAME */
+            int cursor, count;
+            frMenuCursor(fr, &cursor, &count);
+            frTap(fr, cursor < 1 ? FR_DOWN : FR_A);
+        } else /* A gets through the title, menus and Oak's speech; START would jump a naming keyboard to OK */
+            frTap(fr, tap % 16 == 15 ? FR_START : FR_A);
         if (each) each(fr, context);
     }
     return false;

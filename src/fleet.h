@@ -1,6 +1,7 @@
 // fleet.h: runs played side by side, each its own emulator, bot and thread, here or on another Mac. The window only
 // reads a run's snapshot, copied out after each stretch of play, so drawing never races an emulator. A run that blacks
-// out starts a new game: the bedroom save, a random starter and a fresh random seed, plus the lessons learned so far.
+// out starts a new game: from power-on as a trainer of its own, its slot's starter and a fresh random seed, plus the
+// lessons learned so far.
 #pragma once
 #include "bot.h"
 #include "frontier.h"
@@ -9,7 +10,7 @@
 enum { FLEET_MAX = 16, FLEET_FEED = 48 };
 
 /* The games a run can play: FireRed and LeafGreen, each with the header code and revision of the ROM its symbols fit,
-   and the folder its saves live in (its bedroom.state starts every new game). */
+   and the folder its saves live in (its bedroom.state, if a new game can't be booted). */
 typedef struct {
     const char *name, *code, *symbols, *states;
     int revision;
@@ -49,7 +50,7 @@ typedef struct { /* what the window shows of one run; the map and the screen go 
     uint32_t pixels[240 * 160];
 } RunView;
 
-enum { EVENT_CAUGHT, EVENT_BADGE, EVENT_BLACKOUT, EVENT_EVOLVE, EVENT_NEWGAME, EVENT_LESSON, EVENT_STUCK, EVENT_RECORD };
+enum { EVENT_CAUGHT, EVENT_BADGE, EVENT_BLACKOUT, EVENT_EVOLVE, EVENT_NEWGAME, EVENT_LESSON, EVENT_STUCK, EVENT_RECORD, EVENT_TRADE };
 typedef struct {
     int run, kind, species; /* species: for a catch or an evolution, to show its icon */
     double at;              /* when (seconds since 1970), so it means the same across restarts */
@@ -59,7 +60,7 @@ typedef struct {
 typedef struct Fleet Fleet;
 /* Runs come in threes, FireRed's then LeafGreen's (roms: the ROM file for each; without LeafGreen's, all FireRed), one
    of each starter: Bulbasaur, Squirtle, Charmander. Each saves itself to `saves` (a folder) every minute and when the
-   fleet stops, and starts from that save next time; one without a save starts a new game from its game's bedroom.
+   fleet stops, and starts from that save next time; one without a save starts a new game.
    from: start every run's first game there instead. */
 Fleet *fleetOpen(int count, const char *roms[2], const char *from, const char *lessons, const char *saves);
 void fleetStop(Fleet *f); /* every run saves and stops */
@@ -89,3 +90,8 @@ int fleetArchive(Fleet *f, StatsSummary **out);
 bool fleetRecords(Fleet *f, StatsFleet *out);
 /* The feed is kept beside the saves (feed.bin), each slot's RunStats in run-NN.stats and every game's record in
    stats/game-NNNN.bin, so they outlast a restart. */
+/* Trades: two free runs trade by link cable when one's Pokédex plan says a trade is the way to a species now (the plan
+   leaves them for after the League): each lends a Pokémon from its party and gets it back, evolved if trading evolves
+   it, and each Pokédex gets the other's. One at a time; the two bots walk to a Pokémon Center's 2F, then the leader's
+   thread runs both games linked (trade.h) while the other's waits. Before linking both are saved (trade-NN.state);
+   any failure loads them back. */

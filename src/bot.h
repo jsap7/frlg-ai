@@ -13,7 +13,7 @@ enum { BOT_GET_STARTER, BOT_BEAT_RIVAL, BOT_REACH_VIRIDIAN, BOT_DELIVER_PARCEL, 
    yet; BOT_BEAT_BROCK trains its lead and takes on the Pewter Gym; BOT_PLAY clears everything it can reach (item balls,
    trainers, Pokémon to catch) before each next gym, Brock then Misty */
 enum { BOT_STORY, BOT_TRAVEL, BOT_HUNT, BOT_TRAIN, BOT_HEAL, BOT_SHOP, BOT_GYM, BOT_BATTLE, BOT_CATCHING, BOT_SCENE, BOT_EVOLVE, BOT_ITEM, BOT_TRAINER,
-       BOT_TEAM };
+       BOT_TEAM, BOT_TRADE };
 /* what it's busy with, for showing */
 
 enum { BOT_MAX_PATH = 512 };
@@ -137,6 +137,9 @@ typedef struct {
     bool teaching;              /* a story step's TM or HM: working through the bag to teach it (learner: to whom) */
     int learner, teachMove;
     bool passing;               /* BOT_PLAY on its way somewhere or hunting (not training): wild battles it doesn't want are just in the way */
+    bool trade;                 /* the fleet has a link-cable trade lined up (fleet.c): to a Pokémon Center's 2F, and wait there */
+    char tradeWhat[96];         /* ...what it is, for showing: "Trade KADABRA for run 2's GRAVELER, and back" */
+    bool tradeReady;            /* ...there, free to walk: the fleet can plug the cable in */
 
     uint32_t keys; /* the press in progress: keys held for `hold` frames, then nothing for `rest` */
     int hold, rest;
@@ -146,6 +149,9 @@ typedef struct {
 
 void botInit(Bot *bot, int starter, int mission);
 uint32_t botStep(Bot *bot, FR *fr); /* the keys to hold for the next frame */
+void botTrade(Bot *bot, FR *fr, const char *what); /* the fleet's lined up a trade (what: for showing): to a Pokémon Center's
+                                                     2F, and wait there till it's linked */
+void botTraded(Bot *bot, FR *fr);   /* the trade's over (or called off): on with the game, the party as it is now */
 const char *botStarterName(int starter);
 int botStoryCount(void);           /* the story's steps, in order: Pewter Gym · Brock ... The Champion */
 const char *botStoryName(int step); /* ...one's name (Bot.storyDone is the next one's index), NULL past the end */
