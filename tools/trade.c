@@ -41,6 +41,8 @@ static bool screen(FR *fr, const char *name) { return callback2(fr) == frSym(fr,
    at 4 and name at 0x14. */
 static uint32_t trainerId(FR *fr) { return frRead(fr, frRead(fr, frSym(fr, "gSaveBlock2Ptr"), 4) + 0xA, 4); }
 static uint32_t monOT(FR *fr, int slot) { return frRead(fr, frSym(fr, "gPlayerParty") + 100 * slot + 4, 4); }
+/* The player's object (gPlayerAvatar.objectEventId, at 5): which way it faces, the low half of 0x18 (2: up). */
+static int facing(FR *fr) { return frRead(fr, frSym(fr, "gObjectEvents") + 0x24 * frRead(fr, frSym(fr, "gPlayerAvatar") + 5, 1) + 0x18, 1) & 15; }
 
 static void show(FR *fr, const char *label) {
     FRState s;
@@ -166,7 +168,7 @@ static uint32_t step(Side *s) {
     case WALK: { /* to the Direct Corner's counter: its attendant stands at (10, 2), across it */
         int d = free ? firstStep(fr, 10, 4) : -1;
         if (d >= 0) return press(s, KEY[d], 16, 0);
-        if (free && st.x == 10 && st.y == 4) return s->phase = TALK, press(s, FR_UP, 6, 10); /* face her */
+        if (free && st.x == 10 && st.y == 4) return facing(fr) == 2 ? (s->phase = TALK, 0) : press(s, FR_UP, 2, 10); /* face her */
         return press(s, FR_B, 4, 8); /* whatever's in the way (an arrival scene, the tutorial on a first visit) */
     }
     case TALK:
@@ -174,7 +176,7 @@ static uint32_t step(Side *s) {
         return press(s, FR_A, 4, 12);
     case CLUB: /* her questions (TRADE CENTER, saving first: YES), the linkup (the leader confirms with A), in */
         if (inRoom && free) return s->phase = SEAT, 0;
-        if (free && st.y != 4) return s->phase = WALK, 0; /* the link didn't happen: she showed us out */
+        if (free) return s->phase = WALK, 0; /* she isn't talking: the A missed, or the link didn't happen */
         return press(s, FR_A, 4, 12);
     case SEAT: { /* the leader's chair is on the left of the table, the follower's on the right */
         if (screen(fr, "CB2_TradeMenu")) return s->phase = MENU, 0;
@@ -233,11 +235,17 @@ static void watch(Side *s, long frame) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "show")) {
+    if (argc > 1 && (!strcmp(argv[1], "show") || !strcmp(argv[1], "reload"))) {
         for (int i = 2; i < argc; i++) {
             int game;
             FR *fr = openSave(argv[i], &game);
-            if (fr) show(fr, argv[i]), frClose(fr);
+            if (!fr) continue;
+            if (argv[1][0] == 'r') { /* off and on, then CONTINUE: what the cartridge's own save holds */
+                frReset(fr);
+                for (int tap = 0; tap < 400 && !screen(fr, "CB2_Overworld"); tap++) frTap(fr, FR_A);
+                frRun(fr, 0, 600);
+            }
+            show(fr, argv[i]), frClose(fr);
         }
         return 0;
     }
