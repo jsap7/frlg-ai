@@ -4,12 +4,12 @@
 
 # Saves, build output and the binary stay on each machine
 /states/
-/build/
+/build
 /out/
 /fr
 /fleet.sock
 
 # mGBA's source is vendored as-is (85 MB), not tracked
-/third_party/
+/third_party
 
 .DS_Store
