@@ -17,32 +17,46 @@ typedef struct {
    answer still has TEAM_SPARE of its HP when its foe's down. */
 enum { TEAM_SPARE_PERCENT = 25 };
 #define TEAM_SPARE (TEAM_SPARE_PERCENT / 100.0)
+#define TOUGH_SPARE 0.5 /* ...or against one that beat an earlier run (a lesson), half its HP */
 typedef struct {
     bool win, ready;
     int lead;          /* who of ours to have out now (a party slot), -1 if none */
     int answer[6];     /* for each of theirs (party slot): who of ours takes it down, -1 if none does */
+    double spare[6];   /* ...and the fraction of its HP it has left then */
     double left[6];    /* ours: HP left at the end, a fraction (0: down) */
     double margin;     /* the least HP (a fraction) an answer had left when its foe went down */
     int fainted;       /* ours that go down */
     double score;      /* 100 and up: a win, by who's left and their HP; under: how much of theirs went down */
 } TeamPlan;
-bool teamPlan(FR *fr, const FRState *s, int trainer, TeamPlan *out); /* before the fight: the party as it stands against
-                                                                        their team; returns ready */
+bool teamPlan(FR *fr, const FRState *s, int trainer, int cap, int lead, TeamPlan *out); /* before the fight: the party as it
+                                                 stands against their team (lead: that party slot goes out first, -1 for the
+                                                 plan's choice); returns ready. cap: see below */
 /* Mid-fight (or for tests): both sides as battlers; out0, out1: who's out on each side (-1: none; theirs next is then the
    AI's pick). mode: TEAM_FREE, anyone of ours can come in without being hit (theirs just fainted, or ours did); TEAM_SWITCH,
    the one out stays or someone else comes in and takes their hit; TEAM_STAY, the one out stays. lead and answer are
-   indexes into ours. bag: ours to heal with in this fight (HP each, 999 for all of it and a status; strongest first), or
-   none. */
+   indexes into ours. cap: ours at that level or over count a third less for each of theirs they take down (their EXP
+   would take them past it), so others take them where they can; 101 for any fight that has to be won (a gym's). bag:
+   ours to heal with in this fight (HP each, 999 for all of it and a status; strongest first), or none. */
 enum { TEAM_FREE, TEAM_SWITCH, TEAM_STAY };
-void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode,
+void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, int cap,
                      const int *bag, int bagCount, TeamPlan *out);
 void teamBattler(FR *fr, const FRMon *mon, FRBattler *out); /* a party Pokémon as a battler: its own stats, HP, PP, status */
 
 /* Who to train for a trainer's fight, and how far: of the party (as it'd stand healed), the one whose levels make the
    team plan ready for the least EXP, each raised as the bot would (teamGrow) up to `cap`. found: someone does it (need:
    the level; ready already: the lead, at its level); else partySlot is whoever comes closest, need as high as it goes. */
-bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out);
+bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, TeamPick *out); /* tough: a species of theirs that beat
+                                                                                         an earlier run (0: none) */
+int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap); /* of what we have, who'd beat that one of
+                                                    the trainer's (by species) one on one at the cap, best; -1 if no one */
 
+/* The six to take on: of what we have (the party, then the PC's boxes, as FRMon: species, level, moves), those that make
+   the strongest team against the trainers ahead (the next gym's leader, the rivals on the road there: up to 4) with
+   everyone raised to the cap (the team plans' scores, summed), one at a time after: keep (one being raised, -1 for none),
+   and someone who knows each of the field moves the way needs (hms). One of a species; the first inParty of have are the
+   party's, who win a tie. Returns how many (out: indexes into have). */
+int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, int keep,
+               int out[6]);
 
 /* A party Pokémon (by species, level and moves, its stats estimated) against a battler: its strongest hit per turn, on
    average, and (taken) the battler's against it. */

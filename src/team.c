@@ -206,6 +206,7 @@ typedef struct {
     int effect[2][6][4];
     double odds[2][6][6][4]; /* a status move's chance to take (0 if the type can't be hit by it) */
     int items[4], itemCount; /* theirs: HP each restores (999 all, 1999 a Full Restore) */
+    int cap;                 /* ours at this level or over shouldn't take theirs down if another can: past the cap */
     int bag[16], bagCount;   /* ours: healing items, HP each (999 all, and a status cured), strongest first */
 } Match;
 
@@ -216,6 +217,7 @@ typedef struct {
     bool itemUsed[4], bagUsed[16];
     int out[2];        /* who's out: ours, theirs; -1 for none (theirs: the AI's pick comes next) */
     int answer[6];     /* theirs: who of ours took it down */
+    double spare[6];   /* ...with what fraction of its HP left */
     double margin;     /* the least HP fraction ours had left on taking one of theirs down */
     int first;         /* ours chosen first (the lead), -1 till then */
 } Field;
@@ -336,7 +338,7 @@ static bool duel(const Match *mt, Field *f, int i, int j, bool underFire) {
         fprintf(stderr, "  duel %d (%d) vs %d (%d): hp %.0f/%d vs %.0f/%d\n", i, mt->b[0][i].species, j, mt->b[1][j].species, f->hp[0][i], mt->b[0][i].maxHp, f->hp[1][j], mt->b[1][j].maxHp);
     f->confused[i] = 0; /* (it wears off with the switch) */
     if (f->hp[1][j] <= 0) {
-        f->answer[j] = i, f->out[1] = -1;
+        f->answer[j] = i, f->out[1] = -1, f->spare[j] = hpFrac(mt, f, 0, i);
         if (f->hp[0][i] > 0) f->margin = fmin(f->margin, hpFrac(mt, f, 0, i));
     }
     if (f->hp[0][i] <= 0) f->out[0] = -1;
@@ -375,7 +377,8 @@ static bool allDown(const Field *f, const Match *mt, int side) {
     return true;
 }
 
-/* How it ended: a win is 100 and up, by who's still standing and their HP; a loss, how much of theirs went. */
+/* How it ended: a win is 100 and up, by who's still standing and their HP, less a third for each of theirs one at the cap
+   took down; a loss, how much of theirs went. */
 static double outcome(const Match *mt, const Field *f) {
     double s = 0;
     if (!allDown(f, mt, 1)) {
@@ -383,6 +386,7 @@ static double outcome(const Match *mt, const Field *f) {
         return s;
     }
     for (int i = 0; i < mt->n[0]; i++) s += f->hp[0][i] > 0 ? 1 + hpFrac(mt, f, 0, i) : 0;
+    for (int j = 0; j < mt->n[1]; j++) s -= f->answer[j] >= 0 && mt->b[0][f->answer[j]].level >= mt->cap ? 0.33 : 0;
     return 100 + s;
 }
 
@@ -422,10 +426,10 @@ static void playOut(FR *fr, const Match *mt, Field *f, bool look) {
     }
 }
 
-static void setUp(FR *fr, Match *mt, Field *f, const FRBattler *ours, int n, const FRBattler *theirs, int m, const int *items, int itemCount,
+static void setUp(FR *fr, Match *mt, Field *f, const FRBattler *ours, int n, const FRBattler *theirs, int m, const int *items, int itemCount, int cap,
                   const int *bag, int bagCount) {
     memset(mt, 0, sizeof *mt), memset(f, 0, sizeof *f);
-    mt->bagCount = bagCount < 16 ? bagCount : 16;
+    mt->cap = cap, mt->bagCount = bagCount < 16 ? bagCount : 16;
     for (int u = 0; u < mt->bagCount; u++) mt->bag[u] = bag[u];
     mt->n[0] = n < 6 ? n : 6, mt->n[1] = m < 6 ? m : 6, mt->itemCount = itemCount < 4 ? itemCount : 4;
     for (int u = 0; u < mt->itemCount; u++) mt->items[u] = items[u];
@@ -464,7 +468,7 @@ static void result(const Match *mt, const Field *f, TeamPlan *out) {
     out->fainted = 0;
     for (int i = 0; i < 6; i++) out->left[i] = i < mt->n[0] ? hpFrac(mt, f, 0, i) : 0;
     for (int i = 0; i < mt->n[0]; i++) out->fainted += f->hp[0][i] <= 0 && mt->b[0][i].hp > 0;
-    for (int j = 0; j < 6; j++) out->answer[j] = f->answer[j];
+    for (int j = 0; j < 6; j++) out->answer[j] = f->answer[j], out->spare[j] = f->spare[j];
     out->margin = f->margin;
     out->ready = out->win && !out->fainted && out->margin >= TEAM_SPARE;
 }
@@ -492,12 +496,12 @@ static int healingItems(FR *fr, int trainer, int out[4]) {
     return count;
 }
 
-void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode,
+void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, int cap,
                      const int *bag, int bagCount, TeamPlan *out) {
     static _Thread_local Match mt;
     Field f;
     int items[4], itemCount = trainer > 0 ? healingItems(fr, trainer, items) : 0;
-    setUp(fr, &mt, &f, ours, n, theirs, m, items, itemCount, bag, bagCount);
+    setUp(fr, &mt, &f, ours, n, theirs, m, items, itemCount, cap, bag, bagCount);
     memset(out, 0, sizeof *out);
     out->lead = -1;
     if (out1 < 0 && out0 < 0) out1 = 0; /* the start: their first comes out */
@@ -516,16 +520,16 @@ void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *thei
     }
 }
 
-bool teamPlan(FR *fr, const FRState *s, int trainer, TeamPlan *out) {
+bool teamPlan(FR *fr, const FRState *s, int trainer, int cap, int lead, TeamPlan *out) {
     FRTrainerMon team[6];
     FRBattler ours[6], theirs[6];
-    int n = 0, m = frTrainerTeam(fr, trainer, team), slot[6];
+    int n = 0, m = frTrainerTeam(fr, trainer, team), slot[6], first = -1;
     for (int i = 0; i < s->partyCount; i++)
-        if (s->party[i].speciesId && s->party[i].hp > 0) slot[n] = i, teamBattler(fr, &s->party[i], &ours[n++]);
+        if (s->party[i].speciesId && s->party[i].hp > 0) first = i == lead ? n : first, slot[n] = i, teamBattler(fr, &s->party[i], &ours[n++]);
     for (int j = 0; j < m; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[j]);
     memset(out, 0, sizeof *out);
     if (!n || !m) return false;
-    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, NULL, 0, out);
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, first, first < 0 ? -1 : 0, first < 0 ? TEAM_FREE : TEAM_STAY, cap, NULL, 0, out);
     out->lead = out->lead >= 0 ? slot[out->lead] : -1; /* back to party slots */
     double left[6] = {0};
     for (int i = 0; i < n; i++) left[slot[i]] = out->left[i];
@@ -565,15 +569,17 @@ static void healedParty(FR *fr, const FRState *s, int grow, int level, FRBattler
     }
 }
 
-static bool readyAt(FR *fr, const FRState *s, int trainer, const FRBattler *theirs, int m, int grow, int level, TeamPlan *plan) {
+static bool readyAt(FR *fr, const FRState *s, int trainer, const FRBattler *theirs, int m, int grow, int level, int tough, TeamPlan *plan) {
     FRBattler ours[6];
     int slots[6], n;
+    bool held = true;
     healedParty(fr, s, grow, level, ours, slots, &n);
-    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, NULL, 0, plan);
-    return plan->ready;
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, plan);
+    for (int j = 0; j < m; j++) held &= theirs[j].species != tough || plan->spare[j] >= TOUGH_SPARE;
+    return plan->ready && held;
 }
 
-bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out) {
+bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, TeamPick *out) {
     FRTrainerMon team[6];
     FRBattler theirs[6];
     TeamPlan plan;
@@ -582,14 +588,14 @@ bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out) 
     memset(out, 0, sizeof *out);
     out->partySlot = -1;
     if (!m || !s->partyCount) return false;
-    if (readyAt(fr, s, trainer, theirs, m, -1, 0, &plan)) /* ready as it stands */
+    if (readyAt(fr, s, trainer, theirs, m, -1, 0, tough, &plan)) /* ready as it stands */
         return *out = (TeamPick){true, 0, 0, 0, s->party[0].speciesId, s->party[0].level, s->party[0].level, 0, ""}, memcpy(out->name, s->party[0].species, sizeof out->name), true;
     double best = -1;
     for (int i = 0; i < s->partyCount; i++) { /* the least level that does it, by halves (more levels only help) */
         const FRMon *mon = &s->party[i];
         int lo = mon->level, hi = mon->level + MAX_CLIMB < cap ? mon->level + MAX_CLIMB : cap;
         if (!mon->speciesId || hi <= lo) continue;
-        bool any = readyAt(fr, s, trainer, theirs, m, i, hi, &plan);
+        bool any = readyAt(fr, s, trainer, theirs, m, i, hi, tough, &plan);
         if (!any && !out->found && (best < 0 || plan.score > best)) { /* no one does it yet: the one that comes closest */
             best = plan.score;
             *out = (TeamPick){false, i, 0, 0, mon->speciesId, mon->level, hi, 0, ""};
@@ -598,7 +604,7 @@ bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out) 
         if (!any) continue;
         while (hi - lo > 1) {
             int mid = (lo + hi) / 2;
-            if (readyAt(fr, s, trainer, theirs, m, i, mid, &plan)) hi = mid;
+            if (readyAt(fr, s, trainer, theirs, m, i, mid, tough, &plan)) hi = mid;
             else lo = mid;
         }
         FRSpecies sp;
@@ -610,4 +616,98 @@ bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, TeamPick *out) 
     }
     if (!out->found) out->exp = 0;
     return out->found;
+}
+
+/* Choosing six (teamChoose): each one we have raised to the cap as the bot would, fresh. */
+static void atCap(FR *fr, int species, int level, const int known[4], int cap, FRBattler *out) {
+    int moves[4];
+    memcpy(moves, known, sizeof moves);
+    if (cap > level) species = teamGrow(fr, species, level, moves, cap);
+    build(fr, species, cap > level ? cap : level, 15, moves, out);
+}
+
+static bool knowsMove(const int moves[4], int move) {
+    for (int k = 0; k < 4; k++)
+        if (moves[k] == move) return true;
+    return false;
+}
+
+/* Against each of the trainers, everyone raised to the cap: the team plan's score, summed. */
+static double against(FR *fr, const FRBattler *six, int n, const int *trainers, int count, FRBattler theirs[][6], const int *m) {
+    TeamPlan plan;
+    double s = 0;
+    for (int t = 0; t < count; t++) {
+        teamPlanAgainst(fr, six, n, theirs[t], m[t], trainers[t], -1, -1, TEAM_FREE, 101, NULL, 0, &plan);
+        s += plan.score;
+    }
+    return s;
+}
+
+int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, int keep, int out[6]) {
+    static _Thread_local FRBattler grown[420];
+    static _Thread_local double alone[420];
+    FRBattler theirs[4][6], six[6];
+    int m[4], chosen = 0, top[16], tops = 0;
+    bool taken[420] = {0};
+    count = count < 420 ? count : 420, trainerCount = trainerCount < 4 ? trainerCount : 4;
+    for (int t = 0; t < trainerCount; t++) {
+        FRTrainerMon team[6];
+        m[t] = frTrainerTeam(fr, trainers[t], team);
+        for (int j = 0; j < m[t]; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[t][j]);
+    }
+    for (int i = 0; i < count; i++) { /* each alone against them; one of a species, its best */
+        atCap(fr, have[i].speciesId, have[i].level, have[i].moves, cap, &grown[i]);
+        alone[i] = against(fr, &grown[i], 1, trainers, trainerCount, theirs, m) + have[i].level / 1000.0 + (i < inParty) / 100.0; /* (a tie:
+                                                                                                         whoever's in the party) */
+        for (int k = 0; k < i; k++)
+            if (!taken[k] && grown[k].species == grown[i].species) taken[alone[k] >= alone[i] ? i : k] = true;
+    }
+    if (keep >= 0 && keep < count) out[chosen] = keep, six[chosen++] = grown[keep], taken[keep] = true;
+    for (int h = 0; h < hmCount; h++) { /* a field move the way needs: whoever knows it and does best alone */
+        int best = -1;
+        for (int c = 0; c < chosen; c++) best = knowsMove(have[out[c]].moves, hms[h]) ? -2 : best;
+        for (int i = 0; i < count && best != -2; i++)
+            if (!taken[i] && knowsMove(have[i].moves, hms[h]) && (best < 0 || alone[i] > alone[best])) best = i;
+        if (best >= 0 && chosen < 6) out[chosen] = best, six[chosen++] = grown[best], taken[best] = true;
+    }
+    for (int i = 0; i < count; i++) { /* the 16 best alone, to choose the rest from */
+        if (taken[i]) continue;
+        int at = tops < 16 ? tops++ : 16;
+        while (at > 0 && alone[top[at - 1]] < alone[i]) {
+            if (at < 16) top[at] = top[at - 1];
+            at--;
+        }
+        if (at < 16) top[at] = i;
+    }
+    while (chosen < 6) { /* then whoever adds the most to the plans against them */
+        int best = -1;
+        double most = -1e9;
+        for (int t = 0; t < tops; t++) {
+            int i = top[t];
+            if (taken[i]) continue;
+            six[chosen] = grown[i];
+            double s = against(fr, six, chosen + 1, trainers, trainerCount, theirs, m) + alone[i] / 1000.0;
+            if (s > most) most = s, best = i;
+        }
+        if (best < 0) break;
+        out[chosen] = best, six[chosen++] = grown[best], taken[best] = true;
+    }
+    return chosen;
+}
+
+int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap) {
+    FRTrainerMon team[6];
+    FRBattler theirs, ours;
+    TeamPlan plan;
+    int m = frTrainerTeam(fr, trainer, team), j = -1, best = -1;
+    double most = 100; /* (a win, or no answer) */
+    for (int k = 0; k < m; k++) j = team[k].species == foe ? k : j;
+    if (j < 0) return -1;
+    build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs);
+    for (int i = 0; i < count; i++) {
+        atCap(fr, have[i].speciesId, have[i].level, have[i].moves, cap, &ours);
+        teamPlanAgainst(fr, &ours, 1, &theirs, 1, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, &plan);
+        if (plan.score > most) most = plan.score, best = i;
+    }
+    return best;
 }

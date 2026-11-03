@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
     char name[32];
     frTrainerName(fr, trainer, name);
     TeamPlan p;
-    teamPlan(fr, &s, trainer, &p);
+    teamPlan(fr, &s, trainer, 101, -1, &p);
     printf("%s (%d): %s, %s; lead %s; margin %.0f%%, %d down, score %.1f\n", name, trainer, p.win ? "a win" : "a loss", p.ready ? "ready" : "not ready",
            p.lead >= 0 ? s.party[p.lead].species : "-", p.margin * 100, p.fainted, p.score);
     for (int j = 0; j < m; j++) {
@@ -26,6 +26,6 @@ int main(int argc, char **argv) {
     for (int i = 0; i < s.partyCount; i++) printf("  %-10s %2d  ends at %.0f%%\n", s.party[i].species, s.party[i].level, p.left[i] * 100);
     TeamPick t;
     int cap = argc > 3 ? atoi(argv[3]) : 100;
-    bool found = teamTrainee(fr, &s, trainer, cap, &t);
+    bool found = teamTrainee(fr, &s, trainer, cap, 0, &t);
     if (t.partySlot >= 0) printf("train %s from Lv %d to %d (%u EXP)%s\n", t.name, t.level, t.need, t.exp, found ? "" : ": not ready even then");
 }

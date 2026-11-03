@@ -13,7 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { WIRE_VERSION = 7 };
+enum { WIRE_VERSION = 8 };
 typedef struct {
     uint32_t version, runs, viewSize, speed, paused;
     char host[64];

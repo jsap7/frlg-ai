@@ -341,13 +341,13 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
     FRState start;
     TeamPlan ready;
     frState(fr, &start);
-    t.ready = teamPlan(fr, &start, e->kind == LEAGUE ? frScriptTrainer(fr, frSym(fr, "PokemonLeague_LoreleisRoom_EventScript_Lorelei")) : foe, &ready);
+    t.ready = teamPlan(fr, &start, e->kind == LEAGUE ? frScriptTrainer(fr, frSym(fr, "PokemonLeague_LoreleisRoom_EventScript_Lorelei")) : foe, 101, -1, &ready);
     if (e->kind == RIVAL) { /* its scene, as stepping on the trigger starts it, with the plan's opener first (as the bot
                                puts it before it steps on one: see bot.c's open) */
         FRState s;
         TeamPlan plan;
         frState(fr, &s);
-        teamPlan(fr, &s, foe, &plan);
+        teamPlan(fr, &s, foe, 101, -1, &plan);
         uint32_t party = frSym(fr, "gPlayerParty");
         for (int i = 0; i < 100 && plan.lead > 0; i++) {
             uint32_t a = frRead(fr, party + i, 1), z = frRead(fr, party + 100 * plan.lead + i, 1);

@@ -61,7 +61,14 @@ typedef struct {
     int stuck;                       /* times it found itself stuck (self-repair or no progress), for the fleet to report */
     char stuckWhy[96];               /* ...and why, the last time */
     int trainTo;                     /* the level to raise its lead to before the next gym */
-    int trainBonus;                  /* a lesson (see botRecall): levels more than that, before gyms and trainers */
+    int cap;                         /* the level cap now: the next leader's top level + 2 (100 after the 8th badge) */
+    int planCap;                     /* ...in a battle: as it counts there (101 in one that has to be won, see mustWin) */
+    bool capped;                     /* everyone in the party's at it */
+    int lostTo[8][3], lostCount;     /* lessons (see botRecall): trainers who beat an earlier run, the one of theirs that did
+                                        it, and what of ours would have answered it (a species, 0 for none) */
+    int lostNow[3];                  /* ...and this run's, if it's beaten (with lesson: it, in words) */
+    char lesson[96];
+    int foeTrainer, foeSpecies;      /* the last battle's foe (the trainer, 0 for wild), for a lesson */
     int healAt, runAt;               /* lessons too: the HP, in percent, to go heal at, and to run from a wild battle at */
     int run;                         /* which attempt at this mission (with this starter) this is, counting from 1 */
     bool blackedOut;                 /* every Pokémon fainted: this run is over (done is set too) */
@@ -85,6 +92,12 @@ typedef struct {
     bool raising;
     TeamPick opener;            /* ...or, a trainer's fight up next, who the plan opens with (opening: being put first) */
     bool opening;
+    TeamPick fetch;             /* ...or the six for the road to the next gym (see swapFor): one of them in the PC to take out
+                                   (swapping: on the way), and who in the party makes room (store: its species and level) */
+    bool swapping, sixSwap;
+    int storeSpecies, storeLevel;
+    uint32_t sixKey;            /* ...worked out with the badges, the party and the PC as they were, when */
+    long sixAt;
     int openFor, openSlot;      /* ...worked out for which trainer, with the party as it was (openParty), when */
     uint32_t openParty;
     long openAt;
@@ -145,9 +158,9 @@ enum { TYPE_NORMAL = 0, TYPE_GROUND = 4, TYPE_FIRE = 10, TYPE_WATER = 11, TYPE_E
 double botExpectedDamage(FR *fr, const FRBattler *attacker, const FRBattler *defender, int move); /* on average, per turn */
 bool botExplodes(FR *fr, int move); /* Selfdestruct, Explosion: the user faints */
 
-/* Lessons carried from run to run, one line per mission and starter in a text file ("play.charmander 3 2 40 25"): how
-   many runs so far, the levels to train past each gym's and trainer's mark, and the HP to heal and to run at. A blackout
-   ends a run; the next one starts over knowing more: lost to a trainer, it trains 2 levels more; to wild Pokémon, it
-   plays safer. */
+/* Lessons carried from run to run, in a text file, by mission and starter ("play.charmander 3 40 25"): how many runs so far,
+   and the HP to heal and to run at. A blackout ends a run; the next one starts over knowing more: lost to wild Pokémon,
+   it plays safer; lost to a trainer, it remembers who did it and what would have answered them ("play.charmander lost
+   415 121 47"), and holds itself to more against them (see readyAgainst and swapFor). */
 void botRecall(Bot *bot, const char *path);         /* after botInit */
 void botRemember(const Bot *bot, const char *path); /* when a run ends */
