@@ -569,6 +569,14 @@ static int findTask(FR *fr, uint32_t function) {
 
 /* sShopData: the item list at 0x4, the list's cursor row and scroll at 0xC and 0xE, how many items at 0x10. The
    quantity box's task keeps its count in data[1]. */
+int frFishing(FR *fr) {
+    static _Thread_local FR *at;
+    static _Thread_local uint32_t task;
+    if (at != fr) at = fr, task = frSym(fr, "Task_Fishing");
+    int i = task ? findTask(fr, task) : -1;
+    return i < 0 ? -1 : (int16_t)frRead(fr, fr->tasks + 0x28 * i + 8, 2); /* tStep: its data[0] */
+}
+
 int frShop(FR *fr, FRShop *s) {
     memset(s, 0, sizeof *s);
     int quantity = findTask(fr, fr->shopTasks[2]);

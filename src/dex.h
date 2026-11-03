@@ -95,6 +95,8 @@ static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught n
 /* The wild ones wanted now at a map by a way of meeting them (DEX_GRASS, DEX_SURF, a rod...), as their summed odds,
    and their names. */
 int dexWantedThere(FR *fr, int map, int how, char *names, size_t size);
+/* The wild ones a map has by a way of meeting them that's open now (a rod held, Surf), wanted or not. */
+int dexWildAt(FR *fr, int map, int how, FRWild *out, int max);
 bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open now */
 const char *dexHowName(int how);     /* "grass", "Old Rod"... */
 const char *dexNeedName(int need);   /* "the Poké Flute"... */

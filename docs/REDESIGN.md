@@ -87,6 +87,60 @@ bots walking into the Cable Club and trading what the planner picks, then unlink
 **Later:** in-game saving and soft resets (the bot has never saved in-game); the post-game (Sevii story, breeding,
 Cerulean Cave, the roaming beast, the bank, shiny hunting).
 
+## Pokédex plan
+
+Track D's output, for the stats recorder, the viewer and link trading. `src/dex.h` has the types; `tools/dex` prints a
+game's whole table (no state) or a save's plan (`tools/bin/dex save.state`, `LG=1` for LeafGreen, `ALL=1` to list
+caught ones too).
+
+**The table** (`dexTable(fr)`, one per game, built from the ROM the first time it's asked for; `dexOther(fr)` reads the
+other game's ROM from the folder). Every way to every species of the first two generations, each a `DexSource`:
+
+- how (`DEX_GRASS`, `DEX_SURF`, `DEX_OLD_ROD`, `DEX_GOOD_ROD`, `DEX_SUPER_ROD`, `DEX_ROCK_SMASH`: wild, by habitat;
+  `DEX_STARTER`, `DEX_GIFT`, `DEX_STATIC` (Snorlax, the birds), `DEX_TRADE` (in-game, `from` is what they want),
+  `DEX_FOSSIL` (`param` the item), `DEX_PRIZE` (`param` coins), `DEX_EVOLVE` (`from`, the game's `method` and `param`),
+  and in the plan only `DEX_BREED`, `DEX_RUN` (another run of this game: a starter or fossil it didn't pick) and
+  `DEX_VERSION` (a run of the other game));
+- where (`map`, group << 8 | num), odds (`percent`, per encounter; per bite for a rod) and levels;
+- `choice`: one of a set the game gives only one of (the starters 1, Mt. Moon's fossils 2, the Dojo's two 3);
+- `need`: what opens it, as bits in story order (`DEX_NEED_POKEDEX`, the badges, Cut, the rods, the Bicycle, the Coin
+  Case, the Silph Scope, the Poké Flute, Surf, Strength, the Tea, the Tri-Pass, Rock Smash, the Hall of Fame, the
+  Rainbow Pass, Cerulean Cave). It opens once it has all of them; `dexNeedName` names one. A map's own needs come from
+  its label (`PLACES` in `dex.c`); how it's met adds Surf, a rod or Rock Smash.
+
+**The plan** (`DexPlan`: `counts[DEX_ACTIONS]`, and `e[1..151]` by national number). Each `DexEntry` has:
+
+- `action`: `DEX_OWNED`; `DEX_CATCH` (over 10% somewhere open now: hunted where the odds are best in reach);
+  `DEX_HUNT` (10% or lower, but its family has no other way in, and what's open is within 2/3 of the best odds there
+  are: hunted now); `DEX_NEED` (rare, but an in-game trade it's planned through, breeding, or the team wants one:
+  caught now); `DEX_GET` (open now another way: a gift, an in-game trade, raising or evolving one); `DEX_LATER` (the
+  deferred list: waits for `need`); `DEX_NONE` (no way at all: Mew);
+- the planned source: `how`, `map`, `percent`, `from` (what it evolves, hatches or is traded from), `need`
+  (`DEX_NEEDS` when it's open now);
+- `text`, ready to show: "Route 24 · grass 15%", "hunt: Safari Zone · North · grass 4%", "raise ABRA to Lv 16",
+  "later: Power Plant · cave 25% (Surf)", "later: breed from EEVEE at Four Island (Rainbow Pass)", "later: trade from
+  a LeafGreen run (Hall of Fame)", "later: a Game Corner prize: 5500 coins (Hall of Fame)".
+
+Where to read it: every run's `Bot.dex` (so `RunView.bot.dex` over the wire; refreshed every couple of seconds of play),
+or `dexNow(fr)` / `dexPlan(fr, team, &plan)` on a run's thread. The deferred list is the `DEX_LATER` entries; "how
+it'll be got" is `text`, or `how`/`from`/`need` for grouping. For link trading: a run's `DEX_VERSION` entries are what
+it wants from the other game, `DEX_RUN` from another run of its own, and `DEX_EVOLVE` with `method` 5 a trade to evolve.
+
+How a way is chosen: a sure one over a rare one (a wild one at 10% or lower, or anything resting on one); then one open
+now; of two open, the cheaper (expected encounters, levels to raise); of two not, the one that opens first (what's
+after the League counts as one time, so a Mewtwo of its own beats a trade). Prizes wait for the money (coins are ₽20).
+Gifts, fossils and one-off battles count once. Breeding needs a Ditto, which then counts as needed.
+
+**Fishing.** The rods are story steps: the Old Rod after Lt. Surge, the Super Rod after Route 12's Snorlax, the Good Rod
+after Koga. Hunting weighs each area's grass, water (with Surf) and shore (with a rod held) by what the plan wants there
+(`Bot.huntHow`), keeping the old rule of hunting where the odds are within 2/3 of the best in reach. Fishing walks to
+ground beside water a rod reaches, faces it, uses the rod from the bag, and presses A at the bite (`frFishing`). Wild
+Pokémon it doesn't want are run from; any it meets that isn't caught yet is still caught.
+
+**Not done yet** (the plan names these, the bot doesn't do them): gifts outside the story (Eevee, the Magikarp
+salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breeding, link trades. The `team` argument
+is for track C: species the team wants are caught now even when rare (`dexNow` passes none yet).
+
 ## Facts worth knowing
 
 - The game's own counters (52 of them: steps, battles, captures, Pokémon Center visits, ledges...) are at

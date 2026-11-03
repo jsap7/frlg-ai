@@ -1,7 +1,7 @@
 // frontier.c: see frontier.h. world.c says which areas are in reach; each map's encounter table and placed objects say
 // what's in them. Gym leaders aren't listed: beating one is the story step the frontier leads up to.
 #include "frontier.h"
-#include "team.h"
+#include "dex.h"
 #include "world.h"
 #include <stdio.h>
 #include <string.h>
@@ -40,24 +40,29 @@ void frontierScan(FR *fr, int map, int x, int y, int depth, Frontier *out) {
         if (n < 512) reached[n][0] = m, reached[n][1] = a, n++;
     });
 
-    /* Pokémon in the grass (or anywhere, in a cave) of each area in reach, at their best odds. */
+    /* Pokémon in each area in reach, at their best odds: in its grass (or a cave's floor), on its water (with Surf), from
+       its shore (with a rod). Still to do while the Pokédex plan wants them now (dex.h): a rare one that can be got later
+       some other way isn't. */
+    const DexPlan *plan = dexNow(fr);
     for (int i = 0; i < n; i++) {
         int m = reached[i][0], a = reached[i][1];
-        if (!worldGrass(fr, m, a)) continue;
-        FRWild wild[16];
-        int k = frWild(fr, m >> 8, m & 255, FR_LAND, wild, 16);
-        for (int j = 0; j < k; j++) {
-            int seen = -1;
-            for (int c = 0; c < out->count; c++)
-                if (out->items[c].kind == FRONTIER_CATCH && out->items[c].species == wild[j].species) seen = c;
-            if (seen >= 0) {
-                if (wild[j].percent > out->items[seen].odds) out->items[seen].odds = wild[j].percent, out->items[seen].map = m;
-                continue;
+        for (int how = DEX_GRASS; how <= DEX_SUPER_ROD; how++) {
+            if (!(how == DEX_GRASS ? worldGrass(fr, m, a) : how == DEX_SURF ? worldWet(fr, m, a) : worldShore(fr, m, a))) continue;
+            FRWild wild[16];
+            int k = dexWildAt(fr, m, how, wild, 16);
+            for (int j = 0; j < k; j++) {
+                int seen = -1;
+                for (int c = 0; c < out->count; c++)
+                    if (out->items[c].kind == FRONTIER_CATCH && out->items[c].species == wild[j].species) seen = c;
+                if (seen >= 0) {
+                    if (wild[j].percent > out->items[seen].odds) out->items[seen].odds = wild[j].percent, out->items[seen].map = m;
+                    continue;
+                }
+                FrontierItem item = {FRONTIER_CATCH, frOwned(fr, wild[j].species) || !dexWanted(plan, wild[j].species), m, 0, 0, wild[j].species,
+                                     wild[j].percent};
+                frSpeciesName(fr, wild[j].species, item.name);
+                add(out, item);
             }
-            FrontierItem item = {FRONTIER_CATCH, frOwned(fr, frNational(fr, wild[j].species)) || (wild[j].percent <= 5 && teamRaisable(fr, wild[j].species)),
-                                 m, 0, 0, wild[j].species, wild[j].percent};
-            frSpeciesName(fr, wild[j].species, item.name);
-            add(out, item);
         }
     }
 
@@ -122,7 +127,7 @@ void frontierKeep(FR *fr, const Frontier *before, Frontier *now) {
         for (int j = 0; j < now->count && !seen; j++) seen = same(&it, &now->items[j]);
         if (seen || it.done) continue;
         if (it.kind == FRONTIER_TRAINER && frTrainerBeaten(fr, it.trainer)) continue;
-        if (it.kind == FRONTIER_CATCH && (frOwned(fr, frNational(fr, it.species)) || (it.odds <= 5 && teamRaisable(fr, it.species)))) continue;
+        if (it.kind == FRONTIER_CATCH && (frOwned(fr, it.species) || !dexWanted(dexNow(fr), it.species))) continue;
         add(now, it);
     }
     sortItems(now);

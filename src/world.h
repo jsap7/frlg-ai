@@ -27,6 +27,9 @@ int worldArea(FR *fr, int map, int x, int y, bool orBeside); /* the area a tile 
 int worldGrass(FR *fr, int map, int area);    /* tiles wild Pokémon turn up on (tall grass, a cave's floor) in an area;
                                                  area 0: in the whole map */
 bool worldWildTile(FR *fr, int map, int x, int y); /* that tile's one of them */
+int worldWet(FR *fr, int map, int area);      /* water wild Pokémon turn up on, surfing, in an area (one of water: Surf's) */
+bool worldWetTile(FR *fr, int map, int x, int y); /* that tile's one of them */
+int worldShore(FR *fr, int map, int area);    /* tiles in an area to fish from: beside water a rod reaches */
 bool worldObstacle(FR *fr, uint32_t script); /* an object that takes an HM (a Cut tree, a Rock Smash rock, a boulder) or the
                                                 story to clear (a sleeping Snorlax) */
 bool worldCanCut(FR *fr);                     /* the badge for Cut, and someone who knows it */

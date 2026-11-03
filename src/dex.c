@@ -661,11 +661,27 @@ void dexForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;
 }
 
+static uint32_t openThisFrame(FR *fr) { /* (asked for map after map as routes are planned) */
+    static _Thread_local struct { FR *fr; long at; uint32_t open; } seen;
+    if (seen.fr != fr || seen.at != frFrames(fr)) seen.fr = fr, seen.at = frFrames(fr), seen.open = openNow(fr);
+    return seen.open;
+}
+
+int dexWildAt(FR *fr, int map, int how, FRWild *out, int max) {
+    const DexTable *t = dexTable(fr);
+    uint32_t open = openThisFrame(fr);
+    int n = 0;
+    for (int i = map >= 0 && map < 43 << 8 ? t->wildFirst[map] : 0; map >= 0 && map < 43 << 8 && i < t->wildFirst[map] + t->wildCount[map] && n < max; i++) {
+        const DexSource *s = &t->sources[i];
+        if (s->how == how && !(s->need & ~open)) out[n++] = (FRWild){s->species, s->minLevel, s->maxLevel, s->percent};
+    }
+    return n;
+}
+
 int dexWantedThere(FR *fr, int map, int how, char *names, size_t size) {
     const DexTable *t = dexTable(fr);
     const DexPlan *p = dexNow(fr);
-    static _Thread_local struct { FR *fr; long at; uint32_t open; } seen; /* (asked for map after map as routes are planned) */
-    if (seen.fr != fr || seen.at != frFrames(fr)) seen.fr = fr, seen.at = frFrames(fr), seen.open = openNow(fr);
+    struct { uint32_t open; } seen = {openThisFrame(fr)};
     int odds = 0;
     size_t used = 0;
     if (names) names[0] = 0;

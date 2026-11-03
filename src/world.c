@@ -17,7 +17,9 @@ typedef struct {
     uint16_t *area;                 /* [y * width + x]: which area a tile is in, 0 for walls and the like */
     uint8_t *level;                 /* [y * width + x]: its elevation (see frLevels) */
     int *grass;                     /* [area]: tiles wild Pokémon turn up on, [0] for the whole map */
-    uint8_t *land;                  /* [y * width + x]: wild Pokémon turn up there (tall grass, a cave's floor) */
+    int *wet, *shore;               /* [area]: water they turn up on (an area of water: only with Surf); tiles to fish from */
+    uint8_t *land;                  /* [y * width + x]: wild Pokémon turn up there: 1 on land (tall grass, a cave's floor), 2 on
+                                       water */
     int exitCount, doorCount, doors[FR_MAX_EVENTS][2];
     bool dead[FR_MAX_EVENTS];       /* a door on plain floor: only somewhere to arrive (the dead tiles of an exit mat) */
     bool elevator;                  /* its door goes to whichever floor its panel (a "FloorSelect" sign) is set to */
@@ -72,7 +74,7 @@ static void use(FR *fr) {
     for (int m = 0; m < (1 << 16); m++) {
         Place *p = W->places[m];
         if (!p) continue;
-        free(p->area), free(p->level), free(p->grass), free(p->land), free(p->links), free(p);
+        free(p->area), free(p->level), free(p->grass), free(p->wet), free(p->shore), free(p->land), free(p->links), free(p);
         W->places[m] = NULL;
     }
     W->nodes = 1, W->story = story;
@@ -223,9 +225,19 @@ static Place *load(FR *fr, int map) {
     p->grass = calloc(p->areas + 1, sizeof *p->grass);
     p->land = calloc(n, 1); /* by the metatiles' encounter type, not tall grass alone: a cave's floor counts, and Route 21
                                South (no grass, its land table never used) has none, where a run once paced the sand */
-    for (int i = 0; i < n; i++) p->land[i] = frEncounterType(fr, map >> 8, map & 255, i % w, i / w) == 1;
-    for (int i = 0; i < n; i++)
-        if (p->area[i] && p->land[i]) p->grass[p->area[i]]++, p->grass[0]++;
+    p->wet = calloc(p->areas + 1, sizeof *p->wet), p->shore = calloc(p->areas + 1, sizeof *p->shore);
+    for (int i = 0; i < n; i++) p->land[i] = frEncounterType(fr, map >> 8, map & 255, i % w, i / w);
+    for (int i = 0; i < n; i++) {
+        if (p->area[i] && p->land[i] == 1) p->grass[p->area[i]]++, p->grass[0]++;
+        if (p->area[i] && p->land[i] == 2) p->wet[p->area[i]]++, p->wet[0]++;
+        for (int d = 0; p->area[i] && !sea[i] && d < 4; d++) { /* ground beside water a rod can reach (not a current's) */
+            int x = i % w + DX[d], y = i / w + DY[d], j = y * w + x;
+            if (x >= 0 && y >= 0 && x < w && y < h && m.water[j] && !m.wall[j] && !frRough(m.behavior[j])) {
+                p->shore[p->area[i]]++, p->shore[0]++;
+                break;
+            }
+        }
+    }
 
     for (int i = 0; surf && i < n; i++) /* getting on the water and off it */
         for (int d = 0; d < 4; d++) {
@@ -420,7 +432,25 @@ int worldGrass(FR *fr, int map, int area) {
 bool worldWildTile(FR *fr, int map, int x, int y) {
     use(fr);
     Place *p = load(fr, map);
-    return p->land && x >= 0 && y >= 0 && x < p->width && y < p->height && p->land[y * p->width + x];
+    return p->land && x >= 0 && y >= 0 && x < p->width && y < p->height && p->land[y * p->width + x] == 1;
+}
+
+int worldWet(FR *fr, int map, int area) {
+    use(fr);
+    Place *p = load(fr, map);
+    return p->wet && area >= 0 && area <= p->areas ? p->wet[area] : 0;
+}
+
+int worldShore(FR *fr, int map, int area) {
+    use(fr);
+    Place *p = load(fr, map);
+    return p->shore && area >= 0 && area <= p->areas ? p->shore[area] : 0;
+}
+
+bool worldWetTile(FR *fr, int map, int x, int y) {
+    use(fr);
+    Place *p = load(fr, map);
+    return p->land && x >= 0 && y >= 0 && x < p->width && y < p->height && p->land[y * p->width + x] == 2;
 }
 
 void worldPretty(const char *label, char *out, size_t size) {

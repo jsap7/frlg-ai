@@ -41,6 +41,17 @@ int main(int argc, char **argv) {
     for (int s = 1; s <= DEX_KANTO; s++) {
         char name[13];
         frSpeciesName(fr, s, name);
-        if (p.e[s].action != DEX_OWNED || getenv("ALL")) printf("#%03d %-10s %-6s %s\n", s, name, dexActionName(p.e[s].action), p.e[s].text);
+        if (p.e[s].action == DEX_OWNED && !getenv("ALL")) continue;
+        printf("#%03d %-10s %-6s %s", s, name, dexActionName(p.e[s].action), p.e[s].text);
+        const DexSource *open = NULL; /* left for later though it's out there now, rarely: what the old rule would have hunted */
+        for (int i = 0; i < t->count; i++)
+            if (t->sources[i].species == s && dexWild(t->sources[i].how) && dexOpen(fr, t->sources[i].need) && (!open || t->sources[i].percent > open->percent))
+                open = &t->sources[i];
+        if (open && p.e[s].action >= DEX_GET) {
+            char where[64];
+            worldPretty(frMapLabel(fr, open->map >> 8, open->map & 255), where, sizeof where);
+            printf("   [open now: %s %s %d%%]", where, dexHowName(open->how), open->percent);
+        }
+        printf("\n");
     }
 }
