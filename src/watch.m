@@ -2,8 +2,11 @@
 // (every run's game, lead, goal, Pokédex and badges at a glance, the Pokédex they've filled between them, and a feed of
 // what's happening) and one run up close (its game; what it's doing now and why; what's around it: wild Pokémon, a
 // trainer's team, the story, its training; what the bot sees: the battle as it reckons it, or its map; its party against
-// the level cap; the next leader; its gyms and League). A third, the full Pokédex, opens from the fleet's. The badges'
-// and trainers' pictures come from the ROM; everything else is drawn from the runs' snapshots (see fleet.h).
+// the level cap; the next leader; its gyms and League). A third, the full Pokédex, opens from the fleet's. Each of the
+// two has a stats page behind it, from the stats recorder (stats.h): the fleet's (every game kept, the records, how the
+// runs compare) and a run's (a game's splits, team at each badge, battles, Pokédex, money and time). Hovering a species
+// in a Pokédex, or a Pokémon in a party, shows a card about it. The badges', trainers' and Pokémon's pictures come from
+// the ROM; everything else is drawn from the runs' snapshots (see fleet.h).
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
@@ -19,8 +22,13 @@ enum : unsigned {
     RED = 0xFF6B6B, PINK = 0xFF8A80, VIOLET = 0xB794FF, LILAC = 0xC9A8FF, DOOR = 0xFFB020, BLUE = 0x5AA9FF, SKY = 0x8CC4FF,
     GOLD = 0xF5C56A, GOLD_BG = 0x2A2210, OVER = 0xFF9A62, FIRERED = 0xFF6B5E, LEAFGREEN = 0x5FD18B
 };
-enum { HIT_RUN, HIT_BACK, HIT_SPEED, HIT_PAUSE, HIT_NEWGAME, HIT_DEX, HIT_SPECIES, HIT_DEX_TAB, HIT_FEED_TAB, HIT_LEADERS };
+enum {
+    HIT_RUN, HIT_BACK, HIT_SPEED, HIT_PAUSE, HIT_NEWGAME, HIT_DEX, HIT_SPECIES, HIT_DEX_TAB, HIT_FEED_TAB, HIT_LEADERS, HIT_STATS, HIT_GAME_TAB, HIT_SORT,
+    HIT_GAME
+};
 enum { PAGE_FLEET = -1, PAGE_DEX = -2 }; /* what `selected` holds when it isn't a run */
+enum { TIP_NONE, TIP_SPECIES, TIP_MON }; /* what a hover card is about: a species (fleet-wide), or one run's Pokémon */
+static const unsigned RUNS[6] = {0xFF6B5E, 0xFF9F43, 0xFFD166, 0x5FD18B, 0x46C8FF, 0xB794FF}; /* the stats pages tell runs apart by these */
 
 /* The gyms in badge order (the bot's order too), and the League. top: the leader's strongest Pokémon's level, which sets
    the level cap (+2); read from the ROM when it's there, these if not. */
@@ -37,6 +45,7 @@ static const struct { const char *name, *title, *picture, *role; } LEAGUE[5] = {
 #pragma mark Drawing helpers
 
 static BOOL measuring; /* laying something out to learn its size: the helpers below draw nothing */
+static BOOL laying;    /* the page being laid out in refresh, when hover cards' places are noted */
 
 static NSColor *hex(unsigned h, CGFloat a) { return [NSColor colorWithSRGBRed:(h >> 16 & 255) / 255.0 green:(h >> 8 & 255) / 255.0 blue:(h & 255) / 255.0 alpha:a]; }
 static NSRect TL(CGFloat x, CGFloat y, CGFloat w, CGFloat h) { return NSMakeRect(x, y, w, h); } /* top-left, in the flipped views */
@@ -169,6 +178,47 @@ static void tick(CGFloat x, CGFloat y, CGFloat size, unsigned color) { /* a chec
     [p lineToPoint:NSMakePoint(x + size * 0.79, y + size * 0.31)];
     stroke(p, color, 2.2);
 }
+/* What wasn't kept: a box striped like the designs' repeating-linear-gradient(135deg, #0e1015 0 8px, #12151c 8px 16px). */
+static void stripes(NSRect r, CGFloat radius) {
+    if (measuring) return;
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] addClip];
+    fill(r, PANEL, 1, 0);
+    [hex(0x0E1015, 1) setFill];
+    CGFloat band = 8 * M_SQRT2; /* 8px measured across the stripe */
+    for (CGFloat s = NSMinX(r) + NSMinY(r) - fmod(NSMinX(r) + NSMinY(r), 2 * band) - 2 * band; s < NSMaxX(r) + NSMaxY(r); s += 2 * band) {
+        NSBezierPath *p = [NSBezierPath bezierPath]; /* the points where x + y runs from s to s + band */
+        [p moveToPoint:NSMakePoint(s - NSMinY(r), NSMinY(r))], [p lineToPoint:NSMakePoint(s + band - NSMinY(r), NSMinY(r))];
+        [p lineToPoint:NSMakePoint(s + band - NSMaxY(r), NSMaxY(r))], [p lineToPoint:NSMakePoint(s - NSMaxY(r), NSMaxY(r))];
+        [p fill];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+static void dashed(NSRect r, unsigned color, CGFloat radius, CGFloat width) { /* a dashed border */
+    if (measuring) return;
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, width / 2, width / 2) xRadius:radius yRadius:radius];
+    CGFloat dash[2] = {3 * width, 3 * width};
+    [p setLineDash:dash count:2 phase:0];
+    p.lineWidth = width;
+    [hex(color, 1) setStroke];
+    [p stroke];
+}
+/* A label in a filled box, its top-left at x, y; returns its width. */
+static CGFloat chip(NSString *s, NSFont *f, CGFloat kern, unsigned color, unsigned bg, CGFloat x, CGFloat y, CGFloat padX, CGFloat padY, CGFloat radius) {
+    CGFloat w = widthOf(s, f, kern) + 2 * padX;
+    fill(TL(x, y, w, lineOf(f) + 2 * padY), bg, 1, radius);
+    text(s, f, color, kern, x + padX, y + padY, 0);
+    return w;
+}
+/* A section's title (pixel 13, spaced) and a note at the right, on one baseline; returns the row's height. */
+static CGFloat sectionHead(NSString *title, NSString *note, NSFont *nf, CGFloat x, CGFloat y, CGFloat w) {
+    NSFont *tf = pixel(13);
+    CGFloat tb = baseOf(tf, 0), nb = note ? baseOf(nf, 0) : 0, base = fmax(tb, nb);
+    textAt(title, tf, hex(TEXT2, 1), 2, x, y + base, 0);
+    if (note) textAt(note, nf, hex(TEXT2, 1), 0, x + w, y + base, 2);
+    return base + fmax(lineOf(tf) - tb, note ? lineOf(nf) - nb : 0);
+}
+
 static void drawIcon(NSImage *icon, NSRect r, CGFloat alpha) {
     if (icon && !measuring)
         [icon drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:alpha respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationNone)}];
@@ -212,6 +262,40 @@ static void status(const RunView *v, BOOL card, NSString **label, unsigned *colo
         static const unsigned colors[] = {SOFT, BLUE, CYAN, AMBER, GREEN, GREEN, FLAME, FLAME, CYAN, SOFT, VIOLET, CYAN, FLAME, VIOLET, GOLD};
         int a = b->activity >= 0 && b->activity <= BOT_TRADE ? b->activity : BOT_TRAVEL;
         *label = labels[a], *color = colors[a];
+    }
+}
+
+/* For the stats pages. */
+static unsigned runColor(int slot) { return RUNS[(slot % 6 + 6) % 6]; }
+static NSString *typeName(FR *fr, int type) { /* the game keeps six letters: "ELECTR", "PSYCHC", "FIGHT" */
+    NSString *t = @(frTypeName(fr, type));
+    NSDictionary *full = @{@"ELECTR": @"ELECTRIC", @"PSYCHC": @"PSYCHIC", @"FIGHT": @"FIGHTING"};
+    return full[t] ?: t;
+}
+static NSString *hm(uint32_t seconds) { return [NSString stringWithFormat:@"%u:%02u", seconds / 3600, seconds / 60 % 60]; }
+static NSString *ordinal(int n) { return [NSString stringWithFormat:@"%d%s", n, n % 100 / 10 == 1 ? "th" : n % 10 == 1 ? "st" : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th"]; }
+static NSString *money(long n) { return [@"₽" stringByAppendingString:number(n)]; }
+static NSString *titled(const char *s) { /* the game's capitals as a name: "POKé BALL" as "Poké Ball" */
+    NSString *t = @(s).lowercaseString.capitalizedString;
+    for (NSString *keep in @[@"Hp", @"Pp", @"Tm", @"Hm"])
+        if ([t hasPrefix:keep]) t = [keep.uppercaseString stringByAppendingString:[t substringFromIndex:2]];
+    return t;
+}
+/* The bot's activities as the stats pages fold them: gyms, cutscenes and evolving count as the story, items as travel,
+   catching as hunting, trainers as battles. */
+static const struct { const char *name; unsigned color; } ACTS[8] = {
+    {"Story", 0xC9D1DC}, {"Travel", 0x7C8390}, {"Hunt", 0x46C8FF}, {"Train", 0xFFC23D}, {"Heal", 0x3DDC84}, {"Shop", 0x7FDCA2}, {"Team", 0xB794FF},
+    {"Battle", 0xFF5A36}};
+static int actGroup(int activity) {
+    switch (activity) {
+    case BOT_TRAVEL: case BOT_ITEM: return 1;
+    case BOT_HUNT: case BOT_CATCHING: return 2;
+    case BOT_TRAIN: return 3;
+    case BOT_HEAL: return 4;
+    case BOT_SHOP: return 5;
+    case BOT_TEAM: return 6;
+    case BOT_BATTLE: case BOT_TRAINER: return 7;
+    default: return 0;
     }
 }
 
@@ -262,8 +346,9 @@ static NSImage *picture(const uint32_t *pixels, int w, int h, BOOL white) {
     return out;
 }
 
-/* 4bpp 8 x 8 tiles (32 bytes each, the low nibble the left pixel), laid out row by row, wTiles across. */
-static NSImage *tiled(const uint8_t *data, int wTiles, int hTiles, const uint32_t colors[16]) {
+/* 4bpp 8 x 8 tiles (32 bytes each, the low nibble the left pixel), laid out row by row, wTiles across; white: as a
+   silhouette. */
+static NSImage *tiledAs(const uint8_t *data, int wTiles, int hTiles, const uint32_t colors[16], BOOL white) {
     int w = wTiles * 8, h = hTiles * 8;
     uint32_t *pixels = calloc(w * h, 4);
     for (int t = 0; t < wTiles * hTiles; t++)
@@ -271,9 +356,21 @@ static NSImage *tiled(const uint8_t *data, int wTiles, int hTiles, const uint32_
             int pair = data[32 * t + i], x = t % wTiles * 8 + i % 4 * 2, y = t / wTiles * 8 + i / 4;
             pixels[y * w + x] = colors[pair & 15], pixels[y * w + x + 1] = colors[pair >> 4];
         }
-    NSImage *image = picture(pixels, w, h, NO);
+    NSImage *image = picture(pixels, w, h, white);
     free(pixels);
     return image;
+}
+static NSImage *tiled(const uint8_t *data, int wTiles, int hTiles, const uint32_t colors[16]) { return tiledAs(data, wTiles, hTiles, colors, NO); }
+
+/* A Pokémon's battle picture from the front, 64 x 64 (its first frame), by species: gMonFrontPicTable and the palette
+   tables are 8 bytes an entry, the data's address first. shiny: in its shiny colors; white: as a silhouette. */
+static NSImage *frontPicture(FR *fr, int species, BOOL shiny, BOOL white) {
+    uint32_t pics = frSym(fr, "gMonFrontPicTable"), palettes = frSym(fr, shiny ? "gMonShinyPaletteTable" : "gMonPaletteTable");
+    uint8_t data[2048];
+    uint32_t colors[16];
+    if (!pics || !palettes || species <= 0 || lz77(fr, frRead(fr, pics + 8 * species, 4), data, sizeof data) < (int)sizeof data) return nil;
+    palette16(fr, frRead(fr, palettes + 8 * species, 4), true, colors);
+    return tiledAs(data, 8, 8, colors, white);
 }
 
 /* A trainer's picture, 64 x 64, by the name the game's data gives it (gTrainerFrontPic_LeaderBrock: "LeaderBrock"). */
@@ -410,6 +507,22 @@ static CGImageRef screenImage(const uint32_t *pixels) {
 }
 @end
 
+/* A hover card, over everything (the games' screens too): its owner draws it in page coordinates. */
+@interface HoverView : NSView
+@property (nonatomic, copy) void (^draw)(void);
+@end
+
+@implementation HoverView
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (void)drawRect:(NSRect)dirty {
+    NSAffineTransform *t = [NSAffineTransform transform];
+    [t translateXBy:-self.frame.origin.x yBy:-self.frame.origin.y];
+    [t concat];
+    if (self.draw) self.draw();
+}
+@end
+
 #pragma mark The window's view
 
 /* The fleet's cards, three across like the design (450 wide), each a 3:2 screen over its lead, goal and Pokédex. */
@@ -442,6 +555,9 @@ typedef struct {
 - (void)openDex:(int)species;
 - (void)setSpeed:(int)speed;
 - (void)openLeaders;
+- (void)openStats;
+- (void)openGame:(int)game sort:(int)sort;
+- (void)hoverOn:(int)kind arg:(int)arg;
 - (int)runShowing:(NSString *)label only:(int)only;
 - (BOOL)settled;
 @end
@@ -466,6 +582,27 @@ typedef struct {
     FleetEvent feed[FLEET_FEED];
     int feedCount;
     CGFloat pageHeight;
+    /* Stats: the page's stats behind it; the game a run's stats show (0 its current one, -1 all its games); the archive's
+       order (by slot, by badges, by how it ended). What's fetched (at most once a second each): every run's current
+       game, the archive, the records, and one earlier game. */
+    BOOL stats;
+    int statsGame, archiveSort;
+    StatsGame *games[FLEET_MAX], *past;
+    BOOL haveGame[FLEET_MAX];
+    double gameAt[FLEET_MAX], archiveAt, pastAt;
+    int pastId;
+    StatsSummary *archive;
+    int archiveCount;
+    StatsFleet records;
+    NSMutableDictionary<NSNumber *, NSImage *> *fronts; /* front pictures, by species (+1000 shiny, +2000 silhouette) */
+    /* Hover cards: where each can show, laid out with the page; the one showing (TIP_NONE for none), and its card. */
+    struct { NSRect r; int kind, run, arg; } tips[512];
+    int tipCount, tipKind, tipRun, tipArg;
+    NSRect tipRect;
+    int forceKind, forceArg; /* a card shown without the mouse (for snapshots) */
+    HoverView *hoverView;
+    BOOL dirty;    /* something was clicked or pressed: lay the page out now */
+    double laidAt; /* a stats page changes once a second at most, so it's laid out about that often */
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -505,6 +642,21 @@ typedef struct {
     big = [[GameView alloc] initWithRadius:15 chips:NO];
     big.frame = BIG;
     [self addSubview:big];
+    fronts = [NSMutableDictionary new];
+    hoverView = [HoverView new];
+    hoverView.hidden = YES;
+    __weak AppView *me = self;
+    hoverView.draw = ^{ [me drawHoverCard]; };
+    [self addSubview:hoverView];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                                         owner:self
+                                                      userInfo:nil]];
+    FR *fireRed = self.rom, *leafGreen = self.leafGreen;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ /* the Pokédex tables, for the species cards, ahead of the first */
+        dexTable(fireRed);
+        if (leafGreen) dexTable(leafGreen);
+    });
     [self refresh];
 }
 
@@ -555,7 +707,7 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
     feedCount = fleetFeed(self.fleet, feed, FLEET_FEED);
     for (int i = 0; i < count; i++) {
         GameView *g = screens[i];
-        g.hidden = selected != PAGE_FLEET;
+        g.hidden = selected != PAGE_FLEET || stats;
         if (g.hidden) continue;
         g.frame = screenRect(i);
         NSString *label;
@@ -567,13 +719,18 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
         }
         if (g.dim != views[i].bot.blackedOut) g.dim = views[i].bot.blackedOut, g.needsDisplay = YES;
     }
-    big.hidden = selected < 0 || views[selected].bot.blackedOut;
+    big.hidden = selected < 0 || stats || views[selected].bot.blackedOut;
     [self refreshScreens];
-    /* the page's height, laid out without drawing, so the window scrolls just far enough */
+    [self fetchStats];
+    if (stats && !dirty && CACurrentMediaTime() - laidAt < 1) return [self hover];
+    dirty = NO, laidAt = CACurrentMediaTime();
+    /* the page's height, laid out without drawing, so the window scrolls just far enough (and where cards can show) */
     double began = CACurrentMediaTime();
-    measuring = YES;
+    measuring = YES, laying = YES;
+    tipCount = 0;
     pageHeight = [self drawPage] + 24;
-    measuring = NO;
+    measuring = NO, laying = NO;
+    [self hover];
     if (getenv("FR_PROFILE")) { /* how long laying a page out takes, every couple of seconds */
         static double total, since;
         static int layouts;
@@ -586,7 +743,71 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
     CGFloat h = fmax(pageHeight, self.enclosingScrollView ? self.enclosingScrollView.contentSize.height : WH);
     if (fabs(self.frame.size.height - h) > 0.5) [self setFrameSize:NSMakeSize(WW, h)];
     self.needsDisplay = YES;
-    if (self.onTitle) self.onTitle(selected == PAGE_DEX ? @"FRLG AI · Pokédex" : selected < 0 ? @"FRLG AI · Fleet" : [NSString stringWithFormat:@"FRLG AI · Run %02d", selected + 1]);
+    if (self.onTitle)
+        self.onTitle(selected == PAGE_DEX ? @"FRLG AI · Pokédex" : selected < 0 ? (stats ? @"FRLG AI · Fleet stats" : @"FRLG AI · Fleet")
+                                                                  : [NSString stringWithFormat:@"FRLG AI · Run %02d%@", selected + 1, stats ? @" stats" : @""]);
+}
+
+/* What the stats pages and cards showing need, fetched at most once a second each (a remote fleet is asked, and its last
+   answer kept). Fetched here, before the page is laid out, so laying it out and drawing it see the same. */
+- (void)fetchStats {
+    BOOL fleetStats = stats && selected == PAGE_FLEET, runStats = stats && selected >= 0, everyone = fleetStats || tipKind == TIP_SPECIES;
+    double t = CACurrentMediaTime();
+    if ((fleetStats || runStats) && t - archiveAt > 1) {
+        free(archive);
+        archiveCount = fleetArchive(self.fleet, &archive), archiveAt = t;
+    }
+    fleetRecords(self.fleet, &records);
+    for (int i = 0; i < count; i++) {
+        if (!(everyone || (runStats && i == selected) || (tipKind == TIP_MON && i == tipRun)) || t - gameAt[i] < 1) continue;
+        if (!games[i]) games[i] = calloc(1, sizeof(StatsGame));
+        haveGame[i] |= fleetGame(self.fleet, i, games[i]), gameAt[i] = t;
+    }
+    if (runStats && statsGame > 0 && statsGame != views[selected].record.id && (pastId != statsGame || t - pastAt > 1)) {
+        if (!past) past = calloc(1, sizeof(StatsGame));
+        if (fleetGameById(self.fleet, statsGame, past)) pastId = statsGame;
+        pastAt = t;
+    }
+}
+
+/* The game a run's stats page shows (its current one, or an earlier one picked), NULL till it's come. */
+- (const StatsGame *)shownGame {
+    if (selected < 0) return NULL;
+    if (statsGame <= 0 || statsGame == views[selected].record.id) return haveGame[selected] ? games[selected] : NULL;
+    return pastId == statsGame ? past : NULL;
+}
+
+- (NSImage *)front:(int)species shiny:(BOOL)shiny white:(BOOL)white {
+    NSNumber *key = @(species + (shiny ? 1000 : 0) + (white ? 2000 : 0));
+    if (!fronts[key]) fronts[key] = frontPicture(self.rom, species, shiny, white) ?: (id)NSNull.null;
+    return fronts[key] == (id)NSNull.null ? nil : fronts[key];
+}
+
+- (NSString *)place:(int)map { /* a map id (group << 8 | num) by name: "Mt Moon · B2F" */
+    static NSMutableDictionary<NSNumber *, NSString *> *names;
+    static NSRegularExpression *basement; /* worldPretty spaces a basement's floor: "B 2F" */
+    if (!names) names = [NSMutableDictionary new], basement = [NSRegularExpression regularExpressionWithPattern:@"\\bB (\\d+F)" options:0 error:nil];
+    if (names[@(map)]) return names[@(map)];
+    char out[64] = "";
+    const char *label = map > 0 ? frMapLabel(self.rom, map >> 8, map & 255) : NULL;
+    if (label) worldPretty(label, out, sizeof out);
+    NSString *name = out[0] ? @(out) : @"somewhere";
+    return names[@(map)] = [basement stringByReplacingMatchesInString:name options:0 range:NSMakeRange(0, name.length) withTemplate:@"B$1"];
+}
+
+- (NSString *)placeShort:(int)map { /* ...just the place, not the floor or room: "Silph Co" */
+    NSString *p = [self place:map];
+    NSRange dot = [p rangeOfString:@" · "];
+    return dot.location == NSNotFound ? p : [p substringToIndex:dot.location];
+}
+- (NSString *)placeTight:(int)map { /* ...with its floor run in: "Silph Co 7F" */
+    return [[self place:map] stringByReplacingOccurrencesOfString:@" · " withString:@" "];
+}
+
+- (NSString *)speciesName:(int)species {
+    char n[13] = "";
+    frSpeciesName(self.rom, species, n);
+    return @(n);
 }
 
 /* Just the games' pictures: each visible one copied when its run has a new frame. */
@@ -600,10 +821,66 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
 }
 
 - (void)show:(int)page { /* a page, from its top */
-    selected = page;
+    selected = page, dirty = YES;
+    stats = NO, statsGame = 0, tipKind = TIP_NONE;
     big.frames = -1;
     [self refresh];
     [self scrollPoint:NSZeroPoint];
+}
+- (void)openStats { /* the stats page behind the one showing (the Pokédex's is the fleet's) */
+    if (selected == PAGE_DEX) selected = PAGE_FLEET;
+    stats = YES, statsGame = 0, tipKind = TIP_NONE, dirty = YES;
+    [self refresh];
+    [self scrollPoint:NSZeroPoint];
+}
+
+- (void)openGame:(int)game sort:(int)sort { /* on a run's stats, a game (0 its current one, -1 all); the archive's order */
+    statsGame = game, archiveSort = sort, dirty = YES;
+    [self refresh];
+}
+
+/* Hover cards. Where one can show is noted as the page is laid out; the card under the mouse shows over everything. */
+- (void)tip:(NSRect)r kind:(int)kind run:(int)run arg:(int)arg {
+    if (laying && tipCount < 512) tips[tipCount].r = r, tips[tipCount].kind = kind, tips[tipCount].run = run, tips[tipCount++].arg = arg;
+}
+- (void)hoverOn:(int)kind arg:(int)arg { forceKind = kind, forceArg = arg; }
+- (void)hover { /* the card for what's under the mouse (or the one asked for), placed beside it and kept in view */
+    NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    int found = -1;
+    for (int i = tipCount - 1; i >= 0 && found < 0; i--)
+        if (forceKind ? tips[i].kind == forceKind && tips[i].arg == forceArg : NSPointInRect(p, tips[i].r) && NSPointInRect(p, self.visibleRect)) found = i;
+    int kind = found >= 0 ? tips[found].kind : TIP_NONE, run = found >= 0 ? tips[found].run : 0, arg = found >= 0 ? tips[found].arg : 0;
+    if (kind != tipKind || run != tipRun || arg != tipArg) {
+        tipKind = kind, tipRun = run, tipArg = arg;
+        if (kind) gameAt[run] = 0, [self fetchStats]; /* what it's about, now, not in a second */
+    }
+    hoverView.hidden = !tipKind;
+    if (!tipKind) return;
+    tipRect = tips[found].r;
+    measuring = YES;
+    NSSize size = [self drawCardAt:NSZeroPoint];
+    measuring = NO;
+    NSRect v = forceKind ? self.bounds : self.visibleRect; /* one asked for (a snapshot's) shows beside its place, seen or not */
+    CGFloat x = NSMaxX(tipRect) + 10, y = NSMinY(tipRect) - 10;
+    if (x + size.width > WW - 12 || (tipKind == TIP_MON && NSMinX(tipRect) - 10 - size.width >= 12)) x = NSMinX(tipRect) - 10 - size.width; /* a run's own: left, if there's room */
+    if (x < 12) x = fmin(WW - 12 - size.width, NSMaxX(tipRect) + 10);
+    y = fmax(NSMinY(v) + 12, fmin(y, NSMaxY(v) - 12 - size.height));
+    CGFloat m = 30; /* room for its shadow */
+    hoverView.frame = TL(x - m, y - m, size.width + 2 * m, size.height + 2 * m);
+    hoverView.needsDisplay = YES;
+}
+- (void)drawHoverCard {
+    if (tipKind) [self drawCardAt:NSMakePoint(NSMinX(hoverView.frame) + 30, NSMinY(hoverView.frame) + 30)];
+}
+- (void)mouseMoved:(NSEvent *)e {
+    [self hover];
+}
+- (void)mouseExited:(NSEvent *)e {
+    tipKind = TIP_NONE, hoverView.hidden = YES;
+}
+- (void)scrollWheel:(NSEvent *)e {
+    [super scrollWheel:e];
+    [self hover];
 }
 
 - (void)openRun:(int)run { [self show:run]; }
@@ -654,13 +931,27 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
 
 - (void)mouseUp:(NSEvent *)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    dirty = YES;
     for (int i = hitCount - 1; i >= 0; i--) {
         if (!NSPointInRect(p, hits[i].r)) continue;
         int what = hits[i].what, arg = hits[i].arg;
         if (what == HIT_RUN) return [self show:arg];
-        if (what == HIT_BACK) return [self show:PAGE_FLEET];
+        if (what == HIT_BACK) return [self show:stats && selected >= 0 ? selected : PAGE_FLEET];
         if (what == HIT_DEX) return [self show:PAGE_DEX];
-        if (what == HIT_SPECIES) dexPick = arg;
+        if (what == HIT_STATS) return [self openStats];
+        if (what == HIT_GAME) { /* a game in the archive: its slot's stats, on that game */
+            for (int k = 0; k < archiveCount; k++)
+                if (archive[k].id == arg && archive[k].slot < count) {
+                    [self show:archive[k].slot];
+                    [self openStats];
+                    statsGame = arg;
+                }
+            [self refresh];
+            return;
+        }
+        if (what == HIT_GAME_TAB) statsGame = arg, [self scrollPoint:NSZeroPoint];
+        else if (what == HIT_SORT) archiveSort = arg;
+        else if (what == HIT_SPECIES) dexPick = arg;
         else if (what == HIT_DEX_TAB) dexFilter = arg;
         else if (what == HIT_FEED_TAB) feedFilter = arg;
         else if (what == HIT_LEADERS) leadersOpen = !leadersOpen;
@@ -674,11 +965,13 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
 
 - (void)keyDown:(NSEvent *)e {
     NSString *k = e.charactersIgnoringModifiers;
+    dirty = YES;
     unichar c = k.length ? [k characterAtIndex:0] : 0;
     if (c == ' ') [self togglePause];
     else if (c >= '1' && c <= '4') [self setSpeed:(int[]){1, 2, 4, 0}[c - '1']];
-    else if (c == 27) return [self show:PAGE_FLEET];
+    else if (c == 27) return [self show:stats && selected >= 0 ? selected : PAGE_FLEET];
     else if (c == 'd') return [self show:selected == PAGE_DEX ? PAGE_FLEET : PAGE_DEX];
+    else if (c == 's') return stats ? [self show:selected] : [self openStats];
     else if (c == NSRightArrowFunctionKey && selected >= 0) return [self show:(selected + 1) % count];
     else if (c == NSLeftArrowFunctionKey && selected >= 0) return [self show:(selected + count - 1) % count];
     else return [super keyDown:e];
@@ -709,9 +1002,9 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
 }
 
 - (CGFloat)drawPage { /* returns where it ends */
-    if (selected == PAGE_FLEET) return [self drawFleet];
+    if (selected == PAGE_FLEET) return stats ? [self drawFleetStats] : [self drawFleet];
     if (selected == PAGE_DEX) return [self drawPokedex];
-    return [self drawRun:&views[selected]];
+    return stats ? [self drawRunStats:&views[selected]] : [self drawRun:&views[selected]];
 }
 
 /* A panel sized to what's drawn in it (padding 18 by 20, as in the designs): `content` gets the inside's left, top and
@@ -808,7 +1101,7 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
         if (b > most) most = b, mostRun = i;
         blackouts += views[i].stats.blackouts;
     }
-    CGFloat x = [self drawControls:1397 y:40 gap:10 pause:paused ? @"Resume all" : @"Pause all"] - 24;
+    CGFloat x = [self drawControls:[self button:@"Stats" right:1397 y:40 what:HIT_STATS arg:0] - 10 y:40 gap:10 pause:paused ? @"Resume all" : @"Pause all"] - 24;
     struct { NSString *label, *value, *note; unsigned color; } chips[4] = {
         {@"LIVE", @(live).stringValue, [NSString stringWithFormat:@"of %d", count], LEAFGREEN},
         {@"BEST DEX", @(best).stringValue, bestRun >= 0 ? [NSString stringWithFormat:@"run %02d", bestRun + 1] : @"none yet", BLUE},
@@ -923,6 +1216,7 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
         for (int i = 0; i < count; i++) spotted |= views[i].seen[n];
         NSRect c = TL(x + k % cols * (cell + 2), y + k / cols * 40, cell, 36);
         drawIcon([self icon:n shadow:!owners[n]], TL(NSMidX(c) - 16, NSMinY(c) + 2, 32, 32), owners[n] ? 1 : spotted ? 0.2 : 0.07);
+        [self tip:c kind:TIP_SPECIES run:0 arg:n];
         k++;
     }
     return r.size.height > 0 ? NSMaxY(r) : y + (k + cols - 1) / cols * 40 - 4 + 19;
@@ -1141,22 +1435,35 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
     return n >= 1 && n <= 151 ? (NSArray *)homes[g][n] : @[];
 }
 
-/* The back button the run and Pokédex pages share, at the header's left. Returns its right edge. */
-- (CGFloat)drawBack {
+/* The back button the pages under the fleet share, at the header's left ("Fleet", or a run's stats' "Run 03"). Returns
+   its right edge. */
+- (CGFloat)drawBack:(NSString *)label { return [self drawBack:label x:41 y:38]; }
+- (CGFloat)drawBack:(NSString *)label x:(CGFloat)x y:(CGFloat)y {
     NSFont *f = sans(14, 600);
-    CGFloat w = 14 + 16 + 6 + widthOf(@"Fleet", f, 0) + 14;
-    NSRect back = TL(41, 38, w, 44);
+    CGFloat w = 14 + 16 + 6 + widthOf(label, f, 0) + 14;
+    NSRect back = TL(x, y, w, 44);
     box(back, GROUND, 1, LINE, 1, 10);
-    chevron(55, 52, 16, 2, TEXT, 2.4);
-    text(@"Fleet", f, TEXT, 0, 77, 38 + (44 - lineOf(f)) / 2, 0);
+    chevron(x + 14, y + 14, 16, 2, TEXT, 2.4);
+    text(label, f, TEXT, 0, x + 36, y + (44 - lineOf(f)) / 2, 0);
     [self hit:back what:HIT_BACK arg:0];
     return NSMaxX(back);
+}
+
+/* An outlined button in a header ("New game", "Stats"), ending at x = right; returns where it starts. */
+- (CGFloat)button:(NSString *)label right:(CGFloat)right y:(CGFloat)y what:(int)what arg:(int)arg {
+    NSFont *f = sans(15, 600);
+    CGFloat w = widthOf(label, f, 0) + 34;
+    NSRect b = TL(right - w, y, w, 44);
+    edge(b, GHOST, 1, 10, 1);
+    text(label, f, TEXT, 0, NSMidX(b), y + (44 - lineOf(f)) / 2, 1);
+    [self hit:b what:what arg:arg];
+    return NSMinX(b);
 }
 
 - (CGFloat)drawPokedex {
     /* Header: back, the title, how far the fleet has got between them, and each run's count. */
     panel(TL(24, 24, 1392, 72));
-    CGFloat x = [self drawBack] + 18;
+    CGFloat x = [self drawBack:@"Fleet"] + 18;
     x += text(@"FLEET POKÉDEX", pixel(22), TEXT, 3, x, 38 + (44 - lineOf(pixel(22))) / 2, 0) + 20;
     int owners[152] = {0}, caught = 0, seen = 0;
     for (int n = 1; n <= 151; n++) {
@@ -1199,6 +1506,7 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
         CGFloat dx = NSMidX(c) - (count * 8 - 2) / 2.0;
         for (int i = 0; i < count; i++) dot(dx + i * 8, NSMinY(c) + 68, 6, views[i].owned[n] ? gameColor(views[i].game) : 0x2A2E38);
         [self hit:c what:HIT_SPECIES arg:n];
+        [self tip:c kind:TIP_SPECIES run:0 arg:n];
     }
 
     /* The one picked: who has it, and where to find it. */
@@ -1218,8 +1526,8 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
     text(@(name), pixel(20), TEXT, 1, px + 88, py + 8, 0);
     FRSpecies sp;
     frSpeciesInfo(self.rom, n, &sp);
-    NSString *type = @(frTypeName(self.rom, sp.types[0]));
-    if (sp.types[1] != sp.types[0]) type = [type stringByAppendingFormat:@" / %s", frTypeName(self.rom, sp.types[1])];
+    NSString *type = typeName(self.rom, sp.types[0]);
+    if (sp.types[1] != sp.types[0]) type = [type stringByAppendingFormat:@" / %@", typeName(self.rom, sp.types[1])];
     text([NSString stringWithFormat:@"#%03d · %@", n, type], sans(13, 400), TEXT2, 0, px + 88, py + 40, 0);
     py += 100;
     text([NSString stringWithFormat:@"CAUGHT BY %d OF %d", owners[n], count], pixel(12), owners[n] ? GREEN : TEXT2, 2, px, py, 0);
@@ -1232,10 +1540,10 @@ static int feedGroup(int kind) { /* the feed's tabs: catches, badges, trouble */
         text(have ? @"caught" : spotted ? @"seen" : @"—", sans(13, 600), have ? GREEN : spotted ? AMBER : TEXT3, 0, NSMaxX(d) - 21, py + 1, 2);
     }
     py += 16;
-    bool games[2] = {false};
-    for (int i = 0; i < count; i++) games[views[i].game] = true;
+    bool inGame[2] = {false};
+    for (int i = 0; i < count; i++) inGame[views[i].game] = true;
     for (int g = 0; g < 2 && py < NSMaxY(d) - 60; g++) {
-        if (!games[g]) continue;
+        if (!inGame[g]) continue;
         NSArray<NSDictionary *> *where = [self homesOf:n game:g];
         text([NSString stringWithFormat:@"WHERE · %s", GAMES[g].name].uppercaseString, pixel(12), gameColor(g), 2, px, py, 0);
         py += 24;
@@ -1303,7 +1611,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     int badgeCount = __builtin_popcount(v->state.badges);
     /* Header: back, the run, its lead and game, its status, the controls. */
     panel(TL(24, 24, 1392, 72));
-    CGFloat x = [self drawBack] + 18;
+    CGFloat x = [self drawBack:@"Fleet"] + 18;
     x += text([NSString stringWithFormat:@"RUN %02d", v->index + 1], pixel(22), TEXT, 4, x, 38 + (44 - lineOf(pixel(22))) / 2, 0) + 18;
     int species = v->state.partyCount ? v->state.party[0].speciesId : (int[]){1, 7, 4}[v->starter];
     drawIcon([self icon:species shadow:NO], TL(x, 38, 44, 44), 1);
@@ -1315,13 +1623,9 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     if (v->state.partyCount) text([NSString stringWithFormat:@"Lv%d", v->state.party[0].level], nf, TEXT2, 1, x + nw, ty, 0);
     CGFloat gw = text(@(GAMES[v->game].name), sans(13, 600), gameColor(v->game), 0, x, ty + lineOf(nf) + 2, 0);
     text([NSString stringWithFormat:@" · %s start · attempt %d · %@ played", botStarterName(v->starter), v->attempt, played(&v->state)], sf, TEXT2, 0, x + gw, ty + lineOf(nf) + 2, 0);
-    NSFont *bf = sans(15, 600);
-    CGFloat fw = widthOf(@"New game", bf, 0) + 34;
-    NSRect fresh = TL(1399 - fw, 38, fw, 44);
-    edge(fresh, GHOST, 1, 10, 1);
-    text(@"New game", bf, TEXT, 0, NSMidX(fresh), 38 + (44 - lineOf(bf)) / 2, 1);
-    [self hit:fresh what:HIT_NEWGAME arg:v->index];
-    CGFloat right = [self drawControls:NSMinX(fresh) - 18 y:38 gap:18 pause:paused ? @"Resume" : @"Pause"] - 18;
+    CGFloat buttons = [self button:@"New game" right:1399 y:38 what:HIT_NEWGAME arg:v->index];
+    buttons = [self button:@"Stats" right:buttons - 10 y:38 what:HIT_STATS arg:0];
+    CGFloat right = [self drawControls:buttons - 18 y:38 gap:18 pause:paused ? @"Resume" : @"Pause"] - 18;
     NSString *label;
     unsigned color;
     status(v, NO, &label, &color);
@@ -1667,7 +1971,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     CGFloat tx = x + w;
     for (int t = 1; t >= 0; t--) {
         if (t == 1 && m->types[1] == m->types[0]) continue;
-        NSString *type = @(frTypeName(self.rom, m->types[t]));
+        NSString *type = typeName(self.rom, m->types[t]);
         CGFloat tw = widthOf(type, tf, 1) + 16, th = lineOf(tf) + 8;
         fill(TL(tx - tw, y + 18 - th / 2, tw, th), TRACK, 1, 7);
         text(type, tf, SOFT, 1, tx - tw + 8, y + 18 - th / 2 + 4, 0);
@@ -1706,8 +2010,8 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         unsigned fg = pick ? TEXT : me->pp[i] ? SOFT : DIM;
         CGFloat rx = x + 13;
         text(fit(@(me->moveNames[i]), mf, 0.5, c1), mf, fg, 0.5, rx, y + 9, 0);
-        NSString *detail = me->power[i] ? [NSString stringWithFormat:@"%s · power %d · PP %d%s", frTypeName(self.rom, me->moveType[i]), me->power[i], me->pp[i], me->pp[i] ? "" : " · none left"]
-                                        : [NSString stringWithFormat:@"%s · status · PP %d", frTypeName(self.rom, me->moveType[i]), me->pp[i]];
+        NSString *detail = me->power[i] ? [NSString stringWithFormat:@"%@ · power %d · PP %d%s", typeName(self.rom, me->moveType[i]), me->power[i], me->pp[i], me->pp[i] ? "" : " · none left"]
+                                        : [NSString stringWithFormat:@"%@ · status · PP %d", typeName(self.rom, me->moveType[i]), me->pp[i]];
         text(fit(detail, df, 0, c1), df, TEXT3, 0, rx, y + 9 + lineOf(mf) + 2, 0);
         double damage = fmax(b->moveScore[i], 0), effect = frTypeEffect(self.rom, me->moveType[i], foe->types[0], foe->types[1]);
         bar(TL(rx + c1 + 10, y + rh / 2 - 4, c2, 8), damage / foeHp, pick ? FLAME : 0x4A505C);
@@ -1852,6 +2156,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         double f = m->maxHp ? (double)m->hp / m->maxHp : 0;
         bar(TL(x + 49, ry + lineOf(hf) / 2 - 2.5, w - 58 - 60, 5), f, m->hp ? hpColor(f) : GHOST);
         text(hp, hf, TEXT3, 0, x + w - 9, ry, 2);
+        [self tip:TL(x, y, w, rh) kind:TIP_MON run:v->index arg:-1 - i];
         y += rh + (i + 1 < v->state.partyCount ? 10 : 0);
     }
     return y;
@@ -1994,13 +2299,13 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         y += 16;
         fill(TL(x, y, w, 1), LINE, 1, 0);
         y += 1 + 12;
-        struct { NSString *label; int value; } stats[7] = {{@"Battles", t->battles}, {@"Trainers", t->trainerBattles}, {@"Wins", t->wins}, {@"Caught", t->caught},
+        struct { NSString *label; int value; } totals[7] = {{@"Battles", t->battles}, {@"Trainers", t->trainerBattles}, {@"Wins", t->wins}, {@"Caught", t->caught},
                                                           {@"Evolved", t->evolutions}, {@"Blackouts", t->blackouts}, {@"Stuck", t->stuck}};
         NSFont *sf = sans(14, 400), *vf = pixel(14);
         CGFloat sx = x, sb = baseOf(sf, y);
         for (int k = 0; k < 7; k++) {
-            sx += textAt([stats[k].label stringByAppendingString:@" "], sf, hex(TEXT2, 1), 0, sx, sb, 0);
-            sx += textAt(number(stats[k].value), vf, hex(TEXT, 1), 0, sx, sb, 0) + 28;
+            sx += textAt([totals[k].label stringByAppendingString:@" "], sf, hex(TEXT2, 1), 0, sx, sb, 0);
+            sx += textAt(number(totals[k].value), vf, hex(TEXT, 1), 0, sx, sb, 0) + 28;
         }
         y += lineOf(sf) + 17;
         height = y - top;
@@ -2008,6 +2313,1943 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     measuring = was;
     return top + height;
 }
+#pragma mark Stats: the fleet
+
+/* How a game that blacked out was lost: "Lost to RIVAL TERRY's VENUSAUR Lv40", "Lost to a wild ZUBAT Lv8". */
+- (NSString *)lostTo:(const StatsSummary *)s {
+    NSString *who = @(s->foe);
+    if (!s->foeSpecies) return who.length ? [@"Lost to " stringByAppendingString:who] : @"Blacked out";
+    NSString *species = [self speciesName:s->foeSpecies];
+    if (!who.length || [who hasPrefix:@"wild "]) return [NSString stringWithFormat:@"Lost to a wild %@ Lv%d", species, s->foeLevel];
+    return [NSString stringWithFormat:@"Lost to %@'s %@ Lv%d", who, species, s->foeLevel];
+}
+
+/* A game in short, as the archive shows it: how it stands or how it ended, its badges, its team. h: the card's height
+   (0 to learn it, which is what it returns). */
+- (CGFloat)gameCard:(const StatsSummary *)s x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w h:(CGFloat)h label:(NSString *)label {
+    NSString *status, *line1, *line2, *where = [self placeTight:s->map];
+    unsigned fg, bg, line;
+    if (s->end == STATS_BLACKOUT) status = @"BLACKED OUT", fg = PINK, bg = 0x2A1416, line = 0x3A2226, line1 = [self lostTo:s], line2 = where;
+    else if (s->end == STATS_CHAMPION) {
+        status = @"CHAMPION", fg = 0xFFD166, bg = GOLD_BG, line = 0x4A3F22;
+        line1 = [NSString stringWithFormat:@"Champion at %@ played", hm(s->championAt)];
+        line2 = [NSString stringWithFormat:@"Playing on: %@ · %@", where, hm(s->play)];
+    } else if (s->end == STATS_ABANDONED) {
+        status = @"RESTARTED", fg = TEXT2, bg = 0x1A1D24, line = LINE;
+        line1 = [NSString stringWithFormat:@"%@ · %@ played", where, hm(s->play)], line2 = @"Left for a new game";
+    } else {
+        status = @"PLAYING", fg = LEAFGREEN, bg = 0x11291C, line = 0x24493A;
+        line1 = [NSString stringWithFormat:@"%@ · %@ played", where, hm(s->play)];
+        line2 = s->badges < 8 ? [NSString stringWithFormat:@"Next: %s", LEADERS[s->badges].title] : @"Next: the Elite Four";
+    }
+    NSFont *lf = pixel(11), *cf = pixel(9), *f1 = sans(13, 400), *f2 = sans(12, 400);
+    CGFloat ix = x + 13, iw = w - 26, head = fmax(lineOf(lf), lineOf(cf) + 6), team = s->teamCount ? 32 + lineOf(cf) : 0;
+    CGFloat need = 13 + head + 8 + 16 + 8 + wrapHeight(line1, f1, iw) + 8 + wrapHeight(line2, f2, iw) + (team ? 8 + team : 0) + 13;
+    if (h <= 0) return need;
+    box(TL(x, y, w, h), GROUND, 1, line, 1, 12);
+    CGFloat cy = y + 13;
+    text(label, lf, TEXT2, 1.5, ix, cy + (head - lineOf(lf)) / 2, 0);
+    chip(status, cf, 1, fg, bg, ix + iw - widthOf(status, cf, 1) - 14, cy + (head - lineOf(cf) - 6) / 2, 7, 3, 6);
+    cy += head + 8;
+    for (int b = 0; b < 8; b++) drawIcon(badges[b], TL(ix + b * 18, cy, 16, 16), b < s->badges ? 1 : 0.15);
+    cy += 16 + 8;
+    cy += wrap(line1, f1, TEXT, ix, cy, iw, 0) + 8;
+    cy += wrap(line2, f2, TEXT3, ix, cy, iw, 0);
+    for (int i = 0; team && i < s->teamCount && i < 6; i++) {
+        CGFloat mx = ix + i * 34;
+        drawIcon([self icon:s->team[i].species shadow:NO], TL(mx, cy + 8, 32, 32), 1);
+        text(@(s->team[i].level).stringValue, cf, TEXT2, 0, mx + 16, cy + 8 + 32, 1);
+    }
+    return h;
+}
+
+/* Archive cards (indexes into it) in a grid as wide as w, each row as tall as its tallest card. mixed: from more than
+   one run, so each says whose. Returns where it ends. */
+- (CGFloat)gameGrid:(NSArray<NSNumber *> *)list x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w mixed:(BOOL)mixed {
+    int cols = MAX(1, (int)((w + 10) / 240));
+    CGFloat cw = (w - (cols - 1) * 10) / cols;
+    for (NSUInteger r = 0; r < list.count; r += cols) {
+        CGFloat rh = 0;
+        for (NSUInteger k = r; k < list.count && k < r + cols; k++) rh = fmax(rh, [self gameCard:&archive[list[k].intValue] x:0 y:0 w:cw h:0 label:@""]);
+        for (NSUInteger k = r; k < list.count && k < r + cols; k++) {
+            const StatsSummary *s = &archive[list[k].intValue];
+            NSString *label = mixed ? [NSString stringWithFormat:@"RUN %02d · GAME %d", s->slot + 1, s->attempt] : [NSString stringWithFormat:@"GAME %d", s->attempt];
+            NSRect c = TL(x + (k - r) * (cw + 10), y, cw, rh);
+            [self gameCard:s x:NSMinX(c) y:y w:cw h:rh label:label];
+            [self hit:c what:HIT_GAME arg:s->id];
+        }
+        y += rh + 10;
+    }
+    return list.count ? y - 10 : y;
+}
+
+/* What sets a slot apart, under its name in the archive. */
+- (NSString *)noteFor:(int)slot {
+    int blackouts[FLEET_MAX] = {0}, earlier = 0, live = views[slot].record.badges, furthest = 0, tied = 0, most = 0, fewest = INT_MAX;
+    for (int k = 0; k < archiveCount; k++) {
+        const StatsSummary *s = &archive[k];
+        if (s->slot < 0 || s->slot >= count) continue;
+        blackouts[s->slot] += s->end == STATS_BLACKOUT;
+        if (s->slot == slot && s->id != views[slot].record.id && s->badges > earlier) earlier = s->badges;
+    }
+    for (int i = 0; i < count; i++) {
+        int b = views[i].record.badges;
+        if (b > furthest) furthest = b, tied = 0;
+        else if (b == furthest && i != slot) tied++;
+        most = MAX(most, blackouts[i]), fewest = MIN(fewest, blackouts[i]);
+    }
+    int ties = 0;
+    for (int i = 0; i < count; i++) ties += blackouts[i] == blackouts[slot];
+    if (live && live == furthest && !tied) return @"Furthest of any game";
+    if (earlier > live) return [NSString stringWithFormat:@"One earlier game reached %d badge%s", earlier, earlier == 1 ? "" : "s"];
+    if (most && blackouts[slot] == most) return [NSString stringWithFormat:@"Most blackouts (%d%s)", most, ties > 1 ? ", tied" : ""];
+    if (most > fewest && blackouts[slot] == fewest) return [NSString stringWithFormat:@"Fewest blackouts (%d%s)", fewest, ties > 1 ? ", tied" : ""];
+    return [NSString stringWithFormat:@"%d badge%s this game", live, live == 1 ? "" : "s"];
+}
+
+- (CGFloat)drawFleetStats {
+    /* Header: back, the title, how many games; what a dashed box means, when there are any. */
+    NSFont *tf = pixel(22), *sf = sans(13, 400);
+    CGFloat inner = fmax(44, lineOf(tf) + 2 + lineOf(sf)), mid = 24 + 1 + 14 + inner / 2; /* padding 14 by 18 */
+    panel(TL(24, 24, 1392, 2 + 28 + inner));
+    CGFloat x = [self drawBack:@"Fleet" x:43 y:mid - 22] + 20;
+    CGFloat ty = mid - (lineOf(tf) + 2 + lineOf(sf)) / 2;
+    text(@"FLEET STATS", tf, TEXT, 3, x, ty, 0);
+    text([NSString stringWithFormat:@"Every run, every game · %d game%s over %d slot%s", archiveCount, archiveCount == 1 ? "" : "s", count, count == 1 ? "" : "s"], sf, TEXT2, 0, x,
+         ty + lineOf(tf) + 2, 0);
+    BOOL partly = NO;
+    for (int i = 0; i < count; i++) partly |= views[i].record.recordedSince > 0;
+    if (partly) { /* a game the recorder joined part way: what came before it wasn't kept */
+        NSFont *cf = pixel(9), *nf = sans(12, 400);
+        CGFloat nw = widthOf(@"not kept", nf, 0), cw = widthOf(@"BEFORE THE RECORDER", cf, 1) + 12, ch = lineOf(cf) + 4, cx = 1397 - nw - 6 - cw;
+        fill(TL(cx, mid - ch / 2, cw, ch), 0x1A1D24, 1, 5);
+        dashed(TL(cx, mid - ch / 2, cw, ch), GHOST, 5, 1);
+        text(@"BEFORE THE RECORDER", cf, TEXT2, 1, cx + 6, mid - ch / 2 + 2, 0);
+        text(@"not kept", nf, TEXT2, 0, 1397, mid - lineOf(nf) / 2, 2);
+    }
+    CGFloat y = [self drawTotals:24 + 2 + 28 + inner + 20] + 20;
+    y = [self drawRace:y] + 20;
+    y = [self drawArchive:y] + 20;
+    CGFloat left = [self drawRecords:24 y:y w:795.2], right = [self drawVersus:839.2 y:y w:576.8];
+    right = [self drawDexRace:839.2 y:right + 20 w:576.8];
+    y = fmax(left, right) + 20;
+    left = [self drawLuck:24 y:y w:686], right = [self drawHead:730 y:y w:686];
+    y = fmax(left, right) + 20;
+    return [self drawNumbers:y];
+}
+
+/* The fleet's totals, eight tiles across. */
+- (CGFloat)drawTotals:(CGFloat)y {
+    int live = 0, champions = 0, blackouts = 0, best = 0, battles = 0, trainers = 0, caught = 0, stalls = 0, evolved = 0, owned = 0, seen = 0;
+    for (int k = 0; k < archiveCount; k++) {
+        const StatsSummary *s = &archive[k];
+        champions += s->end == STATS_CHAMPION, blackouts += s->end == STATS_BLACKOUT, best = MAX(best, s->badges);
+        battles += s->battles, trainers += s->trainerBattles, caught += s->captures, stalls += s->stalls;
+    }
+    int furthest = -1;
+    for (int i = 0; i < count; i++) {
+        live += views[i].record.id > 0, evolved += views[i].stats.evolutions;
+        if (views[i].record.id > 0 && (furthest < 0 || views[i].record.badges > views[furthest].record.badges)) furthest = i;
+    }
+    for (int n = 1; n <= 151; n++) {
+        bool o = false, s = false;
+        for (int i = 0; i < count; i++) o |= views[i].owned[n], s |= views[i].seen[n] || views[i].owned[n];
+        owned += o, seen += s;
+    }
+    NSMutableArray *nowHolders = [NSMutableArray new], *earlier = [NSMutableArray new], *holders = [NSMutableArray new]; /* who has the most badges */
+    for (int k = 0; k < archiveCount && best; k++) {
+        const StatsSummary *s = &archive[k];
+        BOOL now = s->slot >= 0 && s->slot < count && views[s->slot].record.id == s->id;
+        if (s->badges == best) [now ? nowHolders : earlier addObject:[NSString stringWithFormat:@"%02d", s->slot + 1]];
+    }
+    if (nowHolders.count) [holders addObject:[NSString stringWithFormat:@"Run%@ %@ now", nowHolders.count > 1 ? @"s" : @"", [nowHolders componentsJoinedByString:@" and "]]];
+    if (earlier.count) [holders addObject:[NSString stringWithFormat:@"an earlier Run %@", earlier.lastObject]];
+    NSString *championNote = champions ? @"the Hall of Fame's" : furthest >= 0 ? [NSString stringWithFormat:@"Run %02d is at %@", furthest + 1, [self placeShort:views[furthest].record.map]] : @"none yet";
+    struct { NSString *label, *value, *sub; unsigned color; } t[8] = {
+        {@"GAMES", @(archiveCount).stringValue, [NSString stringWithFormat:@"%d playing · %d ended", live, MAX(0, archiveCount - live)], TEXT},
+        {@"CHAMPIONS", @(champions).stringValue, championNote, 0xFFD166},
+        {@"BLACKOUTS", @(blackouts).stringValue, blackouts ? @"every one ended a game" : @"none yet", RED},
+        {@"BEST", [NSString stringWithFormat:@"%d badge%s", best, best == 1 ? "" : "s"], holders.count ? [holders componentsJoinedByString:@" · "] : @"none yet", AMBER},
+        {@"BATTLES", number(battles), [NSString stringWithFormat:@"%@ against trainers", number(trainers)], TEXT},
+        {@"CAUGHT", number(caught), [NSString stringWithFormat:@"%d more by evolving", evolved], CYAN},
+        {@"FLEET DEX", [NSString stringWithFormat:@"%d/151", owned], [NSString stringWithFormat:@"%d seen", seen], CYAN},
+        {@"STALLS", number(stalls), stalls ? @"every one repaired" : @"none yet", AMBER}};
+    NSFont *lf = pixel(10), *vf = pixel(26), *nf = sans(12, 400);
+    CGFloat w = (1392 - 70) / 8.0, h = 0;
+    for (int i = 0; i < 8; i++) h = fmax(h, 15 + lineOf(lf) + 4 + wrapHeight(t[i].value, vf, w - 34) + 4 + wrapHeight(t[i].sub, nf, w - 34) + 15);
+    for (int i = 0; i < 8; i++) {
+        CGFloat tx = 24 + i * (w + 10), cy = y + 15;
+        box(TL(tx, y, w, h), PANEL, 1, LINE, 1, 14);
+        text(t[i].label, lf, TEXT2, 1.5, tx + 17, cy, 0);
+        cy += lineOf(lf) + 4;
+        cy += wrap(t[i].value, vf, t[i].color, tx + 17, cy, w - 34, 0) + 4;
+        wrap(t[i].sub, nf, TEXT3, tx + 17, cy, w - 34, 0);
+    }
+    return y + h;
+}
+
+/* Each slot's current game: badges against play time. A game the recorder joined part way starts where it joined, a
+   dotted line up to the badges it already had. */
+- (CGFloat)drawRace:(CGFloat)top {
+    return [self panelAt:24 y:top width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        BOOL partly = NO;
+        double hours = 1;
+        for (int i = 0; i < count; i++) partly |= views[i].record.recordedSince > 0, hours = fmax(hours, views[i].record.play / 3600.0);
+        y += sectionHead(@"THE RACE · BADGES OVER PLAY TIME", partly ? @"This game of each slot · dotted: badges earned before times were kept" : @"This game of each slot",
+                         sans(13, 400), x, y, w) + 14;
+        NSFont *af = pixel(10);
+        CGFloat ch = 300, cx = x + 28, cw = w - 28;
+        for (int k = 0; k <= 4; k++) text(@(8 - 2 * k).stringValue, af, TEXT3, 0, x + 18, y + k * (ch - lineOf(af)) / 4, 2);
+        fill(TL(cx, y, 1, ch), 0x2B3140, 1, 0);
+        fill(TL(cx, y + ch - 1, cw, 1), 0x2B3140, 1, 0);
+        for (int k = 1; k <= 3; k++) fill(TL(cx + 1, y + (ch - 1) * k / 4, cw - 1, 1), 0x1A1E27, 1, 0);
+        static const int steps[] = {1, 2, 3, 6, 12, 24, 48, 96};
+        int step = 96;
+        for (int k = 0; k < 8; k++)
+            if (ceil(hours / steps[k]) <= 7) {
+                step = steps[k];
+                break;
+            }
+        int ticks = MAX(1, (int)ceil(hours / step));
+        double span = ticks * step;
+        CGFloat px = cx + 2, pw = cw - 3, py = y + 1, ph = ch - 3; /* the lines' centers */
+        CGFloat (^X)(double) = ^CGFloat(double h) { return px + h / span * pw; };
+        CGFloat (^Y)(double) = ^CGFloat(double b) { return py + (1 - b / 8) * ph; };
+        for (int i = 0; i < count; i++) {
+            const StatsSummary *s = &views[i].record;
+            if (s->id <= 0) continue;
+            unsigned c = runColor(i);
+            double t[8];
+            int n = 0;
+            for (int b = 0; b < 8; b++)
+                if (s->badgeAt[b]) t[n++] = s->badgeAt[b] / 3600.0;
+            for (int a = 0; a < n; a++) /* in the order they came */
+                for (int b = a + 1; b < n; b++)
+                    if (t[b] < t[a]) {
+                        double swap = t[a];
+                        t[a] = t[b], t[b] = swap;
+                    }
+            int pre = MAX(0, s->badges - n), held = pre;
+            double from = s->recordedSince / 3600.0;
+            BOOL fromStart = !s->recordedSince && !pre;
+            if (!fromStart && pre && !measuring) {
+                NSBezierPath *p = [NSBezierPath bezierPath];
+                [p moveToPoint:NSMakePoint(X(from), Y(0))], [p lineToPoint:NSMakePoint(X(from), Y(pre))];
+                CGFloat dash[2] = {2, 2};
+                [p setLineDash:dash count:2 phase:0];
+                p.lineWidth = 2;
+                [hex(c, 0.5) setStroke];
+                [p stroke];
+            }
+            NSBezierPath *p = [NSBezierPath bezierPath];
+            [p moveToPoint:NSMakePoint(X(from), Y(held))];
+            for (int k = 0; k < n; k++) [p lineToPoint:NSMakePoint(X(t[k]), Y(held))], held++, [p lineToPoint:NSMakePoint(X(t[k]), Y(held))];
+            [p lineToPoint:NSMakePoint(X(s->play / 3600.0), Y(held))];
+            if (!measuring) p.lineWidth = 2, p.lineJoinStyle = NSLineJoinStyleMiter, [hex(c, 1) setStroke], [p stroke];
+            for (int k = fromStart ? 0 : -1; k < n; k++) {
+                CGFloat dx = X(k < 0 ? from : t[k]), dy = Y(pre + k + 1);
+                dot(dx - 6.5, dy - 6.5, 13, PANEL);
+                dot(dx - 4.5, dy - 4.5, 9, c);
+            }
+            text([NSString stringWithFormat:@"R%02d", i + 1], af, c, 1, X(s->play / 3600.0) + 8, Y(held) - lineOf(af) / 2, 0);
+        }
+        y += ch + 6;
+        /* the hours along the bottom, spread like the design's (space-between) */
+        CGFloat widths = 0;
+        for (int k = 0; k <= ticks; k++) widths += widthOf([NSString stringWithFormat:@"%dh", k * step], af, 0);
+        CGFloat gap = ticks ? (cw - widths) / ticks : 0, lx = cx;
+        for (int k = 0; k <= ticks; k++) lx += text([NSString stringWithFormat:@"%dh", k * step], af, TEXT3, 0, lx, y, 0) + gap;
+        y += lineOf(af) + 14;
+        NSFont *kf = sans(13, 400);
+        CGFloat kx = x;
+        for (int i = 0; i < count; i++) {
+            NSString *label = [NSString stringWithFormat:@"Run %02d · %s", i + 1, GAMES[views[i].game].name];
+            CGFloat iw = 14 + 6 + widthOf(label, kf, 0);
+            if (kx + iw > x + w) kx = x, y += lineOf(kf) + 8;
+            fill(TL(kx, y + lineOf(kf) / 2 - 1.5, 14, 3), runColor(i), 1, 0);
+            text(label, kf, TEXT2, 0, kx + 20, y, 0);
+            kx += iw + 18;
+        }
+        return y + lineOf(kf);
+    }];
+}
+
+/* Every game kept: by slot (each slot's games in a row), by badges, or by how it ended. */
+- (CGFloat)drawArchive:(CGFloat)top {
+    return [self panelAt:24 y:top width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        NSFont *tf = pixel(13), *nf = sans(13, 400);
+        CGFloat tb = baseOf(tf, 0), nb = baseOf(nf, 0), base = fmax(tb, nb);
+        textAt(@"THE ARCHIVE · EVERY GAME EVER PLAYED", tf, hex(TEXT2, 1), 2, x, y + base, 0);
+        NSString *sorts[3] = {@"by slot", @"by badges", @"by how it ended"};
+        CGFloat sx = x + w;
+        for (int k = 2; k >= 0; k--) {
+            CGFloat sw = widthOf(sorts[k], nf, 0);
+            sx -= sw;
+            textAt(sorts[k], nf, hex(k == archiveSort ? TEXT : TEXT2, 1), 0, sx, y + base, 0);
+            if (k == archiveSort) fill(TL(sx, y + base + 3, sw, 1), ACCENT, 1, 0);
+            [self hit:TL(sx - 4, y, sw + 8, base + 8) what:HIT_SORT arg:k];
+            sx -= widthOf(k ? @" · " : @"Sort: ", nf, 0);
+            textAt(k ? @" · " : @"Sort: ", nf, hex(TEXT2, 1), 0, sx, y + base, 0);
+        }
+        y += base + fmax(lineOf(tf) - tb, lineOf(nf) - nb) + 16;
+        if (!archiveCount) {
+            text(@"No games kept yet: each one shows up here as it starts.", sans(13, 400), TEXT3, 0, x, y, 0);
+            return y + lineOf(sans(13, 400));
+        }
+        if (archiveSort) { /* every game in one grid */
+            NSMutableArray<NSNumber *> *list = [NSMutableArray new];
+            for (int k = 0; k < archiveCount; k++) [list addObject:@(k)];
+            static const int order[4] = {0, 2, 1, 3}; /* STATS_PLAYING, _BLACKOUT, _CHAMPION, _ABANDONED: playing, champions, blackouts, the rest */
+            const StatsSummary *a = archive;
+            int by = archiveSort;
+            [list sortUsingComparator:^NSComparisonResult(NSNumber *p, NSNumber *q) {
+                const StatsSummary *s = &a[p.intValue], *t = &a[q.intValue];
+                int ks = by == 1 ? -s->badges : order[s->end & 3], kt = by == 1 ? -t->badges : order[t->end & 3];
+                return ks != kt ? (ks < kt ? NSOrderedAscending : NSOrderedDescending) : s->id > t->id ? NSOrderedAscending : NSOrderedDescending;
+            }];
+            return [self gameGrid:list x:x y:y w:w mixed:YES];
+        }
+        for (int slot = 0; slot < count; slot++) {
+            NSMutableArray<NSNumber *> *list = [NSMutableArray new];
+            for (int k = 0; k < archiveCount; k++)
+                if (archive[k].slot == slot) [list addObject:@(k)];
+            /* its name, game, starter and what sets it apart; then its games, oldest first */
+            CGFloat cy = y + 4;
+            text([NSString stringWithFormat:@"RUN %02d", slot + 1], pixel(14), TEXT, 2, x, cy, 0);
+            cy += lineOf(pixel(14)) + 4;
+            text(@(GAMES[views[slot].game].name), sans(13, 600), gameColor(views[slot].game), 0, x, cy, 0);
+            cy += lineOf(sans(13, 600)) + 4;
+            drawIcon([self icon:(int[]){1, 7, 4}[views[slot].starter] shadow:NO], TL(x - 4, cy, 32, 32), 1);
+            text(@(botStarterName(views[slot].starter)), sans(12, 400), TEXT2, 0, x + 32, cy + (32 - lineOf(sans(12, 400))) / 2, 0);
+            cy += 32 + 4;
+            cy += wrap([self noteFor:slot], sans(12, 400), TEXT3, x, cy, 150, 0);
+            CGFloat end = y + 4 + lineOf(sans(13, 400));
+            if (list.count) end = [self gameGrid:list x:x + 162 y:y w:w - 162 mixed:NO];
+            else text(@"Nothing kept yet", sans(13, 400), TEXT3, 0, x + 162, y + 4, 0);
+            y = fmax(cy, end) + 16;
+        }
+        return y - 16;
+    }];
+}
+
+/* The fleet's records: who holds each, and who's next. */
+- (CGFloat)drawRecords:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"THE RECORD BOOK", @"A broken record goes to the live feed", sans(12, 400), x, y, w) + 4 + 8;
+        static NSString *names[RECORD_KINDS] = {@"Most badges in a game", @"", @"Fastest Champion", @"Highest level", @"Biggest Pokédex in a game", @"Most steps",
+                                                @"Most Pokémon Center visits", @"Most ledges jumped", @"Most Safari Zone trips", @"Most blackouts", @"Luckiest catch",
+                                                @"Longest stall-free stretch"};
+        int fastest[2] = {0, 0}; /* the two highest badges anyone has a time for */
+        for (int r = 0; r < records.recordCount; r++)
+            if (records.records[r].what == RECORD_FASTEST_BADGE && records.records[r].game) fastest[0] = fastest[1], fastest[1] = records.records[r].n;
+        NSFont *wf = sans(14, 400), *rf = pixel(11), *vf = pixel(14), *nf = sans(12, 400);
+        CGFloat fr = w - 90 - 24, c1 = fr * 1.4 / 2.4, c3 = fr - c1;
+        int rows = 0;
+        for (int r = 0; r < records.recordCount; r++) {
+            const StatsRecord *rec = &records.records[r];
+            if (!rec->game || (rec->what == RECORD_FASTEST_BADGE && rec->n != fastest[0] && rec->n != fastest[1])) continue;
+            BOOL timed = rec->what == RECORD_FASTEST_BADGE || rec->what == RECORD_FASTEST_CHAMPION || rec->what == RECORD_STALL_FREE;
+            NSString *what = rec->what == RECORD_FASTEST_BADGE ? [NSString stringWithFormat:@"Fastest %@ badge", ordinal(rec->n)] : names[rec->what];
+            NSString *value = timed ? hm((uint32_t)rec->value) : rec->what == RECORD_LEVEL ? [NSString stringWithFormat:@"Lv %lld", rec->value] : number((long)rec->value);
+            NSString *note = @"";
+            const StatsSummary *holder = NULL;
+            for (int k = 0; k < archiveCount; k++)
+                if (archive[k].id == rec->game) holder = &archive[k];
+            if (rec->what == RECORD_LUCKY && holder) {
+                value = holder->luckyEncounters == 1 ? @"1st try" : [NSString stringWithFormat:@"%u tries", holder->luckyEncounters];
+                note = [NSString stringWithFormat:@"%@ at %d%%", [self speciesName:holder->luckySpecies], holder->luckyOdds];
+            } else if (rec->what == RECORD_LEVEL) note = [self speciesName:rec->species];
+            else if (rec->what == RECORD_STALL_FREE) note = @"of play time";
+            else if (rec->game2) {
+                NSString *second = timed ? hm((uint32_t)rec->value2) : number((long)rec->value2);
+                note = rec->value2 == rec->value ? [NSString stringWithFormat:@"tied with Run %02d", rec->slot2 + 1] : [NSString stringWithFormat:@"Run %02d %@", rec->slot2 + 1, second];
+            } else if (timed) note = @"the only one so far";
+            BOOL earlier = rec->what != RECORD_BLACKOUTS && rec->slot >= 0 && rec->slot < count && views[rec->slot].record.id != rec->game;
+            if (earlier) note = note.length ? [@"an earlier game · " stringByAppendingString:note] : @"an earlier game";
+            CGFloat rh = fmax(lineOf(wf), fmax(lineOf(rf), fmax(lineOf(vf), lineOf(nf))));
+            fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+            CGFloat cy = y + 1 + 9, base = cy + rh / 2 + (wf.ascender + wf.descender) / 2;
+            textAt(fit(what, wf, 0, c1), wf, hex(TEXT, 1), 0, x, base, 0);
+            text([NSString stringWithFormat:@"RUN %02d", rec->slot + 1], rf, runColor(rec->slot), 1, x + c1 + 12, cy + (rh - lineOf(rf)) / 2, 0);
+            CGFloat nw = textAt(fit(note, nf, 0, c3 - widthOf(value, vf, 0) - 6), nf, hex(TEXT3, 1), 0, x + w, base, 2);
+            textAt(value, vf, hex(TEXT, 1), 0, x + w - nw - (nw ? 5 : 0), base, 2);
+            y += 1 + 9 + rh + 9 + 8;
+            rows++;
+        }
+        if (!rows) text(@"No records yet: the first games set them.", sans(13, 400), TEXT3, 0, x, y, 0), y += lineOf(sans(13, 400)) + 8;
+        return y - 8;
+    }];
+}
+
+/* FireRed against LeafGreen, and the three starters, over every game. */
+- (CGFloat)drawVersus:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"HEAD TO HEAD", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 12;
+        int played[2] = {0}, blackouts[2] = {0}, best[2] = {0}, battles[2] = {0}, caught[2] = {0};
+        int sGames[3] = {0}, sBlackouts[3] = {0}, sBest[3] = {0};
+        for (int k = 0; k < archiveCount; k++) {
+            const StatsSummary *s = &archive[k];
+            int g = s->game & 1, st = s->starter >= 0 && s->starter < 3 ? s->starter : 0;
+            played[g]++, blackouts[g] += s->end == STATS_BLACKOUT, best[g] = MAX(best[g], s->badges), battles[g] += s->battles, caught[g] += s->captures;
+            sGames[st]++, sBlackouts[st] += s->end == STATS_BLACKOUT, sBest[st] = MAX(sBest[st], s->badges);
+        }
+        NSFont *gf = pixel(13), *vf = pixel(16), *wf = sans(12, 400);
+        text(@"FIRERED", gf, FIRERED, 0, x, y, 0);
+        text(@"LEAFGREEN", gf, LEAFGREEN, 0, x + w, y, 2);
+        y += lineOf(gf) + 8;
+        struct { NSString *what; int l, r; } rows[5] = {{@"games", played[0], played[1]}, {@"blackouts", blackouts[0], blackouts[1]}, {@"best badges", best[0], best[1]},
+                                                       {@"battles", battles[0], battles[1]}, {@"caught", caught[0], caught[1]}};
+        for (int r = 0; r < 5; r++) {
+            CGFloat rh = fmax(lineOf(vf), lineOf(wf)), base = y + rh / 2 + (vf.ascender + vf.descender) / 2;
+            textAt(number(rows[r].l), vf, hex(PINK, 1), 0, x, base, 0);
+            textAt(rows[r].what, wf, hex(TEXT2, 1), 0, x + w / 2, y + rh / 2 + (wf.ascender + wf.descender) / 2, 1);
+            textAt(number(rows[r].r), vf, hex(0x7FDCA2, 1), 0, x + w, base, 2);
+            y += rh + 8;
+        }
+        y -= 8; /* the last row's bottom; then a rule, 16 either side */
+        fill(TL(x, y + 16, w, 1), ROW_LINE, 1, 0);
+        y += 16 + 1 + 16;
+        /* the starters: their games, blackouts, best, and the lessons their runs carry */
+        CGFloat cw = (w - 16) / 3, ch = 0;
+        NSFont *nf = pixel(12), *lf = sans(11, 400);
+        NSString *lessons[3];
+        for (int st = 0; st < 3; st++) {
+            const Bot *b = NULL;
+            for (int i = 0; i < count && !b; i++)
+                if (views[i].starter == st) b = &views[i].bot;
+            NSMutableArray *parts = [NSMutableArray new];
+            if (b && b->lostCount) [parts addObject:[NSString stringWithFormat:@"%d to answer", b->lostCount]];
+            if (b && b->healAt > 40) [parts addObject:[NSString stringWithFormat:@"heals at %d%%", b->healAt]];
+            if (b && b->runAt > 25) [parts addObject:[NSString stringWithFormat:@"runs at %d%%", b->runAt]];
+            lessons[st] = parts.count ? [parts componentsJoinedByString:@", "] : @"no lessons yet";
+            ch = fmax(ch, 10 + 48 + 4 + lineOf(nf) + 4 + lineOf(wf) * 2 + 4 + wrapHeight(lessons[st], lf, cw - 20) + 10);
+        }
+        for (int st = 0; st < 3; st++) {
+            CGFloat cx = x + st * (cw + 8), cy = y + 10, mid = cx + cw / 2;
+            fill(TL(cx, y, cw, ch), GROUND, 1, 12);
+            drawIcon([self icon:(int[]){1, 7, 4}[st] shadow:NO], TL(mid - 24, cy, 48, 48), 1);
+            cy += 48 + 4;
+            text(@(botStarterName(st)).uppercaseString, nf, TEXT, 0, mid, cy, 1);
+            cy += lineOf(nf) + 4;
+            text([NSString stringWithFormat:@"%d game%s · %d blackout%s", sGames[st], sGames[st] == 1 ? "" : "s", sBlackouts[st], sBlackouts[st] == 1 ? "" : "s"], wf, TEXT2, 0, mid, cy, 1);
+            cy += lineOf(wf) + 4;
+            text([NSString stringWithFormat:@"best %d badge%s", sBest[st], sBest[st] == 1 ? "" : "s"], wf, TEXT2, 0, mid, cy, 1);
+            cy += lineOf(wf) + 4;
+            wrap(lessons[st], lf, LILAC, cx + 10, cy, cw - 20, 1);
+        }
+        return y + ch;
+    }];
+}
+
+/* Each run's Kanto Pokédex against the fleet's between them. */
+- (CGFloat)drawDexRace:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"POKÉDEX RACE", @"Kanto 151 · this game", sans(12, 400), x, y, w) + 10;
+        int owned[FLEET_MAX] = {0}, fleet = 0, order[FLEET_MAX];
+        for (int n = 1; n <= 151; n++) {
+            bool any = false;
+            for (int i = 0; i < count; i++) owned[i] += views[i].owned[n], any |= views[i].owned[n];
+            fleet += any;
+        }
+        for (int i = 0; i < count; i++) order[i] = i;
+        for (int a = 0; a < count; a++)
+            for (int b = a + 1; b < count; b++)
+                if (owned[order[b]] > owned[order[a]]) {
+                    int t = order[a];
+                    order[a] = order[b], order[b] = t;
+                }
+        NSFont *lf = pixel(11), *nf = pixel(12);
+        CGFloat rh = fmax(8, fmax(lineOf(lf), lineOf(nf)));
+        for (int r = -1; r < count; r++) {
+            int i = r < 0 ? -1 : order[r], n = r < 0 ? fleet : owned[i];
+            unsigned c = r < 0 ? TEXT : runColor(i);
+            text(r < 0 ? @"FLEET" : [NSString stringWithFormat:@"RUN %02d", i + 1], lf, c, 0, x, y + (rh - lineOf(lf)) / 2, 0);
+            bar(TL(x + 74, y + rh / 2 - 4, w - 74 - 50, 8), n / 151.0, c);
+            text(@(n).stringValue, nf, TEXT, 0, x + w, y + (rh - lineOf(nf)) / 2, 2);
+            y += rh + 10;
+        }
+        return y - 10;
+    }];
+}
+
+/* Catches against their odds: how many encounters each took, against the 100 / odds expected. */
+- (CGFloat)drawLuck:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"LUCK METER", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 10;
+        text(@"Encounters a catch took, against what its odds said to expect", sans(13, 400), TEXT2, 0, x, y, 0);
+        y += lineOf(sans(13, 400)) + 10;
+        typedef struct { int run, n; double luck; } Catch;
+        Catch all[FLEET_MAX * 151];
+        int found = 0;
+        for (int i = 0; i < count; i++) {
+            if (!haveGame[i]) continue;
+            for (int n = 1; n <= 151; n++) {
+                const StatsSpecies *sp = &games[i]->species[n];
+                if (sp->caught.real && sp->how == GOT_WILD && sp->odds && sp->odds <= 100 && sp->encountersToCatch) /* (a chance over 100% isn't one) */
+                    all[found++] = (Catch){i, n, log2(sp->encountersToCatch * sp->odds / 100.0)};
+            }
+        }
+        for (int a = 0; a < found; a++) /* the furthest from what was expected, either way */
+            for (int b = a + 1; b < found; b++)
+                if (fabs(all[b].luck) > fabs(all[a].luck)) {
+                    Catch t = all[a];
+                    all[a] = all[b], all[b] = t;
+                }
+        NSFont *nf = pixel(12), *sf = sans(12, 400);
+        CGFloat rh = fmax(36, lineOf(nf) + 2 + lineOf(sf));
+        for (int k = 0; k < found && k < 5; k++) {
+            const StatsSpecies *sp = &games[all[k].run]->species[all[k].n];
+            double luck = all[k].luck;
+            unsigned c = luck < -0.6 ? GREEN : luck > 0.6 ? RED : AMBER;
+            drawIcon([self icon:all[k].n shadow:NO], TL(x, y + rh / 2 - 18, 36, 36), 1);
+            CGFloat tx = x + 46, ty = y + (rh - lineOf(nf) - 2 - lineOf(sf)) / 2;
+            CGFloat nw = text([self speciesName:all[k].n], nf, TEXT, 0, tx, ty, 0);
+            text([NSString stringWithFormat:@" · RUN %02d", all[k].run + 1], nf, TEXT3, 0, tx + nw, ty, 0);
+            text(fit([NSString stringWithFormat:@"%@ · %d%%", [self place:sp->caughtMap], sp->odds], sf, 0, w - 46 - 130), sf, TEXT2, 0, tx, ty + lineOf(nf) + 2, 0);
+            NSString *took = sp->encountersToCatch == 1 ? @"found on the 1st" : [NSString stringWithFormat:@"%u tries · ~%.0f expected", sp->encountersToCatch, 100.0 / sp->odds];
+            CGFloat my = y + (rh - lineOf(sf) - 4 - 6) / 2;
+            text(took, sf, c, 0, x + w, my, 2);
+            CGFloat mx = x + w - 110, my2 = my + lineOf(sf) + 4;
+            fill(TL(mx, my2, 110, 6), TRACK, 1, 3);
+            fill(TL(mx + 55, my2 - 3, 1, 12), TEXT3, 1, 0);
+            dot(mx + 55 + fmax(-1, fmin(1, luck / 4)) * 50 - 5, my2 - 2, 10, c);
+            y += rh + 10;
+        }
+        if (!found) text(@"No wild catches recorded yet.", sans(13, 400), TEXT3, 0, x, y, 0), y += lineOf(sans(13, 400)) + 10;
+        text(@"Left of the line: luckier than the odds", sans(12, 400), TEXT3, 0, x, y, 0);
+        return y + lineOf(sans(12, 400));
+    }];
+}
+
+/* A bar of the bot's time by activity, with its key; returns where it ends. */
+- (CGFloat)activityBar:(const uint32_t *)frames x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w {
+    double sum[8] = {0}, total = 0;
+    for (int a = 0; a < STATS_ACTIVITIES; a++) sum[actGroup(a)] += frames[a], total += frames[a];
+    if (total <= 0) {
+        text(@"Nothing timed yet.", sans(12, 400), TEXT3, 0, x, y, 0);
+        return y + lineOf(sans(12, 400));
+    }
+    int shown = 0;
+    for (int g = 0; g < 8; g++) shown += sum[g] > 0;
+    if (!measuring) {
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithRoundedRect:TL(x, y, w, 14) xRadius:5 yRadius:5] addClip];
+        CGFloat bx = x, room = w - 2 * (shown - 1);
+        for (int g = 0; g < 8; g++) {
+            if (sum[g] <= 0) continue;
+            CGFloat bw = room * sum[g] / total;
+            fill(TL(bx, y, bw, 14), ACTS[g].color, 1, 0);
+            bx += bw + 2;
+        }
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    y += 14 + 6;
+    NSFont *kf = sans(12, 400);
+    CGFloat kx = x;
+    for (int g = 0; g < 8; g++) {
+        NSString *label = [NSString stringWithFormat:@" %s %.0f%%", ACTS[g].name, 100 * sum[g] / total];
+        CGFloat iw = widthOf(@"■", kf, 0) + widthOf(label, kf, 0);
+        if (kx + iw > x + w) kx = x, y += lineOf(kf) + 4;
+        kx += text(@"■", kf, ACTS[g].color, 0, kx, y, 0);
+        kx += text(label, kf, TEXT2, 0, kx, y, 0) + 12;
+    }
+    return y + lineOf(kf);
+}
+
+/* The lessons a starter's runs carry, in words. */
+- (NSString *)lessonsOf:(const Bot *)b {
+    NSMutableArray *parts = [NSMutableArray new];
+    for (int k = 0; k < b->lostCount && k < 2; k++) {
+        char who[32];
+        frTrainerName(self.rom, b->lostTo[k][0], who);
+        NSString *line = [NSString stringWithFormat:@"%@'s %@", titled(who), [self speciesName:b->lostTo[k][1]]];
+        if (b->lostTo[k][2]) line = [line stringByAppendingFormat:@": %@ answers", [self speciesName:b->lostTo[k][2]]];
+        [parts addObject:line];
+    }
+    if (b->lostCount > 2) [parts addObject:[NSString stringWithFormat:@"%d more", b->lostCount - 2]];
+    if (b->healAt > 40) [parts addObject:[NSString stringWithFormat:@"heal at %d%%", b->healAt]];
+    if (b->runAt > 25) [parts addObject:[NSString stringWithFormat:@"run at %d%%", b->runAt]];
+    return parts.count ? [parts componentsJoinedByString:@" · "] : @"nothing yet";
+}
+
+/* The bot itself: its time, its stalls and heal trips, the lessons it carries. */
+- (CGFloat)drawHead:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"INSIDE THE BOT'S HEAD", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 12;
+        NSFont *nf = sans(13, 400);
+        text(@"A day in its life · every run, this game", nf, TEXT2, 0, x, y, 0);
+        y += lineOf(nf) + 6;
+        uint32_t frames[STATS_ACTIVITIES] = {0};
+        for (int i = 0; i < count; i++)
+            for (int a = 0; haveGame[i] && a < STATS_ACTIVITIES; a++) frames[a] += games[i]->activity[a];
+        y = [self activityBar:frames x:x y:y w:w] + 12;
+        fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+        y += 1 + 12;
+        text(@"Stalls it repaired, all games · and heal trips per hour, this game", nf, TEXT2, 0, x, y, 0);
+        y += lineOf(nf) + 12;
+        uint32_t stalls[FLEET_MAX] = {0}, most = 1;
+        for (int k = 0; k < archiveCount; k++)
+            if (archive[k].slot >= 0 && archive[k].slot < count) stalls[archive[k].slot] += archive[k].stalls;
+        for (int i = 0; i < count; i++) most = MAX(most, stalls[i]);
+        NSFont *rf = pixel(11), *vf = pixel(12), *hf = sans(12, 400);
+        CGFloat rh = fmax(lineOf(rf), fmax(lineOf(vf), lineOf(hf)));
+        for (int i = 0; i < count; i++) {
+            const StatsSummary *s = &views[i].record;
+            text([NSString stringWithFormat:@"RUN %02d", i + 1], rf, runColor(i), 0, x, y + (rh - lineOf(rf)) / 2, 0);
+            fill(TL(x + 74, y + rh / 2 - 3, w - 74 - 156, 6), TRACK, 1, 3);
+            if (stalls[i]) fill(TL(x + 74, y + rh / 2 - 3, fmax(6, (w - 74 - 156) * stalls[i] / most), 6), AMBER, 1, 3);
+            text(number(stalls[i]), vf, TEXT, 0, x + w - 102, y + (rh - lineOf(vf)) / 2, 2);
+            text(s->play >= 1800 ? [NSString stringWithFormat:@"%.1f heals/h", s->centers / (s->play / 3600.0)] : @"—", hf, TEXT2, 0, x + w, y + (rh - lineOf(hf)) / 2, 2);
+            y += rh + 12;
+        }
+        fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+        y += 1 + 12;
+        text(@"Lessons it has learned from blackouts", nf, TEXT2, 0, x, y, 0);
+        y += lineOf(nf) + 12;
+        for (int st = 0; st < 3; st++) {
+            const Bot *b = NULL;
+            int played = 0;
+            for (int i = 0; i < count && !b; i++)
+                if (views[i].starter == st) b = &views[i].bot;
+            for (int k = 0; k < archiveCount; k++) played += archive[k].starter == st;
+            if (!b) continue;
+            NSString *from = [NSString stringWithFormat:@"%d game%s", played, played == 1 ? "" : "s"];
+            CGFloat fw = text(from, nf, TEXT3, 0, x + w, y, 2);
+            CGFloat ww = text([NSString stringWithFormat:@"%s runs ", botStarterName(st)], sans(13, 700), TEXT, 0, x, y, 0);
+            CGFloat lh = wrap([self lessonsOf:b], nf, TEXT2, x + ww, y, w - ww - fw - 10, 0);
+            y += lh + 12;
+        }
+        return y - 12;
+    }];
+}
+
+/* The games' own counters, picked out. */
+- (CGFloat)drawNumbers:(CGFloat)top {
+    return [self panelAt:24 y:top width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"BY THE NUMBERS", @"The games' own counters, every game kept", sans(13, 400), x, y, w) + 14;
+        const StatsSummary *steps = NULL, *centers = NULL, *ledges = NULL, *safari = NULL, *battles = NULL, *caught = NULL, *longest = NULL;
+        long allSteps = 0, allLedges = 0, allSafari = 0, allCaught = 0, allPlay = 0;
+        for (int k = 0; k < archiveCount; k++) {
+            const StatsSummary *s = &archive[k];
+            allSteps += s->steps, allLedges += s->ledges, allSafari += s->safari, allCaught += s->captures, allPlay += s->play;
+            if (!steps || s->steps > steps->steps) steps = s;
+            if (!centers || s->centers > centers->centers) centers = s;
+            if (!ledges || s->ledges > ledges->ledges) ledges = s;
+            if (!safari || s->safari > safari->safari) safari = s;
+            if (!battles || s->battles > battles->battles) battles = s;
+            if (!caught || s->captures > caught->captures) caught = s;
+            if (!longest || s->play > longest->play) longest = s;
+        }
+        if (!archiveCount) {
+            text(@"Nothing counted yet.", sans(13, 400), TEXT3, 0, x, y, 0);
+            return y + lineOf(sans(13, 400));
+        }
+        struct { NSString *big, *what, *aside; unsigned color; } f[8] = {
+            {number(steps->steps), [NSString stringWithFormat:@"steps walked by Run %02d", steps->slot + 1], [NSString stringWithFormat:@"about %.0f km at a metre a step", steps->steps / 1000.0], FIRERED},
+            {number(allSteps), @"steps, every game", [NSString stringWithFormat:@"over %d game%s", archiveCount, archiveCount == 1 ? "" : "s"], 0xFFD166},
+            {number(centers->centers), [NSString stringWithFormat:@"Pokémon Center visits · Run %02d", centers->slot + 1],
+             centers->play >= 1800 ? [NSString stringWithFormat:@"%.1f an hour", centers->centers / (centers->play / 3600.0)] : @"the nurse's best customer", GREEN},
+            {number(allLedges), @"ledges jumped · every game", [NSString stringWithFormat:@"%@ of them Run %02d's", number(ledges->ledges), ledges->slot + 1], CYAN},
+            {number(allSafari), @"Safari Zone trips", allSafari ? [NSString stringWithFormat:@"%@ of them Run %02d's", number(safari->safari), safari->slot + 1] : @"none yet", LEAFGREEN},
+            {number(battles->battles), [NSString stringWithFormat:@"battles · Run %02d", battles->slot + 1],
+             [NSString stringWithFormat:@"%@ wild, %@ trainers", number(battles->wildBattles), number(battles->trainerBattles)], TEXT},
+            {number(allCaught), @"catches · every game", [NSString stringWithFormat:@"%@ of them Run %02d's", number(caught->captures), caught->slot + 1], CYAN},
+            {hm((uint32_t)allPlay), @"played, every game", [NSString stringWithFormat:@"the longest: Run %02d, %@", longest->slot + 1, hm(longest->play)], TEXT}};
+        NSFont *bf = pixel(22), *wf = sans(13, 400), *af = sans(12, 400);
+        int cols = MAX(1, (int)((w + 10) / 230));
+        CGFloat cw = (w - (cols - 1) * 10) / cols;
+        for (int r = 0; r < 8; r += cols) {
+            CGFloat rh = 0;
+            for (int k = r; k < 8 && k < r + cols; k++) rh = fmax(rh, 14 + lineOf(bf) + 4 + wrapHeight(f[k].what, wf, cw - 28) + 4 + wrapHeight(f[k].aside, af, cw - 28) + 14);
+            for (int k = r; k < 8 && k < r + cols; k++) {
+                CGFloat cx = x + (k - r) * (cw + 10), cy = y + 14;
+                fill(TL(cx, y, cw, rh), GROUND, 1, 12);
+                text(f[k].big, bf, f[k].color, 0, cx + 14, cy, 0);
+                cy += lineOf(bf) + 4;
+                cy += wrap(f[k].what, wf, TEXT, cx + 14, cy, cw - 28, 0) + 4;
+                wrap(f[k].aside, af, TEXT3, cx + 14, cy, cw - 28, 0);
+            }
+            y += rh + 10;
+        }
+        return y - 10;
+    }];
+}
+
+#pragma mark Stats: a run
+
+static NSString *realTime(int64_t unix) { /* "Nov 3 · 2:05" */
+    static NSDateFormatter *f;
+    if (!f) f = [NSDateFormatter new], f.dateFormat = @"MMM d · H:mm";
+    return [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:unix]];
+}
+
+/* How a species or a Pokémon came, in a word or two, and its color. */
+static NSString *capitalized(NSString *s) { return s.length ? [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]] : s; }
+/* The Pokémon of a game's that evolved into a species (by national number), if one did: from what, and at what level. */
+static BOOL evolvedTo(FR *fr, const StatsGame *g, int n, int *from, int *level) {
+    for (int i = 0; i < g->monCount; i++)
+        for (int e = 0; e < g->mons[i].evolutionCount && e < 2; e++)
+            if (frNational(fr, g->mons[i].evolutions[e].to) == n) return *from = g->mons[i].evolutions[e].from, *level = g->mons[i].evolutions[e].level, YES;
+    return NO;
+}
+static NSString *gotHow(int how, unsigned *color) {
+    static NSString *words[8] = {@"caught", @"one chance", @"a gift", @"traded", @"a fossil", @"evolved", @"hatched", @"a prize"};
+    static const unsigned colors[8] = {CYAN, AMBER, GREEN, LILAC, GOLD, VIOLET, PINK, GOLD};
+    int h = how >= 0 && how < 8 ? how : 0;
+    if (color) *color = colors[h];
+    return words[h];
+}
+
+/* A slot's games in the archive (indexes into it), oldest first. */
+- (NSArray<NSNumber *> *)gamesOf:(int)slot {
+    NSMutableArray<NSNumber *> *list = [NSMutableArray new];
+    for (int k = 0; k < archiveCount; k++)
+        if (archive[k].slot == slot) [list addObject:@(k)];
+    return list;
+}
+
+/* A Pokémon of a game's by who it is (the same through evolutions and boxes), -1 if it's not there. */
+static int monOf(const StatsGame *g, uint32_t personality, uint32_t otId) {
+    for (int i = 0; i < g->monCount; i++)
+        if (g->mons[i].now.personality == personality && g->mons[i].now.otId == otId) return i;
+    return -1;
+}
+
+/* The game tabs at a run's stats header's right: its current game, up to four before it (the latest first), every game. */
+- (void)drawGameTabs:(NSArray<NSNumber *> *)mine run:(const RunView *)v y:(CGFloat)y {
+    NSFont *f = pixel(11);
+    NSMutableArray *labels = [NSMutableArray new], *ids = [NSMutableArray new];
+    for (NSInteger k = (NSInteger)mine.count - 1; k >= 0 && labels.count < 5; k--) {
+        const StatsSummary *s = &archive[mine[k].intValue];
+        BOOL now = s->id == v->record.id;
+        [labels addObject:[NSString stringWithFormat:now ? @"GAME %d · NOW" : @"GAME %d", s->attempt]], [ids addObject:@(now ? 0 : s->id)];
+    }
+    if (!labels.count) [labels addObject:[NSString stringWithFormat:@"GAME %d · NOW", v->attempt]], [ids addObject:@0];
+    [labels addObject:@"ALL GAMES"], [ids addObject:@-1];
+    int on = statsGame == v->record.id ? 0 : statsGame;
+    CGFloat w = 8 + 2 - 4;
+    for (NSString *l in labels) w += widthOf(l, f, 1.5) + 24 + 4;
+    NSRect well = TL(1399 - w, y, w, 46);
+    box(well, GROUND, 1, LINE, 1, 10);
+    CGFloat x = NSMinX(well) + 4;
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        CGFloat bw = widthOf(labels[i], f, 1.5) + 24;
+        NSRect b = TL(x, y + 4, bw, 38);
+        BOOL lit = [ids[i] intValue] == on;
+        if (lit) fill(b, ACCENT, 1, 8);
+        text(labels[i], f, lit ? INK : TEXT2, 1.5, NSMidX(b) + 0.75, y + 4 + (38 - lineOf(f)) / 2, 1);
+        [self hit:b what:HIT_GAME_TAB arg:[ids[i] intValue]];
+        x += bw + 4;
+    }
+}
+
+/* Tiles across the page, as many as there are; returns where they end. */
+static CGFloat tileRow(int n, NSString *const *labels, NSString *const *values, NSString *const *subs, CGFloat y) {
+    NSFont *lf = pixel(10), *vf = pixel(22), *sf = sans(11, 400);
+    CGFloat w = (1392 - 10 * (n - 1)) / (CGFloat)n, h = 0;
+    for (int i = 0; i < n; i++) h = fmax(h, 13 + lineOf(lf) + 4 + lineOf(vf) + 4 + wrapHeight(subs[i], sf, w - 30) + 13);
+    for (int i = 0; i < n; i++) {
+        CGFloat x = 24 + i * (w + 10), cy = y + 13;
+        box(TL(x, y, w, h), PANEL, 1, LINE, 1, 14);
+        text(labels[i], lf, TEXT2, 1.5, x + 15, cy, 0);
+        NSFont *f = vf;
+        for (CGFloat size = 20; size >= 16 && widthOf(values[i], f, 0) > w - 30; size -= 2) f = pixel(size);
+        textAt(fit(values[i], f, 0, w - 30), f, hex(TEXT, 1), 0, x + 15, baseOf(vf, cy + lineOf(lf) + 4), 0);
+        wrap(subs[i], sf, TEXT3, x + 15, cy + lineOf(lf) + 4 + lineOf(vf) + 4, w - 30, 0);
+    }
+    return y + h;
+}
+
+- (CGFloat)drawRunStats:(RunView *)v {
+    NSArray<NSNumber *> *mine = [self gamesOf:v->index];
+    const StatsGame *g = statsGame < 0 ? NULL : [self shownGame];
+    /* Header: back to the run, its starter, the title and where the game shown stands; the game tabs. */
+    NSFont *tf = pixel(22), *sf = sans(13, 400);
+    CGFloat inner = fmax(46, lineOf(tf) + 2 + lineOf(sf)), mid = 24 + 1 + 12 + inner / 2, top = 24 + 2 + 24 + inner + 20; /* padding 12 by 16 */
+    panel(TL(24, 24, 1392, 2 + 24 + inner));
+    CGFloat x = [self drawBack:[NSString stringWithFormat:@"Run %02d", v->index + 1] x:41 y:mid - 22] + 18;
+    drawIcon([self icon:(int[]){1, 7, 4}[v->starter] shadow:NO], TL(x, mid - 22, 44, 44), 1);
+    x += 44 + 18;
+    CGFloat ty = mid - (lineOf(tf) + 2 + lineOf(sf)) / 2;
+    text([NSString stringWithFormat:@"RUN %02d STATS", v->index + 1], tf, TEXT, 3, x, ty, 0);
+    CGFloat gw = text(@(GAMES[v->game].name), sans(13, 600), gameColor(v->game), 0, x, ty + lineOf(tf) + 2, 0);
+    NSString *where = g ? [NSString stringWithFormat:@" · %s start · %@, %d badge%s", botStarterName(v->starter), [self placeShort:g->end == STATS_BLACKOUT || g->end == STATS_ABANDONED ? g->endMap : g->map],
+                                    g->badges, g->badges == 1 ? "" : "s"]
+                        : [NSString stringWithFormat:@" · %s start · %lu game%s", botStarterName(v->starter), (unsigned long)mine.count, mine.count == 1 ? "" : "s"];
+    text(where, sf, TEXT2, 0, x + gw, ty + lineOf(tf) + 2, 0);
+    [self drawGameTabs:mine run:v y:mid - 23];
+    if (statsGame < 0) return [self drawSlotGames:v games:mine y:top];
+    if (!g) {
+        text(@"Fetching this game's stats…", sans(14, 400), TEXT3, 0, 24, top, 0);
+        return top + 30;
+    }
+    const StatsSummary *previous = NULL; /* this slot's game before this one */
+    for (NSNumber *k in mine)
+        if (archive[k.intValue].id < g->id) previous = &archive[k.intValue];
+    BOOL now = g->id == v->record.id;
+
+    /* Tiles: the game's own counters and the recorder's. */
+    int gymLosses = 0;
+    for (NSNumber *k in mine)
+        if (archive[k.intValue].id < g->id && !strncmp(archive[k.intValue].foe, "LEADER", 6)) gymLosses++;
+    double hours = g->play / 3600.0;
+    NSString *labels[9] = {@"PLAY TIME", @"BADGES", @"OWNED", @"STEPS", @"BATTLES", @"CAUGHT", @"CENTER VISITS", @"LEDGES", @"MONEY"};
+    NSString *values[9] = {hm(g->play), @(g->badges).stringValue, @(g->owned).stringValue, number(g->counters[5]), number(g->counters[7]), number(g->counters[11]),
+                           number(g->counters[15]), number(g->counters[43]), money(g->money)};
+    NSString *subs[9] = {[NSString stringWithFormat:@"game %d", g->attempt],
+                         !g->badges ? @"none yet" : gymLosses ? [NSString stringWithFormat:@"%d gym loss%s before", gymLosses, gymLosses == 1 ? "" : "es"] : @"all in one try",
+                         @"of 151", [NSString stringWithFormat:@"about %.0f km", g->counters[5] / 1000.0], [NSString stringWithFormat:@"%@ trainers", number(g->counters[9])],
+                         @"the game's count", hours >= 0.5 ? [NSString stringWithFormat:@"%.1f an hour", g->counters[15] / hours] : @"—", @"jumped",
+                         [NSString stringWithFormat:@"%@ from trainers", money(g->fromTrainers)]};
+    CGFloat y = tileRow(9, labels, values, subs, top) + 20;
+
+    CGFloat left = [self drawSplits:g run:v previous:previous now:now y:y], right = [self drawStory:g run:v previous:previous now:now y:y];
+    y = fmax(left, right) + 20;
+    y = [self drawFilmstrip:g run:v now:now y:y] + 20;
+    left = [self drawBattles:g x:24 y:y w:686], right = [self drawClose:g x:730 y:y w:686];
+    y = fmax(left, right) + 20;
+    y = [self drawGyms:g run:v games:mine y:y] + 20;
+    left = [self drawCatches:g run:v now:now x:24 y:y w:835.2], right = [self drawWallet:g x:879.2 y:y w:536.8];
+    y = fmax(left, right) + 20;
+    left = [self drawCounters:g x:24 y:y w:848], right = [self drawMaps:g x:892 y:y w:524];
+    y = fmax(left, right) + 20;
+    left = [self drawBot:g run:v now:now x:24 y:y w:686], right = [self drawPast:g run:v games:mine x:730 y:y w:686];
+    return fmax(left, right);
+}
+
+/* Every game this slot has played: their totals, and each one. */
+- (CGFloat)drawSlotGames:(RunView *)v games:(NSArray<NSNumber *> *)mine y:(CGFloat)top {
+    long play = 0, steps = 0, battles = 0, caught = 0, centers = 0;
+    int blackouts = 0, best = 0, dex = 0;
+    for (NSNumber *k in mine) {
+        const StatsSummary *s = &archive[k.intValue];
+        play += s->play, steps += s->steps, battles += s->battles, caught += s->captures, centers += s->centers;
+        blackouts += s->end == STATS_BLACKOUT, best = MAX(best, s->badges), dex = MAX(dex, s->owned);
+    }
+    NSString *labels[8] = {@"GAMES", @"BLACKOUTS", @"BEST", @"PLAYED", @"STEPS", @"BATTLES", @"CAUGHT", @"BEST DEX"};
+    NSString *values[8] = {@(mine.count).stringValue, @(blackouts).stringValue, [NSString stringWithFormat:@"%d badge%s", best, best == 1 ? "" : "s"], hm((uint32_t)play), number(steps),
+                           number(battles), number(caught), @(dex).stringValue};
+    NSString *subs[8] = {[NSString stringWithFormat:@"%s, %s", GAMES[v->game].name, botStarterName(v->starter)], blackouts ? @"each one ended a game" : @"none yet", @"in one game",
+                         @"every game", @"every game", @"every game", @"the games' count", @"owned in one game"};
+    CGFloat y = tileRow(8, labels, values, subs, top) + 20;
+    y = [self panelAt:24 y:y width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"EVERY GAME", @"Click one to see it", sans(12, 400), x, y, w) + 14;
+        if (!mine.count) {
+            text(@"Nothing kept yet.", sans(13, 400), TEXT3, 0, x, y, 0);
+            return y + lineOf(sans(13, 400));
+        }
+        return [self gameGrid:mine x:x y:y w:w mixed:NO];
+    }] + 20;
+    return [self panelAt:24 y:y width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"RECORDS IT HOLDS", @"The fleet's, held by one of this slot's games", sans(12, 400), x, y, w) + 12;
+        int held = 0;
+        for (int r = 0; r < records.recordCount; r++) {
+            const StatsRecord *rec = &records.records[r];
+            if (!rec->game || rec->slot != v->index) continue;
+            static NSString *names[RECORD_KINDS] = {@"Most badges in a game", @"", @"Fastest Champion", @"Highest level", @"Biggest Pokédex in a game", @"Most steps",
+                                                    @"Most Pokémon Center visits", @"Most ledges jumped", @"Most Safari Zone trips", @"Most blackouts", @"Luckiest catch",
+                                                    @"Longest stall-free stretch"};
+            BOOL timed = rec->what == RECORD_FASTEST_BADGE || rec->what == RECORD_FASTEST_CHAMPION || rec->what == RECORD_STALL_FREE;
+            NSString *what = rec->what == RECORD_FASTEST_BADGE ? [NSString stringWithFormat:@"Fastest %@ badge", ordinal(rec->n)] : names[rec->what];
+            fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+            text(what, sans(14, 400), TEXT, 0, x, y + 9, 0);
+            text(timed ? hm((uint32_t)rec->value) : rec->what == RECORD_LUCKY ? @"" : number((long)rec->value), pixel(14), TEXT, 0, x + w, y + 9, 2);
+            y += 1 + 9 + lineOf(sans(14, 400)) + 9;
+            held++;
+        }
+        if (!held) text(@"None yet.", sans(13, 400), TEXT3, 0, x, y, 0), y += lineOf(sans(13, 400));
+        return y;
+    }];
+}
+
+/* The milestones: when each came, in play time and real time, against the fleet's best and this slot's game before. */
+- (CGFloat)drawSplits:(const StatsGame *)g run:(const RunView *)v previous:(const StatsSummary *)previous now:(BOOL)now y:(CGFloat)top {
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray new];
+    void (^add)(NSImage *, NSString *, NSString *, NSString *, NSString *, unsigned, unsigned, CGFloat) =
+        ^(NSImage *icon, NSString *what, NSString *play, NSString *real, NSString *vs, unsigned playColor, unsigned vsColor, CGFloat alpha) {
+            [rows addObject:@{@"i": icon ?: (id)NSNull.null, @"w": what, @"p": play, @"r": real, @"v": vs, @"pc": @(playColor), @"vc": @(vsColor), @"a": @(alpha)}];
+        };
+    NSImage *lead = [self icon:g->partyCount ? g->party[0].species : (int[]){1, 7, 4}[g->starter] shadow:NO];
+    NSString *story = !now ? @"Playing on" : v->bot.story[0] ? @(v->bot.story) : @(v->bot.goal);
+    int starter = (int[]){1, 7, 4}[g->starter];
+    add([self icon:starter shadow:NO], [[self speciesName:starter] stringByAppendingString:@" from Professor Oak"], g->recordedSince ? @"—" : @"0:00",
+        g->recordedSince ? @"before the recorder" : g->startedAt ? realTime(g->startedAt) : @"game start", @"", g->recordedSince ? TEXT3 : TEXT, TEXT2, g->recordedSince ? 0.55 : 1);
+    /* the steps in order (badges, the Elite Four, the Champion, the Hall of Fame), each HM after the step it came after */
+    const StatsMilestone *byKey[MILESTONE_KEYS] = {NULL};
+    for (int i = 0; i < g->milestoneCount; i++) {
+        int key = statsMilestoneKey(g->milestones[i].kind, g->milestones[i].n);
+        if (key >= 0) byKey[key] = &g->milestones[i];
+    }
+    static const int kinds[14] = {MILESTONE_BADGE, MILESTONE_BADGE, MILESTONE_BADGE, MILESTONE_BADGE, MILESTONE_BADGE, MILESTONE_BADGE, MILESTONE_BADGE, MILESTONE_BADGE,
+                                  MILESTONE_ELITE_FOUR, MILESTONE_ELITE_FOUR, MILESTONE_ELITE_FOUR, MILESTONE_ELITE_FOUR, MILESTONE_CHAMPION, MILESTONE_HALL_OF_FAME};
+    const StatsMilestone *steps[14];
+    for (int step = 0; step < 14; step++) steps[step] = byKey[statsMilestoneKey(kinds[step], step < 8 ? step + 1 : step < 12 ? step - 7 : 0)];
+    BOOL nowShown = !now || g->end != STATS_PLAYING;
+    __block uint64_t listed = 0; /* HMs got from this frame on aren't listed yet */
+    void (^hms)(uint64_t) = ^(uint64_t before) { /* ...those got before this frame */
+        for (int i = 0; i < g->milestoneCount; i++) {
+            const StatsMilestone *h = &g->milestones[i];
+            if (h->kind == MILESTONE_HM && h->at.real && h->at.frame >= listed && h->at.frame < before)
+                add(symbol(@"opticaldisc.fill", SKY), @(h->name), hm(h->at.play), realTime(h->at.real), @"", TEXT, TEXT2, 1);
+        }
+        listed = before;
+    };
+    for (int step = 0; step < 14; step++) {
+        const StatsMilestone *m = steps[step];
+        BOOL held = m || (step < 8 && step < g->badges);
+        if (!held && !nowShown) hms(UINT64_MAX), add(lead, story, hm(g->play), @"now", @"in progress", AMBER, AMBER, 1), nowShown = YES;
+        NSImage *icon = step < 8 ? badges[step] : step < 13 ? [self trainer:LEAGUE[step - 8].picture] : symbol(@"trophy.fill", GOLD);
+        NSString *what = step < 8 ? [NSString stringWithFormat:@"%s Badge · %s", LEADERS[step].badge, LEADERS[step].title]
+                         : step < 12 ? [NSString stringWithFormat:@"Elite Four · %s", LEAGUE[step - 8].title] : step == 12 ? @"Champion" : @"Hall of Fame";
+        if (!held) {
+            add(icon, what, @"—", @"", @"", TEXT3, TEXT3, 0.4);
+            continue;
+        }
+        if (!m || !m->at.real) {
+            add(icon, what, @"—", @"before the recorder", @"", TEXT3, TEXT3, 0.55);
+            continue;
+        }
+        NSString *vs = @"";
+        unsigned vsColor = TEXT2;
+        int key = statsMilestoneKey(m->kind, m->n);
+        if (records.best[key].game == g->id) vs = @"fleet best", vsColor = GREEN;
+        else if (records.best[key].game) {
+            int slot = -1;
+            for (int k = 0; k < archiveCount; k++)
+                if (archive[k].id == records.best[key].game) slot = archive[k].slot;
+            vs = [NSString stringWithFormat:@"+%@ on Run %02d's best", hm(m->at.play - MIN(m->at.play, records.best[key].play)), slot + 1], vsColor = AMBER;
+        }
+        if (step < 8 && previous && previous->badgeAt[step]) vs = [vs stringByAppendingFormat:@"%@game %d %@", vs.length ? @" · " : @"", previous->attempt, hm(previous->badgeAt[step])];
+        hms(m->at.frame);
+        add(icon, what, hm(m->at.play), realTime(m->at.real), vs, TEXT, vsColor, 1);
+    }
+    hms(UINT64_MAX);
+    if (!nowShown) add(lead, story, hm(g->play), @"now", @"in progress", AMBER, AMBER, 1);
+    return [self panelAt:24 y:top width:819.2 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"SPLITS", @"Play time · real time · against the fleet's best and this slot's last game", sans(12, 400), x, y, w) + 6 + 6;
+        CGFloat fr = w - 28 - 72 - 40, c1 = fr * 1.6 / 3.6, c2 = fr / 3.6, cx[5] = {x, x + 38, x + 38 + c1 + 10, x + 38 + c1 + 10 + 82, x + 38 + c1 + 10 + 82 + c2 + 10};
+        NSFont *hf = pixel(9), *wf = sans(14, 400), *pf = pixel(12), *rf = sans(12, 400);
+        NSString *heads[5] = {@"", @"MILESTONE", @"PLAY", @"REAL TIME", @"VS BEST"};
+        for (int c = 1; c < 5; c++) text(heads[c], hf, TEXT3, 1, cx[c], y, 0);
+        y += lineOf(hf) + 6 + 6;
+        for (NSDictionary *s in rows) {
+            CGFloat rh = fmax(24, lineOf(wf)), cy = y + 1 + 7, base = cy + rh / 2 + (wf.ascender + wf.descender) / 2;
+            fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+            if (!measuring) [NSGraphicsContext saveGraphicsState], CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext, [s[@"a"] doubleValue]);
+            if (s[@"i"] != NSNull.null) drawIcon(s[@"i"], TL(x, cy + rh / 2 - 12, 24, 24), 1);
+            textAt(fit(s[@"w"], wf, 0, c1), wf, hex(TEXT, 1), 0, cx[1], base, 0);
+            textAt(s[@"p"], pf, hex([s[@"pc"] unsignedIntValue], 1), 0, cx[2], base, 0);
+            textAt(fit(s[@"r"], rf, 0, c2), rf, hex(TEXT2, 1), 0, cx[3], base, 0);
+            textAt(fit(s[@"v"], rf, 0, x + w - cx[4]), rf, hex([s[@"vc"] unsignedIntValue], 1), 0, cx[4], base, 0);
+            if (!measuring) [NSGraphicsContext restoreGraphicsState];
+            y += 1 + 7 + rh + 7 + 6;
+        }
+        return y - 6;
+    }];
+}
+
+/* The game as a timeline: badges, HMs, rare catches, evolutions, how it ended; the latest at the bottom, then what's next. */
+- (CGFloat)drawStory:(const StatsGame *)g run:(const RunView *)v previous:(const StatsSummary *)previous now:(BOOL)now y:(CGFloat)top {
+    NSMutableArray<NSDictionary *> *events = [NSMutableArray new];
+    void (^add)(uint64_t, uint32_t, NSString *, NSString *, unsigned) = ^(uint64_t frame, uint32_t play, NSString *what, NSString *sub, unsigned color) {
+        [events addObject:@{@"f": @(frame), @"t": hm(play), @"w": what, @"s": sub ?: @"", @"c": @(color)}];
+    };
+    NSString *starter = [self speciesName:(int[]){1, 7, 4}[g->starter]];
+    if (!g->recordedSince)
+        add(0, 0, [@"Picked " stringByAppendingString:starter], previous ? [NSString stringWithFormat:@"Game %d begins (game %d %@)", g->attempt, previous->attempt,
+                                                                                                  previous->end == STATS_BLACKOUT ? @"blacked out" : @"was left"]
+                                                                          : [NSString stringWithFormat:@"Game %d begins", g->attempt], TEXT);
+    else {
+        int kept = 0;
+        for (int i = 0; i < g->milestoneCount; i++) kept += g->milestones[i].kind == MILESTONE_BADGE && g->milestones[i].at.real;
+        int before = MAX(0, g->badges - kept);
+        add(0, g->recordedSince, @"The recorder joined", before ? [NSString stringWithFormat:@"%d badge%s before it: times not kept", before, before == 1 ? "" : "s"] : @"What came before wasn't kept", GHOST);
+    }
+    for (int i = 0; i < g->milestoneCount; i++) {
+        const StatsMilestone *m = &g->milestones[i];
+        if (!m->at.real) continue;
+        if (m->kind == MILESTONE_BADGE) {
+            int key = statsMilestoneKey(m->kind, m->n);
+            add(m->at.frame, m->at.play, [NSString stringWithFormat:@"%s Badge · beat %s", LEADERS[m->n - 1].badge, LEADERS[m->n - 1].title],
+                records.best[key].game == g->id ? [NSString stringWithFormat:@"Fastest %@ badge in the fleet", ordinal(m->n)] : m->n == 8 ? @"All eight" : @"", m->n == 8 ? 0xFFD166 : AMBER);
+        } else if (m->kind == MILESTONE_HM) add(m->at.frame, m->at.play, [@"Got " stringByAppendingString:@(m->name)], @"", SKY);
+        else if (m->kind == MILESTONE_ELITE_FOUR) add(m->at.frame, m->at.play, [@"Beat " stringByAppendingString:@(m->name)], @"Elite Four", 0xFFD166);
+        else if (m->kind == MILESTONE_CHAMPION) add(m->at.frame, m->at.play, @"Became Champion", @"", 0xFFD166);
+        else if (m->kind == MILESTONE_HALL_OF_FAME) add(m->at.frame, m->at.play, @"Into the Hall of Fame", @"", 0xFFD166);
+    }
+    /* catches worth a line: anything but a common wild one; those in a row on one map share one */
+    NSMutableArray<NSNumber *> *caught = [NSMutableArray new];
+    for (int n = 1; n <= 386; n++) {
+        const StatsSpecies *sp = &g->species[n];
+        int from, level;
+        if (n == frNational(self.rom, (int[]){1, 7, 4}[g->starter]) || evolvedTo(self.rom, g, n, &from, &level)) continue; /* told otherwise */
+        if (sp->caught.real && sp->how != GOT_EVOLVED && (sp->how != GOT_WILD || (sp->odds && sp->odds <= 10))) [caught addObject:@(n)];
+    }
+    [caught sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) { return g->species[a.intValue].caught.frame < g->species[b.intValue].caught.frame ? NSOrderedAscending : NSOrderedDescending; }];
+    for (NSUInteger i = 0; i < caught.count;) {
+        const StatsSpecies *first = &g->species[caught[i].intValue];
+        NSMutableArray *names = [NSMutableArray arrayWithObject:[self speciesName:caught[i].intValue]];
+        NSUInteger j = i + 1;
+        while (j < caught.count && g->species[caught[j].intValue].caughtMap == first->caughtMap && g->species[caught[j].intValue].caught.play - first->caught.play < 1200)
+            [names addObject:[self speciesName:caught[j++].intValue]];
+        NSString *sub = names.count > 1 ? [self place:first->caughtMap]
+                        : first->how == GOT_WILD ? [NSString stringWithFormat:@"A %d%% encounter · %@", first->odds, first->encountersToCatch == 1 ? @"1st try" : [NSString stringWithFormat:@"%u tries", first->encountersToCatch]]
+                                                 : capitalized(gotHow(first->how, NULL));
+        add(first->caught.frame, first->caught.play, [NSString stringWithFormat:@"%@ %@ at %@", first->how == GOT_WILD || first->how == GOT_STATIC ? @"Caught" : @"Got",
+                                                                               [names componentsJoinedByString:@", "], [self place:first->caughtMap]],
+            names.count > 1 ? @"" : sub, CYAN);
+        i = j;
+    }
+    for (int i = 0; i < g->monCount; i++)
+        for (int e = 0; e < g->mons[i].evolutionCount && e < 2; e++) {
+            const typeof(g->mons[i].evolutions[0]) *ev = &g->mons[i].evolutions[e];
+            if (ev->at.real) add(ev->at.frame, ev->at.play, [NSString stringWithFormat:@"%@ evolved into %@", [self speciesName:ev->from], [self speciesName:ev->to]],
+                                 [NSString stringWithFormat:@"at Lv %d", ev->level], VIOLET);
+        }
+    if (g->end == STATS_BLACKOUT) {
+        StatsSummary s;
+        statsSummarize(g, &s);
+        add(g->frames, g->play, @"Blacked out", [self lostTo:&s], PINK);
+    }
+    [events sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"f"] compare:b[@"f"]]; }];
+    while (events.count > 10) [events removeObjectAtIndex:1]; /* the start, and the latest */
+    if (now && g->end == STATS_PLAYING) {
+        int cap = v->bot.cap > 0 && v->bot.cap < 100 ? v->bot.cap : 0;
+        [events addObject:@{@"f": @0, @"t": @"next", @"w": v->bot.story[0] ? @(v->bot.story) : @(v->bot.goal), @"s": cap ? [NSString stringWithFormat:@"Level cap %d", cap] : @"No level cap",
+                            @"c": @(TEXT3)}];
+    }
+    return [self panelAt:863.2 y:top width:552.8 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"THE STORY SO FAR", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 8 + 4;
+        NSFont *tf = mono(12), *wf = sans(14, 400), *sf = sans(12, 400);
+        CGFloat tw = w - 54 - 14 - 20;
+        for (NSUInteger i = 0; i < events.count; i++) {
+            NSDictionary *e = events[i];
+            NSString *sub = e[@"s"];
+            CGFloat wh = wrapHeight(e[@"w"], wf, tw), sh = sub.length ? 2 + wrapHeight(sub, sf, tw) : 0, h = fmax(wh + sh + 12, 4 + 10 + 22);
+            text(e[@"t"], tf, TEXT3, 0, x, y + 2, 0);
+            dot(x + 54 + 10 + 2, y + 4, 10, [e[@"c"] unsignedIntValue]);
+            if (i + 1 < events.count) fill(TL(x + 54 + 10 + 6, y + 14, 2, h - 14), 0x1E222C, 1, 0);
+            wrap(e[@"w"], wf, TEXT, x + 54 + 14 + 20, y, tw, 0);
+            if (sub.length) wrap(sub, sf, TEXT3, x + 54 + 14 + 20, y + wh + 2, tw, 0);
+            y += h + 4;
+        }
+        return y - 4 - 12;
+    }];
+}
+
+/* The party at each badge, and now (or at the end). */
+- (CGFloat)drawFilmstrip:(const StatsGame *)g run:(const RunView *)v now:(BOOL)now y:(CGFloat)top {
+    return [self panelAt:24 y:top width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"TEAM FILMSTRIP · THE PARTY AT EACH BADGE", @"Hover one for its card", sans(12, 400), x, y, w) + 14;
+        CGFloat cw = (w - 80) / 9, ch = 270;
+        NSFont *tf = pixel(11), *af = mono(11), *nf = pixel(10), *mf = sans(10, 400), *uf = sans(12, 400);
+        BOOL ended = g->end == STATS_BLACKOUT || g->end == STATS_ABANDONED;
+        for (int pass = 0; pass < 2; pass++) /* the cards' height first: the tallest one's */
+            for (int c = 0; c < 9; c++) {
+                const StatsMon *team = c < 8 ? g->badgeTeams[c].party : ended ? g->endTeam : g->party;
+                int n = c < 8 ? g->badgeTeams[c].count : ended ? g->endTeamCount : g->partyCount;
+                BOOL kept = c == 8 || g->badgeTeams[c].at.real, held = c == 8 || c < g->badges;
+                CGFloat cx = x + c * (cw + 10), cy = y + 11, iw = cw - 22;
+                NSString *moves = @"";
+                if (n && kept && held) {
+                    NSMutableArray *names = [NSMutableArray new];
+                    for (int k = 0; k < 4; k++) {
+                        FRMove mv;
+                        if (team[0].moves[k] && frMoveInfo(self.rom, team[0].moves[k], &mv)) [names addObject:@(mv.name)];
+                    }
+                    moves = [NSString stringWithFormat:@"%@: %@", [self speciesName:team[0].species], [names componentsJoinedByString:@" · "]];
+                }
+                if (pass == 0) {
+                    if (n && kept && held) ch = fmax(ch, 11 + 24 + 6 + n * (24 + 6) + wrapHeight(moves, mf, iw) + 11);
+                    continue;
+                }
+                NSRect r = TL(cx, y, cw, ch);
+                if (held && !kept) stripes(r, 12), dashed(r, 0x2B3140, 12, 1);
+                else box(r, c == 8 ? 0x16243A : GROUND, 1, c == 8 ? 0x2C4A70 : LINE, 1, 12);
+                CGFloat alpha = held ? 1 : 0.4;
+                drawIcon(c < 8 ? badges[c] : badges[MAX(0, MIN(7, g->badges - 1))], TL(cx + 11, cy, 24, 24), held && kept ? 1 : 0.35);
+                NSString *title = c < 8 ? @(LEADERS[c].badge).uppercaseString : ended ? @"THE END" : @"NOW";
+                NSString *at = c == 8 ? hm(g->play) : kept ? hm(g->badgeTeams[c].at.play) : @(LEADERS[c].title);
+                CGFloat th = lineOf(tf) + lineOf(af), tyy = cy + 12 - th / 2;
+                if (!measuring) [NSGraphicsContext saveGraphicsState], CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext, alpha);
+                text(title, tf, TEXT, 1, cx + 11 + 30, tyy, 0);
+                text(at, af, TEXT3, 0, cx + 11 + 30, tyy + lineOf(tf), 0);
+                if (!measuring) [NSGraphicsContext restoreGraphicsState];
+                cy += 24 + 6;
+                if (held && !kept) {
+                    CGFloat uh = wrapHeight(@"Not kept: this badge came before the recorder", uf, iw);
+                    wrap(@"Not kept: this badge came before the recorder", uf, TEXT3, cx + 11, y + ch / 2 - uh / 2, iw, 1);
+                    continue;
+                }
+                if (!held) {
+                    text(@"not yet", uf, GHOST, 0, cx + cw / 2, y + ch / 2 - lineOf(uf) / 2, 1);
+                    continue;
+                }
+                for (int k = 0; k < n; k++) {
+                    drawIcon([self icon:team[k].species shadow:NO], TL(cx + 9, cy - 2, 28, 28), 1);
+                    CGFloat lw = text(@(team[k].level).stringValue, nf, TEXT2, 0, cx + cw - 11, cy + (24 - lineOf(nf)) / 2, 2);
+                    text(fit([self speciesName:team[k].species], nf, 0, iw - 30 - lw - 4), nf, TEXT, 0, cx + 11 + 30, cy + (24 - lineOf(nf)) / 2, 0);
+                    if (now) {
+                        int m = monOf(g, team[k].personality, team[k].otId);
+                        if (m >= 0) [self tip:TL(cx, cy - 3, cw, 30) kind:TIP_MON run:v->index arg:m];
+                    }
+                    cy += 24 + 6;
+                }
+                wrap(moves, mf, TEXT3, cx + 11, cy, iw, 0);
+            }
+        return y + ch;
+    }];
+}
+
+/* Battles by kind: won, got away, lost. */
+- (CGFloat)drawBattles:(const StatsGame *)g x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"BATTLES", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 10;
+        BOOL lostToWild = g->end == STATS_BLACKOUT && !g->endTrainer;
+        int wild = g->counters[8], trainer = g->counters[9], gymWon = 0, gymLost = 0, rivalWon = 0, rivalLost = 0, leagueWon = 0, leagueLost = 0;
+        for (int i = 0; i < g->fightCount; i++) {
+            const StatsFight *f = &g->fights[i];
+            if (f->kind == FIGHT_GYM) gymWon += f->result == 1, gymLost += f->result == 2;
+            else if (f->kind == FIGHT_RIVAL) rivalWon += f->result == 1, rivalLost += f->result == 2;
+            else leagueWon += f->result == 1, leagueLost += f->result == 2;
+        }
+        int trainerLost = g->end == STATS_BLACKOUT && g->endTrainer ? 1 : 0, wildLost = lostToWild ? 1 : 0;
+        struct { NSString *kind; int total, won, ran, lost; NSString *note; } rows[6] = {
+            {@"Wild", wild, MAX(0, wild - (int)g->escapes - wildLost), (int)g->escapes, wildLost,
+             [NSString stringWithFormat:@"%@ escape%s · %u failed", number(g->escapes), g->escapes == 1 ? "" : "s", g->escapeFails]},
+            {@"Trainer", trainer, trainer - trainerLost, 0, trainerLost, trainerLost ? @"one lost" : @"all won"},
+            {@"Gym", gymWon + gymLost, gymWon, 0, gymLost, gymLost ? @"one lost" : gymWon ? @"all won" : @"none yet"},
+            {@"Rival", rivalWon + rivalLost, rivalWon, 0, rivalLost, rivalLost ? @"one lost" : rivalWon ? @"all won" : @"none yet"},
+            {@"Double", (int)g->doubles, (int)g->doubles, 0, 0, g->doubles ? @"won" : @"none yet"},
+            {@"League", leagueWon + leagueLost, leagueWon, 0, leagueLost, leagueLost ? @"one lost" : @"all won"}};
+        NSFont *kf = sans(13, 400), *tf = pixel(13), *nf = sans(11, 400);
+        CGFloat rh = fmax(10, fmax(lineOf(kf), lineOf(tf)));
+        for (int r = 0; r < 6; r++) {
+            if (r == 5 && !rows[r].total) continue;
+            CGFloat base = y + rh / 2 + (kf.ascender + kf.descender) / 2, bx = x + 100, bw = w - 100 - 140;
+            textAt(rows[r].kind, kf, hex(TEXT2, 1), 0, x, base, 0);
+            fill(TL(bx, y + rh / 2 - 5, bw, 10), TRACK, 1, 4);
+            if (rows[r].total && !measuring) {
+                [NSGraphicsContext saveGraphicsState];
+                [[NSBezierPath bezierPathWithRoundedRect:TL(bx, y + rh / 2 - 5, bw, 10) xRadius:4 yRadius:4] addClip];
+                CGFloat a = bw * rows[r].won / rows[r].total, b = bw * rows[r].ran / rows[r].total, c = bw * rows[r].lost / rows[r].total;
+                fill(TL(bx, y + rh / 2 - 5, a, 10), GREEN, 1, 0);
+                fill(TL(bx + a, y + rh / 2 - 5, b, 10), CYAN, 1, 0);
+                fill(TL(bx + a + b, y + rh / 2 - 5, c, 10), RED, 1, 0);
+                [NSGraphicsContext restoreGraphicsState];
+            }
+            CGFloat nw = textAt(fit(rows[r].note, nf, 0, 130 - widthOf(number(rows[r].total), tf, 0) - 6), nf, hex(TEXT3, 1), 0, x + w, base, 2);
+            textAt(number(rows[r].total), tf, hex(TEXT, 1), 0, x + w - nw - 5, base, 2);
+            y += rh + 10;
+        }
+        NSFont *lf = sans(12, 400);
+        CGFloat lx = x;
+        NSString *keys[3] = {@" won", @" got away", @" lost or couldn't escape"};
+        unsigned colors[3] = {GREEN, CYAN, RED};
+        for (int k = 0; k < 3; k++) {
+            lx += text(@"■", lf, colors[k], 0, lx, y, 0);
+            lx += text(keys[k], lf, TEXT2, 0, lx, y, 0) + 14;
+        }
+        return y + lineOf(lf);
+    }];
+}
+
+/* The closest won battles: the party's lowest HP in each. */
+- (CGFloat)drawClose:(const StatsGame *)g x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"CLUTCH MOMENTS", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 10;
+        text(@"Wins where the team got lowest", sans(12, 400), TEXT2, 0, x, y, 0);
+        y += lineOf(sans(12, 400)) + 10;
+        NSFont *rf = pixel(14), *vf = sans(13, 400), *sf = sans(11, 400), *hf = pixel(16);
+        CGFloat rh = fmax(lineOf(vf) + 2 + lineOf(sf), fmax(lineOf(rf), lineOf(hf)));
+        for (int i = 0; i < g->closeCount && i < 5; i++) {
+            const StatsClose *c = &g->close[i];
+            NSString *foe = @(c->foe), *species = [self speciesName:c->species];
+            NSString *vs = c->trainer ? [NSString stringWithFormat:@"%@'S %@", foe, species] : [NSString stringWithFormat:@"WILD %@", species];
+            NSString *sub = [NSString stringWithFormat:@"%@ · %d fainted · %@", [self place:c->map], c->fainted, c->at.real ? hm(c->at.play) : @"not kept"];
+            fill(TL(x, y, w, rh + 16), GROUND, 1, 10);
+            text(@(i + 1).stringValue, rf, 0xFFD166, 0, x + 10, y + 8 + (rh - lineOf(rf)) / 2, 0);
+            CGFloat tx = x + 10 + 40, ty = y + 8 + (rh - lineOf(vf) - 2 - lineOf(sf)) / 2;
+            text(fit(vs, vf, 0, w - 20 - 40 - 74), vf, TEXT, 0, tx, ty, 0);
+            text(fit(sub, sf, 0, w - 20 - 40 - 74), sf, TEXT3, 0, tx, ty + lineOf(vf) + 2, 0);
+            text([NSString stringWithFormat:@"%.0f%%", c->hp * 100], hf, RED, 0, x + w - 10, y + 8 + (rh - lineOf(hf)) / 2, 2);
+            y += rh + 16 + 10;
+        }
+        if (!g->closeCount) text(@"None close yet.", sans(13, 400), TEXT3, 0, x, y, 0), y += lineOf(sans(13, 400)) + 10;
+        return y - 10;
+    }];
+}
+
+/* A card for each gym: the leader, the result and which try, turns and when, and who went out. */
+- (CGFloat)drawGyms:(const StatsGame *)g run:(const RunView *)v games:(NSArray<NSNumber *> *)mine y:(CGFloat)top {
+    return [self panelAt:24 y:top width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"GYM REPORT CARDS", @"A loss ends the game: a try is a game", sans(12, 400), x, y, w) + 14;
+        CGFloat cw = (w - 70) / 8;
+        NSFont *nf = pixel(12), *rf = sans(12, 400);
+        CGFloat ch = 12 + 64 + 6 + lineOf(nf) + 6 + lineOf(rf) + 6 + lineOf(rf) + 6 + 28 + 12;
+        for (int b = 0; b < 8; b++) {
+            const StatsFight *fight = NULL;
+            char want[40];
+            snprintf(want, sizeof want, "LEADER %s", LEADERS[b].name);
+            for (int i = 0; i < g->fightCount; i++)
+                if (g->fights[i].kind == FIGHT_GYM && !strcmp(g->fights[i].name, want)) fight = &g->fights[i];
+            int tries = 1; /* this slot's games before this one lost to them */
+            for (NSNumber *k in mine)
+                if (archive[k.intValue].id < g->id && archive[k.intValue].end == STATS_BLACKOUT && !strcmp(archive[k.intValue].foe, want)) tries++;
+            BOOL held = b < g->badges, kept = fight && fight->at.real;
+            CGFloat cx = x + b * (cw + 10), cy = y + 12, mid = cx + cw / 2;
+            box(TL(cx, y, cw, ch), GROUND, 1, LINE, 1, 12);
+            CGFloat alpha = held || fight ? 1 : 0.4;
+            drawIcon([self trainer:LEADERS[b].picture], TL(mid - 45, cy, 64, 64), alpha);
+            drawIcon(badges[b], TL(mid + 21, cy + 40, 24, 24), held ? 1 : 0.25);
+            cy += 64 + 6;
+            text(@(LEADERS[b].name), nf, held ? TEXT : TEXT3, 1, mid, cy, 1);
+            cy += lineOf(nf) + 6;
+            NSString *result = fight && fight->result == 2 ? @"Lost" : held ? [NSString stringWithFormat:@"Won · %@ try", ordinal(tries)] : fight ? @"In battle" : @"Not yet";
+            text(result, rf, fight && fight->result == 2 ? RED : held ? GREEN : TEXT3, 0, mid, cy, 1);
+            cy += lineOf(rf) + 6;
+            NSString *detail = kept ? [NSString stringWithFormat:@"%d turns · %@", fight->turns, hm(fight->at.play)] : held ? @"not kept" : [NSString stringWithFormat:@"cap %d", gymTop[b] + 2];
+            text(detail, rf, TEXT2, 0, mid, cy, 1);
+            cy += lineOf(rf) + 6;
+            int out = 0;
+            for (int k = 0; fight && k < 6 && fight->sentOut[k]; k++) out++;
+            for (int k = 0; k < out; k++) drawIcon([self icon:fight->sentOut[k] shadow:NO], TL(mid - out * 14 + k * 28, cy, 28, 28), 1);
+        }
+        return y + ch;
+    }];
+}
+
+/* The Pokédex as it filled up, and how each one came in, the latest first. */
+- (CGFloat)drawCatches:(const StatsGame *)g run:(const RunView *)v now:(BOOL)now x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        y += sectionHead(@"POKÉDEX · HOW EACH ONE CAME IN", [NSString stringWithFormat:@"%d owned · the latest first", g->owned], sans(12, 400), x, y, w) + 12;
+        /* owned over play time, in twelve bars */
+        int bars = 12, most = 1, at[12];
+        for (int k = 0; k < bars; k++) {
+            uint32_t t = (uint32_t)(g->play * (k + 1.0) / bars);
+            at[k] = 0;
+            for (int i = 0; i < g->dexCount && g->dex[i].play <= t; i++) at[k] = g->dex[i].owned;
+            most = MAX(most, at[k]);
+        }
+        CGFloat bw = (w - 4 * (bars - 1)) / bars;
+        for (int k = 0; k < bars; k++) {
+            CGFloat bh = fmax(at[k] ? 3 : 0, 70.0 * at[k] / most);
+            fill(TL(x + k * (bw + 4), y + 70 - bh, bw, bh), k == bars - 1 ? CYAN : 0x2C4A70, 1, 3);
+        }
+        y += 70 + 12;
+        NSFont *af = pixel(9);
+        text(@"0H", af, TEXT3, 0, x, y, 0);
+        text(@"OWNED OVER PLAY TIME", af, TEXT3, 0, x + w / 2, y, 1);
+        text([NSString stringWithFormat:@"%uH", (g->play + 1799) / 3600], af, TEXT3, 0, x + w, y, 2);
+        y += lineOf(af) + 12 + 4;
+        CGFloat fr = w - 32 - 64 - 52 - 74 - 40, cx[6] = {x, x + 40, x + 40 + fr / 2 + 8, x + 40 + fr + 16, x + 40 + fr + 16 + 72, x + 40 + fr + 16 + 72 + 60};
+        NSString *heads[6] = {@"", @"SPECIES · HOW", @"WHERE", @"WHEN", @"ODDS", @"TOOK"};
+        for (int c = 1; c < 6; c++) text(heads[c], af, TEXT3, 1, cx[c], y, 0);
+        y += lineOf(af) + 12;
+        NSMutableArray<NSNumber *> *list = [NSMutableArray new];
+        for (int n = 1; n <= 386; n++)
+            if (g->species[n].caught.real) [list addObject:@(n)];
+        [list sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) { return g->species[a.intValue].caught.frame > g->species[b.intValue].caught.frame ? NSOrderedAscending : NSOrderedDescending; }];
+        for (int i = 0; i < g->monCount && list.count < 8; i++) { /* ...and some from before the recorder */
+            int n = frNational(self.rom, g->mons[i].now.species);
+            if (g->mons[i].before && n > 0 && n <= 386 && ![list containsObject:@(n)]) [list addObject:@(n)];
+        }
+        NSFont *nf = pixel(12), *hf = sans(11, 400), *wf = sans(12, 400), *tf = mono(11);
+        for (NSUInteger k = 0; k < list.count && k < 8; k++) {
+            int n = list[k].intValue;
+            const StatsSpecies *sp = &g->species[n];
+            unsigned hc;
+            int from, level;
+            BOOL evolved = evolvedTo(self.rom, g, n, &from, &level) && !(sp->how == GOT_WILD && sp->odds);
+            NSString *how = gotHow(evolved ? GOT_EVOLVED : sp->how, &hc), *where = [self place:sp->caughtMap];
+            if (evolved) where = [NSString stringWithFormat:@"from %@ at Lv %d", [self speciesName:from], level];
+            BOOL wild = sp->how == GOT_WILD && sp->caught.real && !evolved;
+            CGFloat rh = 32, cy = y + 1 + 4, base = cy + rh / 2 + (wf.ascender + wf.descender) / 2;
+            fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+            drawIcon([self icon:n shadow:NO], TL(x, cy, 32, 32), 1);
+            CGFloat nw = textAt([self speciesName:n], nf, hex(TEXT, 1), 0, cx[1], base, 0);
+            textAt(sp->caught.real ? how : @"before the recorder", hf, hex(sp->caught.real ? hc : TEXT3, 1), 0, cx[1] + nw + 6, base, 0);
+            textAt(fit(sp->caught.real ? where : @"—", wf, 0, cx[3] - cx[2] - 8), wf, hex(TEXT2, 1), 0, cx[2], base, 0);
+            textAt(sp->caught.real ? hm(sp->caught.play) : @"not kept", tf, hex(TEXT2, 1), 0, cx[3], base, 0);
+            textAt(wild && sp->odds && sp->odds <= 100 ? [NSString stringWithFormat:@"%d%%", sp->odds] : @"—", wf, hex(TEXT, 1), 0, cx[4], base, 0);
+            textAt(wild && sp->encountersToCatch ? (sp->encountersToCatch == 1 ? @"1st try" : [NSString stringWithFormat:@"%u tries", sp->encountersToCatch]) : @"—", wf, hex(TEXT, 1), 0, cx[5], base, 0);
+            if (now) {
+                int m = -1;
+                for (int i = 0; i < g->monCount && m < 0; i++)
+                    if (frNational(self.rom, g->mons[i].now.species) == n) m = i;
+                if (m >= 0) [self tip:TL(x, y, cx[3] - x, rh + 9) kind:TIP_MON run:v->index arg:m];
+            }
+            y += 1 + 4 + rh + 4;
+        }
+        if (!list.count) text(@"Nothing caught yet.", sans(13, 400), TEXT3, 0, x, y, 0), y += lineOf(sans(13, 400));
+        return y;
+    }];
+}
+
+/* Money over play time, its biggest jumps, and where it went. */
+- (CGFloat)drawWallet:(const StatsGame *)g x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"WALLET", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 10;
+        NSFont *mf = pixel(28), *nf = sans(12, 400);
+        CGFloat mw = textAt(money(g->money), mf, hex(TEXT, 1), 0, x, baseOf(mf, y), 0);
+        textAt(@" now", nf, hex(TEXT2, 1), 0, x + mw, baseOf(mf, y), 0);
+        y += lineOf(mf) + 10;
+        /* the three biggest jumps, and who they came from (a fight that ended just then) */
+        uint32_t jumpAt[3] = {0}, jump[3] = {0};
+        for (int i = 1; i < g->walletCount; i++) {
+            uint32_t up = g->wallet[i].money > g->wallet[i - 1].money ? g->wallet[i].money - g->wallet[i - 1].money : 0;
+            for (int k = 0; k < 3; k++)
+                if (up > jump[k]) {
+                    for (int m = 2; m > k; m--) jump[m] = jump[m - 1], jumpAt[m] = jumpAt[m - 1];
+                    jump[k] = up, jumpAt[k] = g->wallet[i].play;
+                    break;
+                }
+        }
+        int bars = 20;
+        uint32_t most = 1, at[20];
+        for (int k = 0; k < bars; k++) {
+            uint32_t t = (uint32_t)(g->play * (k + 1.0) / bars);
+            at[k] = 0;
+            for (int i = 0; i < g->walletCount && g->wallet[i].play <= t; i++) at[k] = g->wallet[i].money;
+            most = MAX(most, at[k]);
+        }
+        CGFloat bw = (w - 3 * (bars - 1)) / bars;
+        for (int k = 0; k < bars; k++) {
+            uint32_t from = (uint32_t)(g->play * (double)k / bars), to = (uint32_t)(g->play * (k + 1.0) / bars);
+            BOOL spike = NO;
+            for (int j = 0; j < 3; j++) spike |= jump[j] && jumpAt[j] > from && jumpAt[j] <= to;
+            CGFloat bh = fmax(at[k] ? 2 : 0, 80.0 * at[k] / most);
+            fill(TL(x + k * (bw + 3), y + 80 - bh, bw, bh), spike ? GREEN : 0x2A3A4A, 1, 2);
+        }
+        y += 80 + 10;
+        NSMutableArray *spikes = [NSMutableArray new];
+        for (int j = 0; j < 3 && jump[j]; j++) {
+            NSString *who = nil;
+            for (int i = 0; i < g->fightCount && !who; i++) {
+                const StatsFight *f = &g->fights[i];
+                if (f->at.play <= jumpAt[j] && jumpAt[j] <= f->at.play + f->frames / 60 + 120) who = titled(f->name);
+            }
+            [spikes addObject:[NSString stringWithFormat:@"%@%@ at %@", who ? [who stringByAppendingString:@" "] : @"", money(jump[j]), hm(jumpAt[j])]];
+        }
+        y += wrap(spikes.count ? [@"Biggest jumps: " stringByAppendingString:[spikes componentsJoinedByString:@" · "]] : @"No money changed hands yet", nf, TEXT2, x, y, w, 0) + 10;
+        /* the receipt: what it bought, the most first, and what trainers paid */
+        NSMutableArray<NSNumber *> *bought = [NSMutableArray new];
+        for (int i = 0; i < g->boughtCount; i++) [bought addObject:@(i)];
+        [bought sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) { return g->bought[a.intValue].spent > g->bought[b.intValue].spent ? NSOrderedAscending : NSOrderedDescending; }];
+        NSFont *rf = mono(12), *lf = pixel(10);
+        int lines = (int)MIN(bought.count, 6);
+        CGFloat rh = lineOf(lf) + 6 + lines * (lineOf(rf) + 6) + 1 + 6 + lineOf(rf);
+        fill(TL(x, y, w, rh + 24), GROUND, 1, 10);
+        CGFloat cy = y + 12;
+        text(@"RECEIPT · WHERE IT WENT", lf, TEXT2, 1.5, x + 12, cy, 0);
+        cy += lineOf(lf) + 6;
+        for (int k = 0; k < lines; k++) {
+            const typeof(g->bought[0]) *b = &g->bought[bought[k].intValue];
+            char item[16] = "";
+            if (b->item != SPENT_SAFARI && b->item != SPENT_OTHER) frItemName(self.rom, b->item, item);
+            NSString *what = b->item == SPENT_SAFARI ? @"Safari Zone" : b->item == SPENT_OTHER ? @"Other" : titled(item);
+            if (b->count > 1 && b->item != SPENT_SAFARI && ![what hasSuffix:@"s"]) what = [what stringByAppendingString:@"s"];
+            text([NSString stringWithFormat:@"%@ ×%u", what, b->count], rf, TEXT, 0, x + 12, cy, 0);
+            text(money(b->spent), rf, TEXT, 0, x + w - 12, cy, 2);
+            cy += lineOf(rf) + 6;
+        }
+        if (!measuring) {
+            NSBezierPath *p = [NSBezierPath bezierPath];
+            [p moveToPoint:NSMakePoint(x + 12, cy + 0.5)], [p lineToPoint:NSMakePoint(x + w - 12, cy + 0.5)];
+            CGFloat dash[2] = {3, 3};
+            [p setLineDash:dash count:2 phase:0];
+            [hex(GHOST, 1) setStroke];
+            [p stroke];
+        }
+        cy += 1 + 6;
+        text(@"Earned from trainers", rf, TEXT, 0, x + 12, cy, 0);
+        text(money(g->fromTrainers), rf, GREEN, 0, x + w - 12, cy, 2);
+        return y + rh + 24;
+    }];
+}
+
+/* The game's own counters. */
+- (CGFloat)drawCounters:(const StatsGame *)g x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"BY THE NUMBERS", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 12;
+        struct { uint32_t v; NSString *k; } c[9] = {{g->counters[5], @"steps"}, {g->counters[43], @"ledges jumped"}, {g->counters[15], @"Pokémon Center visits"},
+                                                   {g->counters[11], @"catches"}, {g->counters[17], @"Safari Zone trips"}, {g->counters[27], @"times it used Struggle"},
+                                                   {g->counters[26], @"Splashes"}, {g->counters[28], @"slot jackpots"}, {g->counters[13] + g->counters[21], @"eggs hatched · trades"}};
+        NSFont *vf = pixel(18), *kf = sans(12, 400);
+        int cols = MAX(1, (int)((w + 8) / 158));
+        CGFloat cw = (w - 8 * (cols - 1)) / cols;
+        for (int r = 0; r < 9; r += cols) {
+            CGFloat rh = 0;
+            for (int k = r; k < 9 && k < r + cols; k++) rh = fmax(rh, 12 + lineOf(vf) + 2 + wrapHeight(c[k].k, kf, cw - 24) + 12);
+            for (int k = r; k < 9 && k < r + cols; k++) {
+                CGFloat cx = x + (k - r) * (cw + 8);
+                fill(TL(cx, y, cw, rh), GROUND, 1, 10);
+                text(number(c[k].v), vf, TEXT, 0, cx + 12, y + 12, 0);
+                wrap(c[k].k, kf, TEXT2, cx + 12, y + 12 + lineOf(vf) + 2, cw - 24, 0);
+            }
+            y += rh + 8;
+        }
+        return y - 8;
+    }];
+}
+
+/* Time on each map, by place (a building's floors together), the most first. */
+- (CGFloat)drawMaps:(const StatsGame *)g x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"WHERE IT SPENT ITS TIME", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 8;
+        NSMutableDictionary<NSString *, NSNumber *> *by = [NSMutableDictionary new];
+        for (int i = 0; i < g->mapCount; i++) {
+            NSString *p = [self place:g->maps[i].map];
+            NSRange dot = [p rangeOfString:@" · "];
+            if (dot.location != NSNotFound) p = [p substringToIndex:dot.location];
+            by[p] = @(by[p].doubleValue + g->maps[i].frames);
+        }
+        NSArray<NSString *> *places = [by keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) { return [b compare:a]; }];
+        NSFont *nf = sans(13, 400), *tf = mono(12);
+        CGFloat rh = fmax(lineOf(nf), lineOf(tf));
+        double most = places.count ? by[places[0]].doubleValue : 1;
+        for (NSUInteger k = 0; k < places.count && k < 8; k++) {
+            double frames = by[places[k]].doubleValue;
+            text(fit(places[k], nf, 0, w - 90 - 44 - 16), nf, TEXT, 0, x, y + (rh - lineOf(nf)) / 2, 0);
+            bar(TL(x + w - 44 - 8 - 90, y + rh / 2 - 3, 90, 6), frames / most, CYAN);
+            text(hm((uint32_t)(frames / 60)), tf, TEXT2, 0, x + w, y + (rh - lineOf(tf)) / 2, 2);
+            y += rh + 8;
+        }
+        if (!places.count) text(@"Nothing timed yet.", nf, TEXT3, 0, x, y, 0), y += rh + 8;
+        return y - 8;
+    }];
+}
+
+/* The bot in this game: its time, stalls, heal trips, the lessons it carried, its speed. */
+- (CGFloat)drawBot:(const StatsGame *)g run:(const RunView *)v now:(BOOL)now x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"THE BOT, THIS GAME", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 10;
+        y = [self activityBar:g->activity x:x y:y w:w] + 10;
+        int longest = -1;
+        for (int i = 0; i < g->stallCount; i++)
+            if (longest < 0 || g->stalls[i].lost > g->stalls[longest].lost) longest = i;
+        double hours = g->play / 3600.0;
+        NSMutableArray *rows = [NSMutableArray new];
+        [rows addObject:@[@"Stalls repaired", [NSString stringWithFormat:@"%@ · %@ lost to them", number(g->stallTotal), hm(g->stallLost / 60)]]];
+        [rows addObject:@[@"Heal trips", hours >= 0.5 ? [NSString stringWithFormat:@"%.1f an hour (%u visits in %@)", g->counters[15] / hours, g->counters[15], hm(g->play)] : @"—"]];
+        if (now) [rows addObject:@[@"Lessons carried", [self lessonsOf:&v->bot]]];
+        if (longest >= 0)
+            [rows addObject:@[@"Longest stall", [NSString stringWithFormat:@"%@, %@: %@", [self placeTight:g->stalls[longest].map], hm(g->stalls[longest].lost / 60), @(g->stalls[longest].why)]]];
+        [rows addObject:@[@"Stall-free stretch", hm(MAX(g->stallFree, g->play > g->lastStall ? g->play - g->lastStall : 0))]];
+        if (g->fpsCount) [rows addObject:@[@"Emulation", [NSString stringWithFormat:@"%.0f frames a second (%.1f×)", g->fps[g->fpsCount - 1].fps, g->fps[g->fpsCount - 1].fps / 60]]];
+        NSFont *f = sans(13, 400);
+        for (NSArray *r in rows) {
+            CGFloat h = wrapHeight(r[1], f, w - 180);
+            fill(TL(x, y, w, 1), ROW_LINE, 1, 0);
+            text(r[0], f, TEXT2, 0, x, y + 7, 0);
+            wrap(r[1], f, TEXT, x + 180, y + 7, w - 180, 0);
+            y += 1 + 6 + h + 6 + 10;
+        }
+        return y - 10;
+    }];
+}
+
+/* This slot's other games, and its Hall of Fame. */
+- (CGFloat)drawPast:(const StatsGame *)g run:(const RunView *)v games:(NSArray<NSNumber *> *)mine x:(CGFloat)left y:(CGFloat)top w:(CGFloat)width {
+    return [self panelAt:left y:top width:width content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        text(@"THIS SLOT'S OTHER GAMES", pixel(13), TEXT2, 2, x, y, 0);
+        y += lineOf(pixel(13)) + 12;
+        NSMutableArray<NSNumber *> *others = [NSMutableArray new];
+        for (NSInteger k = (NSInteger)mine.count - 1; k >= 0 && others.count < 4; k--)
+            if (archive[mine[k].intValue].id != g->id) [others addObject:mine[k]];
+        if (others.count) y = [self gameGrid:others x:x y:y w:w mixed:NO] + 12;
+        else text(@"None: this is its first.", sans(13, 400), TEXT3, 0, x, y, 0), y += lineOf(sans(13, 400)) + 12;
+        const StatsMon *fame = g->hallOfFameCount ? g->hallOfFame : NULL;
+        int famous = g->hallOfFameCount;
+        NSFont *tf = pixel(13), *nf = sans(13, 400);
+        CGFloat h = 16 + lineOf(tf) + 8 + (fame ? 32 + lineOf(pixel(9)) : wrapHeight(@"When a game wins, its six go here: the ones that beat the Champion, and their levels.", nf, w - 34)) + 16;
+        box(TL(x, y, w, h), 0x17150E, 1, 0x4A3F22, 1, 12);
+        text(@"HALL OF FAME", tf, 0xFFD166, 1.5, x + 17, y + 16, 0);
+        uint32_t championAt = 0;
+        for (int i = 0; i < g->milestoneCount; i++)
+            if (g->milestones[i].kind == MILESTONE_CHAMPION) championAt = g->milestones[i].at.play;
+        text(fame ? [NSString stringWithFormat:@"Champion at %@", hm(championAt)] : @"empty so far", sans(12, 400), TEXT2, 0, x + w - 17, y + 16, 2);
+        if (fame)
+            for (int k = 0; k < famous && k < 6; k++) {
+                drawIcon([self icon:fame[k].species shadow:NO], TL(x + 17 + k * 40, y + 16 + lineOf(tf) + 8, 32, 32), 1);
+                text(@(fame[k].level).stringValue, pixel(9), TEXT2, 0, x + 17 + k * 40 + 16, y + 16 + lineOf(tf) + 8 + 32, 1);
+            }
+        else wrap(@"When a game wins, its six go here: the ones that beat the Champion, and their levels.", nf, 0xC9B98A, x + 17, y + 16 + lineOf(tf) + 8, w - 34, 0);
+        return y + h;
+    }];
+}
+
+#pragma mark Hover cards
+
+/* The card showing, its top-left at o; returns its size (lay it out with measuring on to learn it). */
+- (NSSize)drawCardAt:(NSPoint)o {
+    if (tipKind == TIP_SPECIES) return [self speciesCard:tipArg at:o];
+    if (tipKind == TIP_MON) return [self monCard:tipRun index:tipArg at:o];
+    return NSZeroSize;
+}
+
+/* A card's shape with the designs' drop shadow under it. */
+static void cardShadow(NSRect r, CGFloat radius) {
+    if (measuring) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *s = [NSShadow new];
+    s.shadowOffset = NSMakeSize(0, -18), s.shadowBlurRadius = 40, s.shadowColor = [NSColor colorWithWhite:0 alpha:0.55];
+    [s set];
+    fill(r, GROUND, 1, radius);
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+/* Where a species lives in one game, from its Pokédex table: the wild places with their odds (a building's floors
+   together, "Mt Moon 1F 1% · B2F 6%"), then the other ways. */
+- (NSString *)livesIn:(int)n game:(int)game {
+    FR *fr = game && self.leafGreen ? self.leafGreen : self.rom;
+    const DexTable *t = dexTable(fr);
+    NSMutableArray<NSDictionary *> *wild = [NSMutableArray new];
+    NSMutableArray *other = [NSMutableArray new];
+    for (int i = 0; i < t->count; i++) {
+        const DexSource *s = &t->sources[i];
+        if (s->species != n) continue;
+        NSString *where = s->map >= 0 ? [self place:s->map] : @"";
+        if (dexWild(s->how)) {
+            NSString *way = s->how == DEX_GRASS ? @"" : [NSString stringWithFormat:@" (%s)", dexHowName(s->how)];
+            [wild addObject:@{@"p": where, @"t": [NSString stringWithFormat:@"%d%%%@", s->percent, way], @"n": @(s->percent)}];
+            continue;
+        }
+        NSString *what = nil;
+        switch (s->how) {
+        case DEX_STARTER: what = @"a starter, from Professor Oak"; break;
+        case DEX_GIFT: what = [@"a gift at " stringByAppendingString:where]; break;
+        case DEX_STATIC: what = [@"one chance at " stringByAppendingString:where]; break;
+        case DEX_TRADE: what = [NSString stringWithFormat:@"an in-game trade for %@", [self speciesName:s->from]]; break;
+        case DEX_FOSSIL: what = @"a fossil, revived on Cinnabar"; break;
+        case DEX_PRIZE: what = [NSString stringWithFormat:@"a Celadon Game Corner prize (%d coins)", s->param]; break;
+        case DEX_EVOLVE:
+            what = s->method == 4 ? [NSString stringWithFormat:@"raise %@ to Lv %d", [self speciesName:s->from], s->param]
+                   : s->method == 7 ? [NSString stringWithFormat:@"%@ with a stone", [self speciesName:s->from]]
+                   : s->method == 5 ? [NSString stringWithFormat:@"trade %@ to evolve it", [self speciesName:s->from]]
+                                    : [NSString stringWithFormat:@"evolve %@", [self speciesName:s->from]];
+            break;
+        }
+        if (what && ![other containsObject:what]) [other addObject:what];
+    }
+    [wild sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"n" ascending:NO]]];
+    NSMutableArray *parts = [NSMutableArray new];
+    NSString *last = nil;
+    for (NSUInteger k = 0; k < wild.count && k < 4; k++) {
+        NSString *p = wild[k][@"p"], *head = p, *tail = nil;
+        NSRange dot = [p rangeOfString:@" · "];
+        if (dot.location != NSNotFound) head = [p substringToIndex:dot.location], tail = [p substringFromIndex:NSMaxRange(dot)];
+        NSString *name = tail && [head isEqualToString:last] ? tail : tail ? [NSString stringWithFormat:@"%@ %@", head, tail] : p;
+        [parts addObject:[NSString stringWithFormat:@"%@ %@", name, wild[k][@"t"]]];
+        last = head;
+    }
+    if (wild.count > 4) [parts addObject:[NSString stringWithFormat:@"%lu more", (unsigned long)wild.count - 4]];
+    [parts addObjectsFromArray:other];
+    return parts.count ? [parts componentsJoinedByString:@" · "] : @"not in this game";
+}
+
+/* The plan for a species, from the runs that haven't got it: how most of them will, and which. */
+- (NSString *)planFor:(int)n label:(NSString **)label {
+    if (n < 1 || n > DEX_KANTO) return *label = nil, nil;
+    int votes[DEX_ACTIONS] = {0}, pick = -1;
+    for (int i = 0; i < count; i++)
+        if (!views[i].owned[n]) votes[views[i].bot.dex.e[n].action]++;
+    for (int a = 0; a < DEX_ACTIONS; a++)
+        if (votes[a] && (pick < 0 || votes[a] > votes[pick])) pick = a;
+    if (pick < 0) return *label = nil, nil;
+    NSMutableArray *who = [NSMutableArray new];
+    NSString *text = nil;
+    int need = DEX_NEEDS;
+    for (int i = 0; i < count; i++) {
+        const DexEntry *e = &views[i].bot.dex.e[n];
+        if (views[i].owned[n] || e->action != pick) continue;
+        [who addObject:[NSString stringWithFormat:@"%02d", i + 1]];
+        if (!text && e->text[0]) text = @(e->text), need = e->need;
+    }
+    static NSString *names[DEX_ACTIONS] = {@"OWNED", @"CATCH NOW", @"HUNTING", @"NEEDED NOW", @"GET NOW", @"LATER", @"NO WAY YET"};
+    *label = pick == DEX_LATER && need >= DEX_NEED_CHAMPION && need < DEX_NEEDS ? @"POST-GAME" : names[pick];
+    NSString *runs = (int)who.count == count && count > 1 ? @"every run" : who.count == 1 ? [@"Run " stringByAppendingString:who[0]]
+                                                                                   : [@"Runs " stringByAppendingString:[who componentsJoinedByString:@", "]];
+    return [NSString stringWithFormat:@"%@ (%@)", text ?: @"no plan yet", runs];
+}
+
+/* One species across every run: who has it and how they got it, where it lives, the plan, and any shiny. A species no
+   one has gets the small card: where it lives and the plan. */
+- (NSSize)speciesCard:(int)n at:(NSPoint)o {
+    CGFloat W = 470, x = o.x, y = o.y, iw = W - 38;
+    int owners = 0, spotted = 0;
+    for (int i = 0; i < count; i++) owners += views[i].owned[n], spotted += views[i].seen[n] || views[i].owned[n];
+    NSString *name = [self speciesName:n], *planLabel, *plan = [self planFor:n label:&planLabel];
+    NSString *fr = [self livesIn:n game:0], *lg = self.leafGreen ? [self livesIn:n game:1] : nil;
+    NSFont *nf = pixel(20), *numf = pixel(12), *cf = pixel(10), *sf = sans(13, 400), *bf = sans(12, 400), *lf = pixel(10), *rf = pixel(10), *chf = pixel(9);
+    if (!owners) { /* the small card */
+        NSFont *sn = pixel(16), *snum = pixel(11);
+        NSString *seen = spotted ? [NSString stringWithFormat:@"Nobody owns it · %d ha%s seen it", spotted, spotted == 1 ? "s" : "ve"] : @"Nobody owns it · nobody has seen it";
+        NSString *where = !lg || [fr isEqualToString:lg] ? fr : [NSString stringWithFormat:@"FireRed: %@ · LeafGreen: %@", fr, lg];
+        NSAttributedString *(^line)(NSString *, NSString *) = ^NSAttributedString *(NSString *k, NSString *v) {
+            NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:[k stringByAppendingString:@" "] attributes:style(bf, hex(TEXT2, 1), 0)];
+            [a appendAttributedString:[[NSAttributedString alloc] initWithString:v attributes:style(bf, hex(TEXT, 1), 0)]];
+            return a;
+        };
+        NSAttributedString *a = line(@"Where:", where), *b = plan ? line(@"Plan:", plan) : nil;
+        CGFloat ah = ceil([a boundingRectWithSize:NSMakeSize(iw, 1e4) options:NSStringDrawingUsesLineFragmentOrigin].size.height);
+        CGFloat bh = b ? ceil([b boundingRectWithSize:NSMakeSize(iw, 1e4) options:NSStringDrawingUsesLineFragmentOrigin].size.height) : 0;
+        CGFloat colH = lineOf(sn) + 4 + lineOf(bf), head = 14 + fmax(64, colH) + 14, h = head + ah + (b ? 6 + bh : 0) + 14 + 2;
+        NSRect r = TL(x, y, W, h);
+        cardShadow(r, 16);
+        box(r, 0x151922, 1, 0x2B3140, 1, 16);
+        drawIcon([self front:n shiny:NO white:YES], TL(x + 19, y + 1 + 14 + (head - 28 - 64) / 2, 64, 64), 0.22);
+        CGFloat tx = x + 19 + 64 + 14, ty = y + 1 + 14 + (fmax(64, colH) - colH) / 2;
+        CGFloat w1 = textAt(name, sn, hex(TEXT, 1), 1, tx, baseOf(sn, ty), 0);
+        textAt([NSString stringWithFormat:@"#%03d", n], snum, hex(TEXT3, 1), 0, tx + w1 + 8, baseOf(sn, ty), 0);
+        text(seen, bf, TEXT2, 0, tx, ty + lineOf(sn) + 4, 0);
+        CGFloat cy = y + 1 + head;
+        if (!measuring) [a drawWithRect:TL(x + 19, cy, iw, ah) options:NSStringDrawingUsesLineFragmentOrigin];
+        if (b && !measuring) [b drawWithRect:TL(x + 19, cy + ah + 6, iw, bh) options:NSStringDrawingUsesLineFragmentOrigin];
+        return NSMakeSize(W, h);
+    }
+    /* the rows: each run, its status and what it knows */
+    NSMutableArray<NSArray *> *rows = [NSMutableArray new];
+    for (int i = 0; i < count; i++) {
+        const StatsSpecies *sp = haveGame[i] ? &games[i]->species[n] : NULL;
+        NSString *status, *what;
+        if (views[i].owned[n]) {
+            status = @"CAUGHT";
+            int from, level;
+            if (sp && sp->caught.real && evolvedTo(self.rom, games[i], n, &from, &level) && !(sp->how == GOT_WILD && sp->odds))
+                what = [NSString stringWithFormat:@"Evolved from %@ at Lv %d · %@ played", [self speciesName:from], level, hm(sp->caught.play)];
+            else if (sp && sp->caught.real) {
+                NSMutableArray *bits = [NSMutableArray arrayWithObject:capitalized(gotHow(sp->how, NULL))];
+                [bits addObject:sp->how == GOT_WILD && sp->odds ? [NSString stringWithFormat:@"%@ at %d%%", [self place:sp->caughtMap], sp->odds] : [self place:sp->caughtMap]];
+                [bits addObject:[NSString stringWithFormat:@"%@ played", hm(sp->caught.play)]];
+                if (sp->how == GOT_WILD && sp->encountersToCatch)
+                    [bits addObject:sp->encountersToCatch == 1 ? @"1st encounter" : [NSString stringWithFormat:@"%u encounters", sp->encountersToCatch]];
+                char ball[16] = "";
+                if (sp->ball) frItemName(self.rom, sp->ball, ball);
+                if (ball[0]) [bits addObject:titled(ball)];
+                what = [bits componentsJoinedByString:@" · "];
+            } else what = @"Before the recorder: when and how weren't kept";
+        } else if (views[i].seen[n]) {
+            status = @"SEEN";
+            what = sp && sp->seen.real ? [NSString stringWithFormat:@"Seen on %@", [self place:sp->seenMap]] : @"Seen, not caught";
+            if (n <= DEX_KANTO && views[i].bot.dex.e[n].text[0]) what = [what stringByAppendingFormat:@" · %s", views[i].bot.dex.e[n].text];
+        } else {
+            status = @"NOT YET";
+            what = n <= DEX_KANTO && views[i].bot.dex.e[n].text[0] ? @(views[i].bot.dex.e[n].text) : @"—";
+        }
+        [rows addObject:@[status, what]];
+    }
+    NSMutableArray<NSArray *> *lives = [NSMutableArray new];
+    if (!lg || [fr isEqualToString:lg]) [lives addObject:@[@"Both", fr, @(TEXT2)]];
+    else [lives addObject:@[@"FireRed", fr, @(PINK)]], [lives addObject:@[@"LeafGreen", lg, @(0x7FDCA2)]];
+    NSString *shiny = nil;
+    for (int i = 0; i < count && !shiny; i++)
+        for (int k = 0; haveGame[i] && k < games[i]->shinyCount && !shiny; k++)
+            if (games[i]->shinies[k].species == n)
+                shiny = [NSString stringWithFormat:@"Run %02d met a shiny one on %@%@", i + 1, [self place:games[i]->shinies[k].map], games[i]->shinies[k].caught ? @" and caught it" : @""];
+    /* measure */
+    FRSpecies info;
+    frSpeciesInfo(self.rom, n, &info);
+    CGFloat colH = lineOf(nf) + 4 + lineOf(cf) + 6 + 4 + lineOf(sf), head = 16 + fmax(76, colH) + 16, textW = iw - 58 - 76 - 16;
+    CGFloat body = lineOf(lf);
+    for (NSArray *r in rows) body += 8 + fmax(lineOf(chf) + 4, wrapHeight(r[1], bf, textW));
+    body += 8 + 4 + 1 + 4 + 8 + lineOf(lf);
+    for (NSArray *hrow in lives) body += 4 + wrapHeight(hrow[1], bf, iw - 100);
+    body -= 4;
+    if (plan) body += 8 + 4 + 1 + 4 + 8 + fmax(lineOf(chf) + 6, wrapHeight(plan, bf, iw - 10 - widthOf(planLabel, chf, 1) - 14));
+    body += 8 + 40;
+    CGFloat h = 1 + head + 14 + body + 14 + 1;
+    NSRect r = TL(x, y, W, h);
+    cardShadow(r, 16);
+    box(r, 0x151922, 1, 0x2B3140, 1, 16);
+    if (!measuring) {
+        [NSGraphicsContext saveGraphicsState];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:15 yRadius:15] addClip];
+        fill(TL(x + 1, y + 1, W - 2, head), 0x1A1F2A, 1, 0);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    CGFloat inner = fmax(76, colH), cy = y + 1 + 16;
+    drawIcon([self front:n shiny:NO white:NO], TL(x + 1 + 18 - 10, cy + (inner - 76) / 2 - 10, 96, 96), 1);
+    CGFloat tx = x + 1 + 18 - 10 + 96 - 6 + 14, ty = cy + (inner - colH) / 2;
+    CGFloat w1 = textAt(name, nf, hex(TEXT, 1), 1, tx, baseOf(nf, ty), 0);
+    textAt([NSString stringWithFormat:@"#%03d", n], numf, hex(TEXT3, 1), 0, tx + w1 + 8, baseOf(nf, ty), 0);
+    ty += lineOf(nf) + 4;
+    CGFloat chx = tx;
+    for (int k = 0; k < 2; k++) {
+        if (k && info.types[1] == info.types[0]) break;
+        chx += chip(typeName(self.rom, info.types[k]), cf, 1, SOFT, TRACK, chx, ty, 8, 3, 6) + 6;
+    }
+    ty += lineOf(cf) + 6 + 4;
+    text([NSString stringWithFormat:@"%d of %d runs own it · %d ha%s seen it", owners, count, spotted, spotted == 1 ? "s" : "ve"], sf, TEXT2, 0, tx, ty, 0);
+    CGFloat bx = x + 1 + 18;
+    cy = y + 1 + head + 14;
+    text(@"IN EACH RUN", lf, TEXT3, 1.5, bx, cy, 0);
+    cy += lineOf(lf);
+    static NSDictionary *chips;
+    if (!chips) chips = @{@"CAUGHT": @[@0x11291C, @0x5FD18B], @"SEEN": @[@0x16243A, @0x8CC4FF], @"NOT YET": @[@0x1A1D24, @0x7C8390]};
+    for (int i = 0; i < count; i++) {
+        NSArray *row = rows[i];
+        CGFloat th = wrapHeight(row[1], bf, textW), ch = lineOf(chf) + 4, rh = fmax(ch, fmax(th, lineOf(rf)));
+        cy += 8;
+        text([NSString stringWithFormat:@"RUN %02d", i + 1], rf, runColor(i), 1, bx, cy + (rh - lineOf(rf)) / 2, 0);
+        fill(TL(bx + 66, cy + (rh - ch) / 2, 76, ch), [chips[row[0]][0] unsignedIntValue], 1, 5);
+        text(row[0], chf, [chips[row[0]][1] unsignedIntValue], 1, bx + 66 + 38 + 0.5, cy + (rh - ch) / 2 + 2, 1);
+        wrap(row[1], bf, SOFT, bx + 66 + 76 + 8, cy + (rh - th) / 2, textW, 0);
+        cy += rh;
+    }
+    cy += 8 + 4;
+    fill(TL(bx, cy, iw, 1), LINE, 1, 0);
+    cy += 1 + 4 + 8;
+    text(@"WHERE IT LIVES · FROM THE ROM", lf, TEXT3, 1.5, bx, cy, 0);
+    cy += lineOf(lf);
+    for (NSArray *hrow in lives) {
+        cy += 4;
+        text(hrow[0], bf, [hrow[2] unsignedIntValue], 0, bx, cy, 0);
+        cy += wrap(hrow[1], bf, TEXT, bx + 100, cy, iw - 100, 0);
+    }
+    if (plan) {
+        cy += 8 + 4;
+        fill(TL(bx, cy, iw, 1), LINE, 1, 0);
+        cy += 1 + 4 + 8;
+        CGFloat pw = chip(planLabel, chf, 1, LILAC, 0x2A2335, bx, cy, 7, 3, 6);
+        cy += fmax(lineOf(chf) + 6, wrap(plan, bf, SOFT, bx + pw + 10, cy, iw - pw - 10, 0));
+    }
+    cy += 8;
+    drawIcon([self front:n shiny:YES white:NO], TL(bx, cy, 40, 40), shiny ? 1 : 0.25);
+    text(shiny ?: @"No shiny seen yet in any run", bf, shiny ? GOLD : TEXT3, 0, bx + 50, cy + 20 - lineOf(bf) / 2, 0);
+    return NSMakeSize(W, h);
+}
+
+/* One of a run's Pokémon: its front (who it is, how it came, its moves) and its back (its battle record and where it
+   stands in the team). One caught before the recorder gets a card that says what wasn't kept. arg: its index in the
+   game's Pokémon, or -1 - its party slot. */
+- (NSSize)monCard:(int)run index:(int)arg at:(NSPoint)o {
+    if (run < 0 || run >= count || !haveGame[run]) return NSZeroSize;
+    const StatsGame *g = games[run];
+    int m = arg, slot = -1;
+    if (arg < 0) m = -1 - arg < g->partyCount ? monOf(g, g->party[-1 - arg].personality, g->party[-1 - arg].otId) : -1;
+    if (m < 0 || m >= g->monCount) return NSZeroSize;
+    const StatsMonRecord *r = &g->mons[m];
+    for (int i = 0; i < g->partyCount; i++)
+        if (g->party[i].personality == r->now.personality && g->party[i].otId == r->now.otId) slot = i;
+    int species = r->now.species;
+    NSString *name = [self speciesName:species];
+    char met[24] = "", ball[16] = "";
+    frMapSectionName(self.rom, r->metLocation, met);
+    if (r->ball) frItemName(self.rom, r->ball, ball);
+    NSString *who = slot >= 0 ? [NSString stringWithFormat:@"RUN %02d · SLOT %d", run + 1, slot + 1] : [NSString stringWithFormat:@"RUN %02d · IN THE PC", run + 1];
+    FRSpecies info;
+    frSpeciesInfo(self.rom, species, &info);
+    CGFloat x = o.x, y = o.y;
+    if (r->before) { /* what the game itself keeps, and what's missing */
+        CGFloat W = 700, rw = W - 3 - 28 - 150 - 16;
+        NSFont *nf = pixel(16), *lvf = pixel(12), *cf = pixel(9), *bf = sans(14, 400), *kf = sans(11, 400), *vf = pixel(13), *sf = sans(12, 400), *uf = sans(11, 400);
+        NSString *intro = @"Caught before the recorder existed. The card keeps what the game itself stores and says plainly what's missing.";
+        NSString *from = @"From the Pokémon's own data, which every game keeps: where it was met, its level then, the ball";
+        NSString *since = [NSString stringWithFormat:@"Since the recorder started: %u battle%s · %u knockout%s · fainted %u time%s", r->battles, r->battles == 1 ? "" : "s", r->kos,
+                                                     r->kos == 1 ? "" : "s", r->fainted, r->fainted == 1 ? "" : "s"];
+        NSArray *unknown = @[@"When it was caught", @"Throws it took", @"Battles before the recorder", @"Who it knocked out"];
+        NSString *known[3][2] = {{@"Met at", met[0] ? @(met) : @"—"}, {@"Level then", r->metLevel ? [NSString stringWithFormat:@"Lv %d", r->metLevel] : @"hatched"},
+                                 {@"Ball", ball[0] ? @(ball) : @"—"}};
+        CGFloat tileH = 10 + lineOf(kf) + 2 + lineOf(vf) + 10, chipH = lineOf(uf) + 10;
+        CGFloat ux = 0, rowsU = 1;
+        for (NSString *u in unknown) {
+            CGFloat uw = widthOf(u, uf, 0) + 18;
+            if (ux + uw > rw) rowsU++, ux = 0;
+            ux += uw + 6;
+        }
+        CGFloat right = wrapHeight(intro, bf, rw) + 10 + tileH + 10 + wrapHeight(from, sf, rw) + 10 + rowsU * chipH + (rowsU - 1) * 6 + 10 + wrapHeight(since, sf, rw);
+        CGFloat leftH = 128 + 6 + lineOf(nf) + 6 + lineOf(cf) * 2 + 6 + 2;
+        CGFloat h = 1.5 + 14 + fmax(right, leftH) + 14 + 1.5;
+        NSRect box2 = TL(x, y, W, h);
+        cardShadow(box2, 18);
+        stripes(box2, 18);
+        dashed(box2, GHOST, 18, 1.5);
+        CGFloat lx = x + 1.5 + 14, cy = y + 1.5 + 14, mid = lx + 75;
+        drawIcon([self front:species shiny:frShiny(r->now.personality, r->now.otId) white:NO], TL(mid - 64, cy, 128, 128), 1);
+        cy += 128 + 6;
+        CGFloat nw = widthOf(name, nf, 1), lw = widthOf([NSString stringWithFormat:@" Lv%d", r->now.level], lvf, 0);
+        textAt(name, nf, hex(TEXT, 1), 1, mid - (nw + lw) / 2, baseOf(nf, cy), 0);
+        textAt([NSString stringWithFormat:@" Lv%d", r->now.level], lvf, hex(TEXT2, 1), 0, mid - (nw + lw) / 2 + nw, baseOf(nf, cy), 0);
+        cy += lineOf(nf) + 6;
+        CGFloat bw = fmin(150, widthOf(@"BEFORE THE RECORDER", cf, 1) + 14), bh = (bw < 150 ? 1 : 2) * lineOf(cf) + 6;
+        fill(TL(mid - bw / 2, cy, bw, bh), 0x1A1D24, 1, 6);
+        dashed(TL(mid - bw / 2, cy, bw, bh), GHOST, 6, 1);
+        text(@"BEFORE THE RECORDER", cf, TEXT2, 1, mid, cy + 3, 1);
+        CGFloat rx = lx + 150 + 16;
+        cy = y + 1.5 + 14;
+        cy += wrap(intro, bf, TEXT, rx, cy, rw, 0) + 10;
+        CGFloat tw = (rw - 16) / 3;
+        for (int k = 0; k < 3; k++) {
+            CGFloat kx = rx + k * (tw + 8);
+            fill(TL(kx, cy, tw, tileH), GROUND, 1, 10);
+            text(known[k][0], kf, TEXT2, 0, kx + 10, cy + 10, 0);
+            text(fit(known[k][1], vf, 0, tw - 20), vf, TEXT, 0, kx + 10, cy + 10 + lineOf(kf) + 2, 0);
+        }
+        cy += tileH + 10;
+        cy += wrap(from, sf, TEXT2, rx, cy, rw, 0) + 10;
+        ux = 0;
+        for (NSString *u in unknown) {
+            CGFloat uw = widthOf(u, uf, 0) + 18;
+            if (ux + uw > rw) ux = 0, cy += chipH + 6;
+            dashed(TL(rx + ux, cy, uw, chipH), GHOST, 6, 1);
+            text(u, uf, TEXT3, 0, rx + ux + 9, cy + 5, 0);
+            ux += uw + 6;
+        }
+        cy += chipH + 10;
+        wrap(since, sf, TEXT2, rx, cy, rw, 0);
+        return NSMakeSize(W, h);
+    }
+    /* the team's MVPs: by knockouts, then damage dealt */
+    int order[STATS_MONS], n = 0;
+    for (int i = 0; i < g->monCount; i++)
+        if (g->mons[i].battles) order[n++] = i;
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++) {
+            const StatsMonRecord *p = &g->mons[order[a]], *q = &g->mons[order[b]];
+            if (q->kos > p->kos || (q->kos == p->kos && q->damageDealt > p->damageDealt)) {
+                int t = order[a];
+                order[a] = order[b], order[b] = t;
+            }
+        }
+    int rank = 0;
+    for (int k = 0; k < n && k < 3; k++)
+        if (order[k] == m) rank = k + 1;
+    /* how it came: its first form, then each evolution */
+    NSMutableArray<NSArray *> *chain = [NSMutableArray new];
+    int first = r->evolutionCount ? r->evolutions[0].from : species;
+    NSString *came;
+    if (r->how == GOT_GIFT && r->metLevel == 5 && first == (int[]){1, 7, 4}[g->starter]) came = @"from Professor Oak · Pallet Town · Lv 5 · game start";
+    else {
+        NSMutableArray *bits = [NSMutableArray arrayWithObject:r->how == GOT_WILD ? @"caught" : gotHow(r->how, NULL)];
+        if (r->caughtMap) bits[0] = [bits[0] stringByAppendingFormat:@" on %@", [self place:r->caughtMap]];
+        else if (met[0]) bits[0] = [bits[0] stringByAppendingFormat:@" at %@", titled(met)];
+        if (r->metLevel) [bits addObject:[NSString stringWithFormat:@"Lv %d", r->metLevel]];
+        if (ball[0] && r->how == GOT_WILD) [bits addObject:titled(ball)];
+        if (r->caught.real) [bits addObject:[NSString stringWithFormat:@"%@ played", hm(r->caught.play)]];
+        if (r->how == GOT_WILD && r->throws) [bits addObject:[NSString stringWithFormat:@"%d throw%s", r->throws, r->throws == 1 ? "" : "s"]];
+        came = [bits componentsJoinedByString:@" · "];
+    }
+    [chain addObject:@[@(first), came]];
+    for (int e = 0; e < r->evolutionCount && e < 2; e++)
+        [chain addObject:@[@(r->evolutions[e].to), [NSString stringWithFormat:@"at Lv %d · %@", r->evolutions[e].level, r->evolutions[e].at.real ? [hm(r->evolutions[e].at.play) stringByAppendingString:@" played"] : @"when: not kept"]]];
+    NSMutableArray<NSArray *> *moves = [NSMutableArray new];
+    for (int k = 0; k < 4; k++) {
+        FRMove mv;
+        if (r->now.moves[k] && frMoveInfo(self.rom, r->now.moves[k], &mv)) [moves addObject:@[@(mv.name), typeName(self.rom, mv.type)]];
+    }
+    int gyms = 0, led = 0;
+    for (int i = 0; i < g->fightCount; i++) {
+        if (g->fights[i].kind != FIGHT_GYM) continue;
+        gyms++;
+        int lead = g->fights[i].sentOut[0];
+        BOOL ours = lead == species || lead == first;
+        for (int e = 0; e < r->evolutionCount && e < 2; e++) ours |= lead == r->evolutions[e].to;
+        led += ours;
+    }
+    struct { NSString *v, *k; unsigned c; } tiles[8] = {
+        {number(r->battles), @"battles", TEXT}, {number(r->kos), @"knockouts", GREEN}, {number(r->fainted), @"times fainted", RED},
+        {[NSString stringWithFormat:@"%d of %d", led, gyms], @"gym battles led", 0xFFD166}, {number(r->damageDealt), @"damage dealt", FLAME_TEXT},
+        {number(r->damageTaken), @"damage taken", TEXT2}, {number(r->exp), @"EXP gained", CYAN},
+        {number(MAX(0, r->now.level - (r->metLevel ? r->metLevel : r->now.level))), @"levels since it was met", AMBER}};
+    /* both sides' heights, so they stand as tall as each other */
+    CGFloat cw = 342, iw = cw - 3 - 28;
+    NSFont *hf = pixel(10), *nf = pixel(20), *lvf = pixel(14), *tcf = pixel(10), *cbf = sans(12, 400), *cnf = pixel(12), *mf = pixel(10), *vf = pixel(17), *kf = sans(11, 400);
+    CGFloat frontH = lineOf(hf) + 10 + lineOf(nf) + 10 + 144 + 10 + lineOf(tcf) + 6 + 10 + lineOf(hf) + 10;
+    for (NSArray *c in chain) frontH += fmax(24, wrapHeight(c[1], cbf, iw - 40 - widthOf([self speciesName:[c[0] intValue]], cnf, 0) - 4)) + 6;
+    frontH += -6 + 10 + lineOf(hf) + 10 + ((moves.count + 1) / 2) * (lineOf(mf) + 12 + 6) - 6;
+    CGFloat tileH = 10 + lineOf(vf) + 2 + wrapHeight(@"levels since it was met", kf, (iw - 8) / 2 - 20) + 10;
+    CGFloat backH = lineOf(hf) + 10 + 4 * tileH + 3 * 8 + 10 + lineOf(hf) + 10 + 120 + 10 + lineOf(kf);
+    CGFloat h = 1.5 + 14 + fmax(frontH, backH) + 14 + 1.5;
+    for (int side = 0; side < 2; side++) {
+        CGFloat sx = x + side * (cw + 16), cx = sx + 1.5 + 14, cy = y + 1.5 + 14;
+        NSRect r2 = TL(sx, y, cw, h);
+        cardShadow(r2, 18);
+        box(r2, CARD, 1, CARD_LINE, 1, 18);
+        edge(r2, CARD_LINE, 1, 18, 1.5);
+        if (side == 0) {
+            text(who, hf, TEXT2, 1.5, cx, cy, 0);
+            if (rank) {
+                NSString *mvp = [NSString stringWithFormat:@"MVP #%d", rank];
+                chip(mvp, pixel(9), 1, 0xFFD166, GOLD_BG, cx + iw - widthOf(mvp, pixel(9), 1) - 14, cy + lineOf(hf) / 2 - (lineOf(pixel(9)) + 6) / 2, 7, 3, 6);
+            }
+            cy += lineOf(hf) + 10;
+            CGFloat w1 = textAt(name, nf, hex(TEXT, 1), 1, cx, baseOf(nf, cy), 0);
+            textAt([NSString stringWithFormat:@"Lv%d", r->now.level], lvf, hex(TEXT2, 1), 0, cx + w1 + 8, baseOf(nf, cy), 0);
+            cy += lineOf(nf) + 10;
+            fill(TL(cx, cy, iw, 144), 0x1A1D26, 1, 12);
+            drawIcon([self front:species shiny:frShiny(r->now.personality, r->now.otId) white:NO], TL(cx + iw / 2 - 64, cy + 8, 128, 128), 1);
+            cy += 144 + 10;
+            CGFloat chx = cx;
+            for (int k = 0; k < 2; k++) {
+                if (k && info.types[1] == info.types[0]) break;
+                chx += chip(typeName(self.rom, info.types[k]), tcf, 0, SOFT, TRACK, chx, cy, 8, 3, 6) + 6;
+            }
+            cy += lineOf(tcf) + 6 + 10;
+            text(@"HOW IT CAME", hf, TEXT3, 1.5, cx, cy, 0);
+            cy += lineOf(hf) + 10;
+            for (NSArray *c in chain) {
+                NSString *who2 = [self speciesName:[c[0] intValue]];
+                CGFloat ww = widthOf(who2, cnf, 0), th = wrapHeight(c[1], cbf, iw - 40 - ww - 4), rh = fmax(24, th);
+                drawIcon([self icon:[c[0] intValue] shadow:NO], TL(cx, cy + rh / 2 - 16, 32, 32), 1);
+                text(who2, cnf, TEXT, 0, cx + 40, cy + (rh - th) / 2 + (lineOf(cbf) - lineOf(cnf)) / 2, 0);
+                wrap(c[1], cbf, TEXT2, cx + 40 + ww + 4, cy + (rh - th) / 2, iw - 40 - ww - 4, 0);
+                cy += rh + 6;
+            }
+            cy += -6 + 10;
+            text(@"MOVES NOW", hf, TEXT3, 1.5, cx, cy, 0);
+            cy += lineOf(hf) + 10;
+            CGFloat mw = (iw - 6) / 2;
+            for (NSUInteger k = 0; k < moves.count; k++) {
+                CGFloat mx = cx + k % 2 * (mw + 6), my = cy + k / 2 * (lineOf(mf) + 12 + 6);
+                fill(TL(mx, my, mw, lineOf(mf) + 12), GROUND, 1, 8);
+                CGFloat w2 = text(fit(moves[k][0], mf, 0.5, mw - 16), mf, TEXT, 0.5, mx + 8, my + 6, 0);
+                if (w2 + 6 + widthOf(moves[k][1], mf, 0.5) <= mw - 16) text(moves[k][1], mf, TEXT3, 0.5, mx + 8 + w2 + 6, my + 6, 0); /* its type, if there's room */
+            }
+            continue;
+        }
+        text(@"THE BACK · BATTLE RECORD", hf, TEXT2, 1.5, cx, cy, 0);
+        text(@"this game", kf, TEXT3, 0, cx + iw, cy + (lineOf(hf) - lineOf(kf)) / 2, 2);
+        cy += lineOf(hf) + 10;
+        CGFloat tw = (iw - 8) / 2;
+        for (int k = 0; k < 8; k++) {
+            CGFloat tx = cx + k % 2 * (tw + 8), ty = cy + k / 2 * (tileH + 8);
+            fill(TL(tx, ty, tw, tileH), GROUND, 1, 10);
+            text(fit(tiles[k].v, vf, 0, tw - 20), vf, tiles[k].c, 0, tx + 10, ty + 10, 0);
+            wrap(tiles[k].k, kf, TEXT2, tx + 10, ty + 10 + lineOf(vf) + 2, tw - 20, 0);
+        }
+        cy += 4 * tileH + 3 * 8 + 10;
+        text([NSString stringWithFormat:@"MVP PODIUM · RUN %02d", run + 1], hf, TEXT3, 1.5, cx, cy, 0);
+        cy += lineOf(hf) + 10;
+        static const int place[3] = {1, 0, 2}; /* second, first, third, left to right */
+        static const CGFloat heights[3] = {84, 62, 46};
+        static const unsigned colors[3] = {0xFFD166, SOFT, 0xC08A5A};
+        CGFloat px = cx + iw / 2 - (3 * 84 + 16) / 2;
+        for (int k = 0; k < 3; k++) {
+            int p = place[k];
+            CGFloat bx = px + k * (84 + 8), bh = heights[p];
+            if (p >= n) continue;
+            drawIcon([self icon:g->mons[order[p]].now.species shadow:NO], TL(bx + 26, cy + 120 - bh - 4 - 32, 32, 32), 1);
+            fill(TL(bx, cy + 120 - bh, 84, bh), colors[p], 1, 8);
+            fill(TL(bx, cy + 120 - 8, 84, 8), colors[p], 1, 0);
+            text(@(p + 1).stringValue, pixel(14), GROUND, 0, bx + 42, cy + 120 - bh + 4, 1);
+        }
+        cy += 120 + 10;
+        text(@"Ranked by knockouts, then damage dealt", kf, TEXT3, 0, cx, cy, 0);
+    }
+    return NSMakeSize(2 * cw + 16, h);
+}
+
 @end
 
 #pragma mark Window
@@ -2065,6 +4307,13 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         if (getenv("FR_SNAPSHOT_RUN")) [view openRun:atoi(getenv("FR_SNAPSHOT_RUN")) - 1];
         if (getenv("FR_SNAPSHOT_DEX")) [view openDex:atoi(getenv("FR_SNAPSHOT_DEX"))]; /* the Pokédex page (a species picked, or 0) */
         if (getenv("FR_SNAPSHOT_LEADERS")) [view openLeaders];                        /* a run's gyms and League spread out */
+        if (getenv("FR_SNAPSHOT_STATS")) [view openStats];                            /* the stats page behind the one shown */
+        if (getenv("FR_SNAPSHOT_GAME") || getenv("FR_SNAPSHOT_SORT"))                  /* ...on a game by its id (-1: all), the archive sorted */
+            [view openGame:atoi(getenv("FR_SNAPSHOT_GAME") ?: "0") sort:atoi(getenv("FR_SNAPSHOT_SORT") ?: "0")];
+        if (getenv("FR_SNAPSHOT_HOVER")) { /* a hover card: "species:35", or "mon:-1" (party slot 1) */
+            NSArray *what = [@(getenv("FR_SNAPSHOT_HOVER")) componentsSeparatedByString:@":"];
+            [view hoverOn:[what[0] isEqualToString:@"mon"] ? TIP_MON : TIP_SPECIES arg:[what.lastObject intValue]];
+        }
         if (getenv("FR_SNAPSHOT_SPEED")) [view setSpeed:atoi(getenv("FR_SNAPSHOT_SPEED"))];
     }
     timer = [NSTimer timerWithTimeInterval:1 / 60.0 target:self selector:@selector(tick) userInfo:nil repeats:YES];
