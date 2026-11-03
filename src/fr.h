@@ -225,6 +225,9 @@ typedef struct {
 bool frBattle(FR *fr, FRBattle *battle); /* false outside a battle, or with a menu up over one (the battlers are still read) */
 int frLearner(FR *fr, int *move);        /* a level-up's new move in battle: the party slot learning it, and the move */
 int frPartyCursor(FR *fr); /* while the party screen is open: the highlighted slot */
+int frEncounterType(FR *fr, int group, int num, int x, int y); /* where wild Pokémon turn up, by the tile's metatile
+                                                                  (as the ROM lays it out): 1 land (tall grass, a cave's
+                                                                  floor), 2 water, 0 none */
 uint32_t frBattlerStatus(FR *fr, int battler); /* its status: sleep turns left in bits 0-2, then poison, burn, freeze,
                                                   paralysis, bad poison (bits 3-7) */
 

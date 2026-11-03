@@ -43,7 +43,7 @@ void frontierScan(FR *fr, int map, int x, int y, int depth, Frontier *out) {
     /* Pokémon in the grass (or anywhere, in a cave) of each area in reach, at their best odds. */
     for (int i = 0; i < n; i++) {
         int m = reached[i][0], a = reached[i][1];
-        if (!worldGrass(fr, m, a) && worldGrass(fr, m, 0)) continue;
+        if (!worldGrass(fr, m, a)) continue;
         FRWild wild[16];
         int k = frWild(fr, m >> 8, m & 255, FR_LAND, wild, 16);
         for (int j = 0; j < k; j++) {

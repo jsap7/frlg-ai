@@ -494,6 +494,16 @@ bool frMapSize(FR *fr, int group, int num, int *w, int *h) {
     return true;
 }
 
+int frEncounterType(FR *fr, int group, int num, int x, int y) {
+    uint32_t header = headerOf(fr, group, num), layout = header ? frRead(fr, header, 4) : 0;
+    if (!inROM(layout)) return 0;
+    int w = frRead(fr, layout, 4), h = frRead(fr, layout + 4, 4);
+    if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+    int metatile = frRead(fr, frRead(fr, layout + 12, 4) + 2 * (x + y * w), 2) & 0x3FF, secondary = metatile >= 640;
+    uint32_t table = frRead(fr, frRead(fr, layout + 16 + 4 * secondary, 4) + 0x14, 4);
+    return inROM(table) ? frRead(fr, table + 4 * (metatile - 640 * secondary), 4) >> 24 & 7 : 0;
+}
+
 const char *frMapLabel(FR *fr, int group, int num) {
     uint32_t header = headerOf(fr, group, num);
     const char *name = header ? frSymName(fr, header) : NULL;
