@@ -563,6 +563,11 @@ static int battle(Bot *b, FR *fr) {
         b->planKey = turn, b->healItem = b->healSpecies = 0, b->switchTo = -1;
         planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, 0, &plan);
         double best = plan.score, cost = 0.33;
+        /* Winning anyway, an item's only worth it to keep one of ours from going down: the HP it'd add, a Center gives back
+           for nothing after (one used a Potion in a won fight, then went to the Center). Not in the League, where there's
+           no Center till it's over. */
+        int faints = plan.fainted;
+        bool thrifty = best >= 100 && strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
         int lead = b->switched ? -1 : planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_SWITCH, -1, 0, &plan);
         if (lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 && plan.score > best) best = plan.score, b->switchTo = lead;
         uint32_t status = frBattlerStatus(fr, 0);
@@ -577,11 +582,12 @@ static int battle(Bot *b, FR *fr) {
             bool losing = best < 100, low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
             int back = restores < me->maxHp - me->hp ? restores : me->maxHp - me->hp;
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
-            if (plan.score - cost > best || (losing && (ailing || (low && back * 1.25 > danger)))) best = fmax(best, plan.score - cost), b->healItem = heal, b->switchTo = -1;
+            if ((plan.score - cost > best && (!thrifty || plan.fainted < faints)) || (losing && (ailing || (low && back * 1.25 > danger))))
+                best = fmax(best, plan.score - cost), b->healItem = heal, b->switchTo = -1;
         }
         int revive = frItemId(fr, "MAX REVIVE");
         if (!frItemCount(fr, revive)) revive = frItemId(fr, "REVIVE");
-        for (int i = 0; i < s.partyCount && frItemCount(fr, revive); i++) {
+        for (int i = 0; i < s.partyCount && frItemCount(fr, revive) && !thrifty; i++) {
             if (!s.party[i].speciesId || s.party[i].hp > 0) continue;
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, i, 0, &plan);
             if (plan.score - cost > best) best = plan.score - cost, b->healItem = revive, b->healSpecies = s.party[i].speciesId, b->healLevel = s.party[i].level, b->switchTo = -1;
@@ -1070,11 +1076,18 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
             b->healing = true, b->healItem = revive, b->healTarget = i, b->healFrom = 0;
             return true;
         }
-    int target = -1;
-    for (int i = 0; i < s->partyCount; i++)
-        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * at &&
-            (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp)) target = i;
-    if (target < 0) return false;
+    int target = -1, needy = 0, held = 0, down = 0;
+    for (int i = 0; i < s->partyCount; i++) {
+        down += s->party[i].speciesId && s->party[i].hp == 0;
+        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * at) {
+            needy++;
+            if (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp) target = i;
+        }
+    }
+    for (int k = 0; k < 4; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
+    /* The bag only if it'll do: one fainted with no Revive, or more hurt than there are items, and it's off to a Center
+       anyway after (a Potion on Caterpie, then the Center for Metapod), so straight there, items kept. */
+    if (target < 0 || down || held < needy) return false;
     int missing = s->party[target].maxHp - s->party[target].hp, item = 0;
     for (int k = 0; k < 4 && !item; k++)
         if (frHasItem(fr, frItemId(fr, HEALS[k])) && HEALS_HP[k] >= missing) item = frItemId(fr, HEALS[k]);
@@ -2141,7 +2154,8 @@ static int decide(Bot *b, FR *fr) {
         if (stage == BOT_CATCH) {
             int balls = ballsHeld(b, fr);
             if (hp * 100 < maxHp * b->healAt || s.party[0].hp * 100 < s.party[0].maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst) { /* the team, its lead or its ace */
-                if (!b->lowPP && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag */
+                if (!b->lowPP && !b->healFirst && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
+                                       (not when it's going to one anyway, for PP or to go in at full strength) */
                     snprintf(b->goal, sizeof b->goal, "Heal from the bag");
                     because(b, "No Pokémon Center near: a healing item from the bag");
                     return press(b, FR_START, 4, 12, "START");
