@@ -7,7 +7,7 @@
 #include "bot.h"
 #include <stdint.h>
 
-enum { STATS_VERSION = 3 }; /* the files' layout: a record of another version is skipped, not misread */
+enum { STATS_VERSION = 4 }; /* the files' layout: a record of another version is skipped, not misread */
 
 /* How a game ended (end). A Champion's game plays on into the post-game and its record keeps going. */
 enum { STATS_PLAYING, STATS_BLACKOUT, STATS_CHAMPION, STATS_ABANDONED /* a new game was asked for */ };
@@ -24,7 +24,7 @@ enum { SPENT_OTHER = 0, SPENT_SAFARI = 0xFFFF };
 enum {
     STATS_MILESTONES = 96, STATS_FIGHTS = 40, STATS_CLOSE = 10, STATS_SERIES = 256, STATS_SHINIES = 16, STATS_TALLY = 640,
     STATS_BOUGHT = 48, STATS_FOUND = 192, STATS_USED = 48, STATS_MAPS = 320, STATS_STALLS = 64, STATS_FPS = 120, STATS_MONS = 300,
-    STATS_ACTIVITIES = 16, STATS_COUNTERS = 52,
+    STATS_ACTIVITIES = 16, STATS_COUNTERS = 52, STATS_TRADES = 32,
 };
 
 typedef struct { /* when something happened */
@@ -70,6 +70,17 @@ typedef struct { /* a won battle that came close */
     uint16_t map;            /* group << 8 | num, as everywhere here (frMapLabel, worldPretty) */
     StatsWhen at;
 } StatsClose;
+
+typedef struct { /* a link-cable trade with another run (fleet.c's: a loan, there and back) */
+    StatsWhen at;            /* when the cable went in */
+    int game, slot;          /* the other side: its game's id and its slot */
+    uint8_t result;          /* 1 done; 2 failed (both games put back as they were, and this record with them) */
+    bool kept;               /* what came stayed: a trade for good, and in mons[] (else a loan: never one of its own) */
+    uint16_t back;           /* the species ours came back as (evolved, by a trade evolution); 0: it didn't come back */
+    uint16_t dex;            /* species new to the Pokédex from it (theirs, and ours evolved) */
+    StatsMon lent, got;      /* ours that went, as it went; theirs that came (got.species 0: none seen) */
+    uint32_t frames;         /* linked */
+} StatsTrade;
 
 typedef struct { /* one species in one game, by national number */
     StatsWhen seen, caught;          /* first seen, first owned (real 0: not yet, or before the recorder) */
@@ -156,6 +167,8 @@ typedef struct { /* everything about one game: its file, and what the viewer fet
     int closeCount;
     StatsFight fights[STATS_FIGHTS];
     int fightCount;
+    StatsTrade trades[STATS_TRADES]; /* link trades, the latest kept */
+    int tradeCount;
 
     /* The Pokédex */
     uint16_t owned, seen;
@@ -226,6 +239,7 @@ typedef struct { /* a game in short: each run's snapshot (RunView.record) and th
     uint8_t luckyOdds;
     uint32_t luckyEncounters;
     uint32_t money;
+    uint16_t trades;               /* link trades done */
     uint16_t deferred;             /* on the Pokédex plan's deferred list now */
     uint16_t answer;               /* a blackout's: what would have answered them (endLost[2]), and the lesson */
     char lesson[96];
@@ -267,6 +281,12 @@ bool statsResume(StatsRecorder *r, FR *fr, const char *folder, int id); /* the g
 void statsFrame(StatsRecorder *r, FR *fr, const Bot *bot);                /* after every frame played */
 void statsEnd(StatsRecorder *r, FR *fr, const Bot *bot, int end);        /* STATS_BLACKOUT or STATS_ABANDONED */
 void statsSettle(StatsRecorder *r, FR *fr); /* what's changed counts at once, not once it's held: the game has stopped */
+/* A link trade (fleet.c): begun as the cable goes in, its game just saved (lending the party's slot `lend`, to the other
+   side's game `game` in slot `slot`), and ended with result 1 done, 2 failed (the game loaded back from that save: so is
+   this record) or 0 (it never linked: forgotten). In between, a Pokémon that wasn't its own is borrowed: kept out of
+   its Pokémon, its party and everything made from them (its top level...), and only in the trade's record. */
+void statsTradeBegin(StatsRecorder *r, FR *fr, int lend, int game, int slot);
+void statsTradeEnd(StatsRecorder *r, FR *fr, int result);
 void statsSummarize(const StatsGame *g, StatsSummary *out);
 
 /* The folder of game files (each zlib'd): */

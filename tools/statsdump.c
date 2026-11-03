@@ -75,7 +75,7 @@ static void summary(const StatsSummary *s) {
     printf("; top %s %d; luckiest %s at %d%% in %u", s->topSpecies ? species(s->topSpecies) : "-", s->topLevel,
            s->luckySpecies ? species(s->luckySpecies) : "-", s->luckyOdds, s->luckyEncounters);
     if (s->foe[0]) printf("; ended by %s (%d) %s %d", s->foe, s->foeTrainer, species(s->foeSpecies), s->foeLevel);
-    printf("; %d deferred\n", s->deferred);
+    printf("; %d deferred, %d trades\n", s->deferred, s->trades);
     if (s->lesson[0]) printf("  lesson: %s (answer %s)\n", s->lesson, s->answer ? species(s->answer) : "-");
 }
 
@@ -119,6 +119,13 @@ static void full(const StatsGame *g) {
                x->turns, x->frames, at(x->at));
         for (int k = 0; k < 6 && x->sentOut[k]; k++) printf(" %s", species(x->sentOut[k]));
         printf("\n");
+    }
+    for (int i = 0; i < g->tradeCount; i++) {
+        const StatsTrade *x = &g->trades[i];
+        printf("  trade with game %d (Run %02d), %s, %s, %u frames: lent %s Lv %d (%08x), got %s Lv %d (%08x/%08x)%s, back as %s, +%d in the Pokédex\n", x->game,
+               x->slot + 1, x->result == 1 ? "done" : "failed", at(x->at), x->frames, species(x->lent.species), x->lent.level, x->lent.personality,
+               x->got.species ? species(x->got.species) : "-", x->got.level, x->got.personality, x->got.otId, x->kept ? ", kept" : "",
+               x->back ? species(x->back) : "-", x->dex);
     }
     printf("Pokédex: owned %d seen %d; series (%d):", g->owned, g->seen, g->dexCount);
     for (int i = 0; i < g->dexCount; i++) printf(" %u:%d/%d", g->dex[i].play, g->dex[i].owned, g->dex[i].seen);
