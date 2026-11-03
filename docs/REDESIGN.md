@@ -31,7 +31,9 @@ here should assume the current runs' history carries over.
 - **Level cap:** no Pokémon above the next gym leader's top level + 2. Read the leaders' teams from the ROM (same in
   both games): Brock 16, Misty 23, Surge 26, Erika 31, Koga 45, Sabrina 45, Blaine 49, Giovanni 52. No cap after the
   8th badge. It's soft "within reason": never train past it; a level over from a fight that couldn't be avoided is
-  fine, and shown.
+  fine, and shown. The cap is a ceiling, not a target: the team trains until the plan says it's ready to win, with
+  the EXP spread so no one's carried, and goes in. Raising all six to the cap before every gym made the first badge
+  take 10 hours of play (practice run, fa234b6).
 - **Team:** inside the cap, the strongest balanced party it can field. No one or two carries; no Route 1 filler
   that's not genuinely among the best six.
 - **Blackouts** still end the game (the slot starts a new one). After the Hall of Fame the bot must not black out
