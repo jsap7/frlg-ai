@@ -634,6 +634,7 @@ static _Thread_local struct {
     FR *fr;
     long at;
     uint32_t key;
+    bool team[DEX_SPECIES], teamMoved; /* dexTeam's, and whether they've changed since the plan */
     DexPlan plan;
 } cached;
 
@@ -651,9 +652,16 @@ const DexPlan *dexNow(FR *fr) {
     long f = frFrames(fr);
     if (cached.fr == fr && f >= cached.at && f - cached.at < 60) return &cached.plan;
     uint32_t key = stateKey(fr);
-    if (cached.fr != fr || key != cached.key || f < cached.at || f - cached.at > 600) dexPlan(fr, NULL, &cached.plan), cached.key = key;
+    if (cached.fr != fr || key != cached.key || cached.teamMoved || f < cached.at || f - cached.at > 600)
+        dexPlan(fr, cached.team, &cached.plan), cached.key = key, cached.teamMoved = false;
     cached.fr = fr, cached.at = f;
     return &cached.plan;
+}
+
+void dexTeam(const bool *team) {
+    static const bool none[DEX_SPECIES];
+    if (!team) team = none;
+    if (memcmp(cached.team, team, sizeof cached.team)) memcpy(cached.team, team, sizeof cached.team), cached.teamMoved = true;
 }
 
 void dexForget(FR *fr) {
@@ -675,6 +683,19 @@ int dexWildAt(FR *fr, int map, int how, FRWild *out, int max) {
         if (s->how == how && !(s->need & ~open)) out[n++] = (FRWild){s->species, s->minLevel, s->maxLevel, s->percent};
     }
     return n;
+}
+
+int dexOpenWild(FR *fr, int species, int *level) {
+    const DexTable *t = dexTable(fr);
+    uint32_t open = openThisFrame(fr);
+    int best = 0;
+    for (int i = 0; i < t->count; i++) {
+        const DexSource *s = &t->sources[i];
+        if (s->species != species || !dexWild(s->how) || (s->need & ~open) || s->percent <= best) continue;
+        best = s->percent;
+        if (level) *level = s->maxLevel;
+    }
+    return best;
 }
 
 int dexWantedThere(FR *fr, int map, int how, char *names, size_t size) {

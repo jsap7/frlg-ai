@@ -88,6 +88,7 @@ typedef struct {
 void dexPlan(FR *fr, const bool *team, DexPlan *out);
 /* This run's current plan, kept per thread and redone as the game moves on (catches, badges, items) or every few seconds. */
 const DexPlan *dexNow(FR *fr);
+void dexTeam(const bool *team); /* what the team wants (`team` as for dexPlan), for this thread's plans from here on */
 void dexForget(FR *fr); /* a new game: plan afresh */
 static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught now, by looking for it */
     return national > 0 && national <= DEX_KANTO && (p->e[national].action == DEX_CATCH || p->e[national].action == DEX_HUNT || p->e[national].action == DEX_NEED);
@@ -97,6 +98,8 @@ static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught n
 int dexWantedThere(FR *fr, int map, int how, char *names, size_t size);
 /* The wild ones a map has by a way of meeting them that's open now (a rod held, Surf), wanted or not. */
 int dexWildAt(FR *fr, int map, int how, FRWild *out, int max);
+int dexOpenWild(FR *fr, int species, int *level); /* the best odds of meeting one somewhere open now (0: nowhere), and its
+                                                    top level there */
 bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open now */
 const char *dexHowName(int how);     /* "grass", "Old Rod"... */
 const char *dexNeedName(int need);   /* "the Poké Flute"... */
