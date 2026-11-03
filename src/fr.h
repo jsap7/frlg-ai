@@ -190,8 +190,9 @@ int frStored(FR *fr, FRStored *out, int max); /* everyone stored, box by box */
 int frBox(FR *fr);                            /* the box the PC opens on */
 int frChosenBox(FR *fr);                      /* depositing: the box the chooser shows */
 
-/* Wild encounters, from the ROM's tables: what lives where, and how often. */
-enum { FR_LAND, FR_WATER, FR_ROCK_SMASH, FR_FISHING };
+/* Wild encounters, from the ROM's tables: what lives where, and how often. FR_FISHING is every rod's slots at once;
+   FR_OLD_ROD, FR_GOOD_ROD and FR_SUPER_ROD each rod's own (the odds a bite with it is this species). */
+enum { FR_LAND, FR_WATER, FR_ROCK_SMASH, FR_FISHING, FR_OLD_ROD, FR_GOOD_ROD, FR_SUPER_ROD };
 typedef struct {
     int species, minLevel, maxLevel, percent; /* the chance a given encounter there is this species */
 } FRWild;
@@ -270,6 +271,11 @@ int frScriptTrainer(FR *fr, uint32_t script); /* the trainer a script would batt
                                                  flags and vars as they stand (a rival's, by your starter); -1 if none */
 int frScriptWild(FR *fr, uint32_t script, int *level); /* ...the species it would start a scripted wild battle with (Snorlax's,
                                                           once woken), 0 if none */
+/* Every command a script could reach, down every branch whatever the game's flags say (not as it would run now): each
+   one's address and opcode, once. For reading what a script can do (give a Pokémon, open a shop). */
+void frScriptEach(FR *fr, uint32_t script, void (^visit)(uint32_t a, int op));
+int frMapScripts(FR *fr, int group, int num, uint32_t *out, int max); /* a map's own scripts (its header's: on load, on
+                                                                         frame...), for frScriptEach */
 void frTrainerName(FR *fr, int trainer, char out[32]); /* "BUG CATCHER RICK" */
 bool frTrainerBeaten(FR *fr, int trainer);
 bool frTrainerDouble(FR *fr, int trainer); /* a double battle (two of theirs out at once, and two of yours) */

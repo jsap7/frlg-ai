@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 mkdir -p tools/bin
 for x in ${@:-$(cd tools && ls *.c | sed 's/\.c$//')}; do
     clang -O2 -include build/mgba/include/mgba/flags.h -Ithird_party/mgba/include -Ibuild/mgba/include -Isrc tools/$x.c src/fr.c \
-        src/world.c src/frontier.c src/team.c src/bot.c build/mgba/libmgba.a -lz -framework CoreGraphics -framework ImageIO \
+        src/world.c src/dex.c src/frontier.c src/team.c src/bot.c build/mgba/libmgba.a -lz -framework CoreGraphics -framework ImageIO \
         -framework CoreFoundation -o tools/bin/$x 2>&1 | grep error && echo "tools/$x.c didn't build"
 done
 exit 0

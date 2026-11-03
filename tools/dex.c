@@ -1,0 +1,46 @@
+// dex [state]: the Pokédex table (LG=1 for LeafGreen's): every source of each Kanto species and what opens it; with a
+// state, the plan for it as that game stands (TABLE=1 prints the table too)
+#include "dex.h"
+#include "world.h"
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    FR *fr = getenv("LG") ? frOpen("Pokemon - Leaf Green Version (U) (V1.1).gba", "data/pokeleafgreen_rev1.sym") : frOpen("1636 - Pokemon Fire Red (U)(Squirrels).gba", "data/pokefirered.sym");
+    if (argc > 1) frLoadState(fr, argv[1]);
+    const DexTable *t = dexTable(fr);
+    if (argc < 2 || getenv("TABLE")) {
+        printf("%s: %d sources\n", t->game, t->count);
+        for (int s = 1; s <= DEX_KANTO; s++) {
+            char name[13];
+            frSpeciesName(fr, s, name);
+            printf("#%03d %s%s\n", s, name, t->breeds[s] ? "" : " (doesn't breed)");
+            for (int i = 0; i < t->count; i++) {
+                const DexSource *x = &t->sources[i];
+                if (x->species != s) continue;
+                char where[64] = "", from[13] = "", need[160] = "";
+                if (x->map >= 0) worldPretty(frMapLabel(fr, x->map >> 8, x->map & 255), where, sizeof where);
+                if (x->from) frSpeciesName(fr, x->from, from);
+                for (int b = 0, n = 0; b < DEX_NEEDS; b++)
+                    if (x->need >> b & 1) n += snprintf(need + n, sizeof need - n, "%s%s", n ? ", " : "", dexNeedName(b));
+                printf("    %-10s %s%s", dexHowName(x->how), where, x->choice ? " (one of a set)" : "");
+                if (dexWild(x->how)) printf(" %d%% Lv %d-%d", x->percent, x->minLevel, x->maxLevel);
+                if (x->how == DEX_TRADE) printf(" for %s", from);
+                if (x->how == DEX_EVOLVE) printf("from %s, method %d (%d)", from, x->method, x->param);
+                if (x->how == DEX_PRIZE) printf(" %d coins", x->param);
+                if (x->how == DEX_FOSSIL) { char it[16]; frItemName(fr, x->param, it); printf(" from the %s", it); }
+                printf("%s%s%s\n", need[0] ? "  [" : "", need, need[0] ? "]" : "");
+            }
+        }
+        const DexTable *o = dexOther(fr);
+        printf("the other game's table: %s\n", o ? o->game : "not found");
+    }
+    if (argc < 2) return 0;
+    DexPlan p;
+    dexPlan(fr, NULL, &p);
+    for (int a = 0; a < DEX_ACTIONS; a++) printf("%s %d%s", dexActionName(a), p.counts[a], a + 1 < DEX_ACTIONS ? ", " : "\n");
+    for (int s = 1; s <= DEX_KANTO; s++) {
+        char name[13];
+        frSpeciesName(fr, s, name);
+        if (p.e[s].action != DEX_OWNED || getenv("ALL")) printf("#%03d %-10s %-6s %s\n", s, name, dexActionName(p.e[s].action), p.e[s].text);
+    }
+}
