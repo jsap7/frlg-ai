@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const char *ROMS[2][2] = {{"1636 - Pokemon Fire Red (U)(Squirrels).gba", "data/pokefirered.sym"},
                                  {"Pokemon - Leaf Green Version (U) (V1.1).gba", "data/pokeleafgreen_rev1.sym"}};
@@ -23,26 +24,37 @@ static FR *openSave(const char *path, int *game) {
     return NULL;
 }
 
+/* frSym reads through the whole symbol file; these are asked for every frame, so each game's are kept. */
+static uint32_t sym(FR *fr, const char *name) {
+    static struct { FR *fr; const char *name; uint32_t address; } known[128];
+    static int count;
+    for (int i = 0; i < count; i++)
+        if (known[i].fr == fr && known[i].name == name) return known[i].address;
+    uint32_t address = frSym(fr, name);
+    if (count < 128) known[count].fr = fr, known[count].name = name, known[count++].address = address;
+    return address;
+}
+
 static uint32_t taskFunc(FR *fr, int i) { /* gTasks: 16 of 0x28 bytes, the function first, active at 4 */
-    uint32_t t = frSym(fr, "gTasks") + 0x28 * i;
+    uint32_t t = sym(fr, "gTasks") + 0x28 * i;
     return frRead(fr, t + 4, 1) ? frRead(fr, t, 4) & ~1u : 0;
 }
 static int findTask(FR *fr, const char *name) {
-    uint32_t f = frSym(fr, name);
+    uint32_t f = sym(fr, name);
     for (int i = 0; f && i < 16; i++)
         if (taskFunc(fr, i) == f) return i;
     return -1;
 }
-static int taskData(FR *fr, int task, int i) { return (int16_t)frRead(fr, frSym(fr, "gTasks") + 0x28 * task + 8 + 2 * i, 2); }
-static uint32_t callback2(FR *fr) { return frRead(fr, frSym(fr, "gMain") + 4, 4) & ~1u; }
-static bool screen(FR *fr, const char *name) { return callback2(fr) == frSym(fr, name); }
+static int taskData(FR *fr, int task, int i) { return (int16_t)frRead(fr, sym(fr, "gTasks") + 0x28 * task + 8 + 2 * i, 2); }
+static uint32_t callback2(FR *fr) { return frRead(fr, sym(fr, "gMain") + 4, 4) & ~1u; }
+static bool screen(FR *fr, const char *name) { return callback2(fr) == sym(fr, name); }
 
 /* SaveBlock2: the player's name (7 letters and an end), then the trainer ID at 0xA. A Pokémon: its original trainer's ID
    at 4 and name at 0x14. */
-static uint32_t trainerId(FR *fr) { return frRead(fr, frRead(fr, frSym(fr, "gSaveBlock2Ptr"), 4) + 0xA, 4); }
-static uint32_t monOT(FR *fr, int slot) { return frRead(fr, frSym(fr, "gPlayerParty") + 100 * slot + 4, 4); }
+static uint32_t trainerId(FR *fr) { return frRead(fr, frRead(fr, sym(fr, "gSaveBlock2Ptr"), 4) + 0xA, 4); }
+static uint32_t monOT(FR *fr, int slot) { return frRead(fr, sym(fr, "gPlayerParty") + 100 * slot + 4, 4); }
 /* The player's object (gPlayerAvatar.objectEventId, at 5): which way it faces, the low half of 0x18 (2: up). */
-static int facing(FR *fr) { return frRead(fr, frSym(fr, "gObjectEvents") + 0x24 * frRead(fr, frSym(fr, "gPlayerAvatar") + 5, 1) + 0x18, 1) & 15; }
+static int facing(FR *fr) { return frRead(fr, sym(fr, "gObjectEvents") + 0x24 * frRead(fr, sym(fr, "gPlayerAvatar") + 5, 1) + 0x18, 1) & 15; }
 
 static void show(FR *fr, const char *label) {
     FRState s;
@@ -117,7 +129,7 @@ static const uint32_t KEY[4] = {FR_DOWN, FR_UP, FR_LEFT, FR_RIGHT};
 enum { CB_MAIN_MENU, CB_SELECTED_MON, CB_SHOW_MON_SUMMARY, CB_CONFIRM_TRADE_PROMPT, CB_CANCEL_TRADE_PROMPT, CB_READY_WAIT,
        CB_HANDLE_TRADE_CANCELED = 8 };
 static int menuStep(FR *fr, uint32_t menu, int from, int to) {
-    uint32_t table = frSym(fr, "sCursorMoveDestinations");
+    uint32_t table = sym(fr, "sCursorMoveDestinations");
     static const int ORDER[4] = {1, 0, 2, 3}; /* the table's: up, down, left, right */
     int first[13], queue[13], head = 0, tail = 0;
     for (int i = 0; i < 13; i++) first[i] = -1;
@@ -150,7 +162,7 @@ static void describe(Side *s, char *out, size_t size) {
         const char *t = frSymName(fr, taskFunc(fr, i));
         if (t && strcmp(t, "TaskDummy")) n += snprintf(out + n, size - n, " %s", t);
     }
-    uint32_t menu = frRead(fr, frSym(fr, "sTradeMenu"), 4);
+    uint32_t menu = frRead(fr, sym(fr, "sTradeMenu"), 4);
     if (n < (int)size && screen(fr, "CB2_TradeMenu") && menu)
         n += snprintf(out + n, size - n, " | menu %d cursor %d", frRead(fr, menu + 0x6F, 1), frRead(fr, menu + 0x35, 1));
 }
@@ -184,7 +196,7 @@ static uint32_t step(Side *s) {
         return d >= 0 ? press(s, KEY[d], 16, 0) : press(s, 0, 1, 0);
     }
     case MENU: {
-        uint32_t menu = frRead(fr, frSym(fr, "sTradeMenu"), 4);
+        uint32_t menu = frRead(fr, sym(fr, "sTradeMenu"), 4);
         if (!screen(fr, "CB2_TradeMenu") || !menu) {
             if (s->traded && inRoom) return s->phase = LEAVE, 0;
             if (!s->traded && !screen(fr, "CB2_StartCreateTradeMenu") && !screen(fr, "CB2_CreateTradeMenu")) return s->phase = TRADE, 0;
@@ -267,7 +279,9 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 2; i++)
         for (Side *s = &sides[i]; s->phase == WALK && frame < 20000; frame++) frRun(s->fr, step(s), 1), watch(s, frame);
     Link *link = linkOpen(sides[0].fr, sides[1].fr);
-    for (long start = frame; frame - start < 60 * 60 * 20 && (sides[0].phase != DONE || sides[1].phase != DONE); frame++) {
+    long start = frame;
+    clock_t began = clock();
+    for (; frame - start < 60 * 60 * 20 && (sides[0].phase != DONE || sides[1].phase != DONE); frame++) {
         uint32_t keys[2] = {step(&sides[0]), step(&sides[1])};
         if (!linkRun(link, keys[0], keys[1], 1)) {
             printf("the link got stuck\n");
@@ -279,7 +293,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 2; i++) frRun(sides[i].fr, 0, 60);
 
     bool ok = sides[0].phase == DONE && sides[1].phase == DONE;
-    printf("\n%s after %ld frames\n", ok ? "Traded" : "Didn't finish", frame);
+    printf("\n%s after %ld frames, %ld of them linked (%.1f s)\n", ok ? "Traded" : "Didn't finish", frame, frame - start,
+           (double)(clock() - began) / CLOCKS_PER_SEC);
     for (int i = 0; i < 2; i++) {
         Side *s = &sides[i], *o = &sides[1 - i];
         show(s->fr, GAME[s->game]);
