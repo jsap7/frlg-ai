@@ -164,7 +164,12 @@ static void startBot(Fleet *f, Run *r) {
     readDex(r->fr, r->owned);
 }
 
-/* A new game for a run: its first from `from` (when given), every one after from its game's bedroom. */
+/* Oak's names for a boy in each game, one a slot (in threes, as the slots are). */
+static const char *NAMES[2][3] = {{"RED", "FIRE", "ASH"}, {"GREEN", "LEAF", "GARY"}};
+
+/* A new game for a run: its first from `from` (when given), every one after from power-on: its slot's name, and a trainer
+   of its own (the seed's low bits are the frames on the naming keyboard, which make the trainer ID; see frBootNewGame),
+   so a Pokémon traded between runs is another trainer's. The bedroom save if that fails. */
 static void newGame(Fleet *f, Run *r, int index) {
     if (r->rec.work && r->rec.game.end == STATS_PLAYING) { /* a game left unfinished: a new one was asked for */
         statsEnd(&r->rec, r->fr, &r->bot, STATS_ABANDONED);
@@ -173,8 +178,9 @@ static void newGame(Fleet *f, Run *r, int index) {
     bool first = !r->attempt;
     char bedroom[256];
     snprintf(bedroom, sizeof bedroom, "%s/bedroom.state", GAMES[r->game].states);
-    frLoadState(r->fr, first && f->from[0] ? f->from : bedroom);
     r->seed = arc4random();
+    if (first && f->from[0]) frLoadState(r->fr, f->from);
+    else if (!frBootNewGame(r->fr, 60 * 60 * 15, r->seed % 1024, NAMES[r->game][index % 3], NULL, NULL)) frLoadState(r->fr, bedroom);
     frSeed(r->fr, r->seed);
     FRState s;
     frState(r->fr, &s);
