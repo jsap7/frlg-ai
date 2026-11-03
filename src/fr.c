@@ -840,6 +840,7 @@ bool frBattle(FR *fr, FRBattle *b) {
     return b->active;
 }
 
+bool frBattlerSeeded(FR *fr, int battler) { return frRead(fr, frSym(fr, "gStatuses3") + 4 * battler, 4) & 4; } /* STATUS3_LEECHSEED */
 uint32_t frBattlerStatus(FR *fr, int battler) { return frRead(fr, fr->battleMons + 0x58 * battler + 0x4C, 4); }
 
 /* Learning a move in battle: gMoveToLearn, and who's learning it (gBattleStruct->expGetterMonId, at 16). */

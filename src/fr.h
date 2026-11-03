@@ -249,6 +249,7 @@ int frPartyCursor(FR *fr); /* while the party screen is open: the highlighted sl
 int frEncounterType(FR *fr, int group, int num, int x, int y); /* where wild Pokémon turn up, by the tile's metatile
                                                                   (as the ROM lays it out): 1 land (tall grass, a cave's
                                                                   floor), 2 water, 0 none */
+bool frBattlerSeeded(FR *fr, int battler);    /* Leech Seed's on it */
 uint32_t frBattlerStatus(FR *fr, int battler); /* its status: sleep turns left in bits 0-2, then poison, burn, freeze,
                                                   paralysis, bad poison (bits 3-7) */
 

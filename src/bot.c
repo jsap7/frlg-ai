@@ -382,6 +382,39 @@ static int bestBall(Bot *b, FR *fr) {
     return b->balls[2];
 }
 
+/* A move that does no damage but wins the fight: sleep (the foe loses turns), paralysis (a faster one goes after, and a
+   quarter of its turns), Leech Seed and poison (HP every turn). Worth a turn only in a fight that'll go on: 3 or more of
+   its best hits (4 for poison), or one being caught (asleep or paralyzed, the ball's odds go up). Twice per foe at most:
+   one can miss, and an ability (Insomnia, Limber, Immunity) can make it never work. The best first: sleep, paralysis,
+   Leech Seed, poison. Bulbasaur's Leech Seed, Sleep Powder and PoisonPowder went unused while it Tackled its way along. */
+static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe, double best, bool catching) {
+    static const char *SLEEP[] = {"SPORE", "SLEEP POWDER", "LOVELY KISS", "HYPNOSIS", "SING", "GRASSWHISTLE"};
+    static const char *PARALYZE[] = {"THUNDER WAVE", "STUN SPORE", "GLARE"};
+    static const char *POISON[] = {"TOXIC", "POISONPOWDER", "POISON GAS"};
+    int key = foe->species << 8 | foe->level;
+    if (key != b->statusFoe) b->statusFoe = key, b->statusTries = 0;
+    if (b->statusTries >= 2 || me->hp <= 0 || foe->hp <= 0) return -1;
+    double turns = best > 0 ? ceil(foe->hp / best) : 99;
+    bool statused = frBattlerStatus(fr, 1) & 0xFF, seeded = frBattlerSeeded(fr, 1);
+    bool is[18] = {0};
+    is[foe->types[0] % 18] = is[foe->types[1] % 18] = true;
+    int pick = -1, rank = 9;
+    for (int i = 0; i < 4; i++) {
+        if (!me->moves[i] || !me->pp[i] || me->moves[i] == me->disabled || b->refused >> i & 1) continue;
+        const char *name = me->moveNames[i];
+        int r = 9;
+        for (int k = 0; k < 6; k++)
+            if (!strcmp(name, SLEEP[k]) && !statused && (turns >= 3 || catching)) r = 0;
+        for (int k = 0; k < 3; k++)
+            if (!strcmp(name, PARALYZE[k]) && !statused && !(k == 0 && is[TYPE_GROUND]) && ((turns >= 3 && foe->speed > me->speed) || catching)) r = 1;
+        if (!strcmp(name, "LEECH SEED") && !seeded && !is[TYPE_GRASS] && turns >= 3 && !catching) r = 2;
+        for (int k = 0; k < 3; k++)
+            if (!strcmp(name, POISON[k]) && !statused && !is[TYPE_POISON] && !is[TYPE_STEEL] && turns >= 4 && !catching) r = 3;
+        if (r < rank) rank = r, pick = i;
+    }
+    return pick;
+}
+
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
     frBattle(fr, &bt);
@@ -414,6 +447,8 @@ static int battle(Bot *b, FR *fr) {
         if (b->moveScore[i] > b->moveScore[b->bestMove]) b->bestMove = i;
     }
     double bestScore = b->moveScore[b->bestMove];
+    int hinder = statusMove(b, fr, me, foe, bestScore, false), bestPick = b->bestMove; /* (bestMove changes below to weaken one
+                                                                                     being caught: then it's that, not this) */
     if (me->name[0] && foe->name[0] && (foe->hp || bt.outcome)) snprintf(b->goal, sizeof b->goal, "%s: %s vs %s", bt.trainer ? "Battle" : "Wild battle", me->name, foe->name);
     if (foe->name[0] && bt.active) {
         char trainer[32] = "wild";
@@ -524,17 +559,25 @@ static int battle(Bot *b, FR *fr) {
         for (int i = 0; i < 4; i++)
             if (foe->moves[i] && strcmp(foe->moveNames[i], "TELEPORT")) flees = false;
         b->activity = BOT_CATCHING;
-        if (weaken < 0 || flees || foe->hp * 3 <= foe->maxHp || me->hp * 100 < me->maxHp * b->runAt) {
+        bool ready = weaken < 0 || foe->hp * 3 <= foe->maxHp; /* weakened as far as it goes */
+        int calm = ready && !flees && me->hp * 100 >= me->maxHp * b->runAt ? statusMove(b, fr, me, foe, bestScore, true) : -1;
+        if (calm >= 0) { /* asleep the ball's odds double, paralyzed half again */
+            b->bestMove = calm;
+            snprintf(b->goal, sizeof b->goal, "Catch %s: %s first", foe->name, me->moveNames[calm]);
+            because(b, "A ball's odds are better on one that's asleep or can't move");
+            if (bt.phase == FR_CHOOSE_MOVE && bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
+        } else if (ready || flees || me->hp * 100 < me->maxHp * b->runAt) {
             b->throwing = true;
             because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
             if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
             if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
             return press(b, FR_B, 4, 8, "B");
+        } else {
+            b->bestMove = weaken;
+            snprintf(b->goal, sizeof b->goal, "Catch %s: weaken it first", foe->name);
+            because(b, "Balls work better at low HP: %s won't knock it out", me->moveNames[weaken]);
         }
-        b->bestMove = weaken;
-        snprintf(b->goal, sizeof b->goal, "Catch %s: weaken it first", foe->name);
-        because(b, "Balls work better at low HP: %s won't knock it out", me->moveNames[weaken]);
     }
     /* On the way somewhere, a wild battle only costs HP and PP: run (catching a new one aside). Unless it's slower than
        the foe (then running can fail turn after turn, each one a free hit: two new games' Lv 5 starters went down to
@@ -638,6 +681,11 @@ static int battle(Bot *b, FR *fr) {
     }
     if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 0, "FIGHT");
     if (bt.phase == FR_CHOOSE_MOVE) {
+        if (hinder >= 0 && b->bestMove == bestPick) { /* fighting on: a status move first, if one's worth the turn */
+            b->bestMove = hinder;
+            because(b, "%s first: the fight will go on, and it turns it", me->moveNames[hinder]);
+            if (bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
+        }
         if (bt.moveCursor == b->bestMove) b->moveTried = b->bestMove;
         return pickInGrid(b, bt.moveCursor, b->bestMove, me->moveNames[b->bestMove]);
     }
