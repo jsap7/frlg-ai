@@ -86,7 +86,7 @@ catch-now-or-defer rule above; hunting where the odds are best; fishing with the
 
 **E. Link trading.** Two runs' emulators joined by mGBA's link-cable support (`third_party/mgba` `GBASIOLockstep`), both
 bots walking into the Cable Club and trading what the planner picks, then unlinking. Starts as a standalone prototype
-(two saves, one scripted trade) before the fleet uses it.
+(two saves, one scripted trade) before the fleet uses it. The prototype works: see Trading below.
 
 **Later:** in-game saving and soft resets (the bot has never saved in-game); the post-game (Sevii story, breeding,
 Cerulean Cave, the roaming beast, the bank, shiny hunting).
@@ -144,6 +144,92 @@ Pokémon it doesn't want are run from; any it meets that isn't caught yet is sti
 **Not done yet** (the plan names these, the bot doesn't do them): gifts outside the story (Eevee, the Magikarp
 salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breeding, link trades. The `team` argument
 is for track C: species the team wants are caught now even when rare (`dexNow` passes none yet).
+
+## Trading
+
+Real link-cable trades between a FireRed and a LeafGreen game work, emulated end to end, Cable Club and all.
+
+**What there is.**
+- `src/link.c` (`link.h`): `linkOpen(leader, follower)`, `linkRun(link, leaderKeys, followerKeys, frames)`,
+  `linkClose`. Two cores joined by mGBA's `GBASIOLockstep`, stepped together on the caller's thread, no sockets or
+  frontend. mGBA's lockstep expects a thread per core and a frontend that parks one while it waits for the other;
+  `link.c` has the Qt frontend's callbacks with "park the thread" as "don't run that core", and runs whichever is
+  behind. Deterministic: the same saves and presses give byte-identical results. `fr.c` only gained `frCore()`. The
+  lockstep structs change shape without `NDEBUG` (libmgba is a release build), so `link.c` defines it.
+- `tools/trade.c`: `tools/bin/trade leader.state follower.state slot slot leader-out.state follower-out.state`. Works out
+  which game each save is (the ROM that takes it), walks each alone to the Direct Corner on a Pokémon Center's 2F, plugs
+  in, and drives both through the Cable Club. Logs each game's screen as it changes, checks species, original trainer
+  and Pokédex, and saves both. `trade show` prints parties and their trainers; `trade reload` powers a save off and on
+  and continues from the cartridge's own save.
+- Tried on the runs' saves of 3 November, put on a 2F with `warpto`:
+  - run 3 (FR) Kadabra for run 6 (LG) Haunter: LeafGreen gets Alakazam and FireRed Gengar, each with the other's
+    trainer ID; Pokédexes 69 → 70 and 60 → 61.
+  - the other way round, LeafGreen leading: Graveler for Kadabra, Golem in FireRed (69 → 71, Graveler and Golem both
+    new) and Alakazam in LeafGreen.
+  - run 1 (FR) Haunter for run 6 after its first trade, Graveler: Gengar in LeafGreen, Golem in FireRed.
+  - After each, `trade reload` finds the new party in the cartridge's save, and the bot plays on from the results: run 1
+    back to Silph Co's story, the Rocket Hideout's grunts, Route 9 and a catch; run 6 hunting and catching in the
+    Pokémon Mansion. (Run 3's bot only waits outside the League, as its live save does too.)
+
+**The sequence**, as the driver goes through it on each side, from the game's own state:
+1. To (10, 4) on the 2F (every Pokémon Center's 2F has the same layout; the Direct Corner's attendant stands at
+   (10, 2), across the counter), face up, A. A first visit plays a tutorial first; B gets through it.
+2. Her script: the check for a wireless adapter fails cleanly over the lockstep, so she offers TRADE CENTER /
+   COLOSSEUM / CANCEL; then the game is saved (YES) and "Please wait".
+3. The linkup (`Task_Linkup*`): the leader (player 1, the master) confirms with A, twice; the follower waits. Both are
+   walked into the Trade Center.
+4. The room is a linked overworld. Each walks to its chair (the leader's at (4, 5), the follower's at (7, 5)); the trade
+   menu opens once both are seated.
+5. The trade menu (`sTradeMenu`: the cursor at 0x35, the spots shown at 0x38, what it's waiting for at 0x6F): the
+   cursor to the slot by the ROM's own cursor table (`sCursorMoveDestinations`), A, TRADE, YES to "Is this trade okay?".
+6. The animation, any trade evolution (A for its messages, never B; a fifth move: no, then stop learning it), the link
+   save, back to the menu.
+7. CANCEL, YES on both. Back in the room the leader walks out the door (a south arrow) and says YES to ending the link,
+   which puts both out on their 2F, past the attendant's TRAINER CARD message. Done when both are free there and
+   `VAR_CABLE_CLUB_STATE` (0x406F) is 0 again.
+
+**Timing.** The linked part is about 8,000 frames, 2 min 13 s of game time: the attendant and saving ~1,000, the linkup
+~650, the room and the seats ~600, choosing ~300, the animation ~1,900, an evolution ~1,450, the link save ~900, leaving
+~1,200. One thread runs both: 11 s on the M3 Pro, about 12x real time for the pair. Walking to the counter is the bots'.
+
+**How the fleet would use it.**
+1. The planner (D) picks a trade: two free runs, a Pokémon from each, and why.
+2. Each run's bot gets a trade goal: the Pokémon into the party (it has the PC code), the nearest Pokémon Center, up to
+   the 2F (its stairs need to be in `world.c`'s graph; the bot already walks out of one), stand at (10, 4) facing up,
+   then idle and say it's ready.
+3. With both ready, the fleet pauses both threads between frames, savestates both, and the leader's thread runs the
+   pair: `linkOpen`, the trade driver for both until they're done or time's up, `linkClose`. The follower's thread
+   sleeps. Then each goes back to its own bot, which re-reads the party.
+4. On a failure (a timeout, `CB2_LinkError`, `linkRun` returning false): restore both savestates, mark the trade failed,
+   carry on. Nothing needs undoing by hand.
+5. The driver moves from `tools/trade.c` into a `src/trade.c`: a step per side like `botStep`, a pair runner, a result.
+   `bot.c` doesn't run while the cable's in.
+
+**What can go wrong.**
+- Anything stepping a linked game but `linkRun` (`frRun`, `frTap`) runs it past a transfer without its partner: a link
+  error only a reset clears. Load savestates before `linkOpen`, never while linked.
+- `frFrames` doesn't count linked frames (`link.c` runs the cores itself). The fleet redraws a run's screen when
+  `frFrames` moves and the bot's timers use it, so fleet integration needs `fr.c` to count them, or the viewer freezes
+  for the trade's two minutes.
+- Saving in-game: entering the Cable Club saves the game, and so does each trade, the runs' first in-game saves.
+  Savestates carry the cartridge's save, so resuming works as before.
+- Obedience: a traded Pokémon (another trainer's ID and name) obeys up to level 10; 30 with 2 badges, 50 with 4, 70 with
+  6, any with 8. The bot knows nothing of disobedience, so the planner shouldn't send one over the receiver's cap if it's
+  to fight. Traded Pokémon get 1.5x EXP.
+- Every run is the same trainer: every FireRed run is AA with ID 52750, every LeafGreen run AA with 52812 (each new game
+  is booted with the same presses). A FireRed-to-FireRed trade would hand over a Pokémon the game takes for the
+  receiver's own: no obedience cap, no EXP boost, nothing to show it was traded. For the restart, vary the frames before
+  NEW GAME (and the name) by slot so each run is its own trainer.
+- An Everstone stops a trade evolution, and held items go with the Pokémon. Before the National Pokédex, trade
+  evolutions past Mew (Steelix, Scizor...) are called off and Pokémon past Mew can't be traded at all.
+- The attendant won't link without the Pokédex and two Pokémon in the party, or with a Bad Egg or an Enigma Berry; the
+  game won't trade away the last one able to fight.
+- Party only: a trade offers the party's six. Several trades a visit work (the menu comes back after each; the prototype
+  cancels after one), but fetching from the PC means leaving the room: ~3,000 frames and two saves a round trip. The
+  bank will want up to five a visit.
+- A trade evolution wanting a fifth move is told no and keeps its four; the bot's `teamForget` could choose instead.
+- Pairs only: the Trade Center seats two. Links are independent of each other, so two pairs could trade at once on two
+  threads; untried.
 
 ## Facts worth knowing
 
