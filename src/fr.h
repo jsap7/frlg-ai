@@ -163,10 +163,10 @@ typedef struct {
 } FRShop;
 int frShop(FR *fr, FRShop *shop); /* the phase */
 
-/* Fishing, from the field task the rod starts: its step, -1 when not fishing. The dots come and go (any button then
-   reels in nothing) until FR_FISH_BITE, "Oh! A bite!", which wants A within a few frames; 9 on is the end of it (on the
-   hook, or a message that it got away). */
-enum { FR_FISH_DOTS = 4, FR_FISH_BITE = 7, FR_FISH_HOOKED = 9 };
+/* Fishing, from the field task the rod starts: its step, -1 when not fishing. While FR_FISH_DOTS come and go, A reels in
+   nothing. Then one cast in two has a bite, which goes straight on to FR_FISH_HOOKED and the battle (no timing to it,
+   as traced: nothing ever got away); otherwise 14 and 15 put the rod away, A closing the message. */
+enum { FR_FISH_DOTS = 4, FR_FISH_HOOKED = 9 };
 int frFishing(FR *fr);
 
 /* The Pokédex, by national number (the same as the species number for the first 251). */

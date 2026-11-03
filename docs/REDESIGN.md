@@ -152,3 +152,11 @@ is for track C: species the team wants are caught now even when rare (`dexNow` p
   runs at 1x.
 - The emulator is deterministic from a save: the same inputs give the same game. Vary the frames before an action to
   get different luck.
+- Fishing (the `Task_Fishing` field task, `frFishing`): one cast in two gets a bite, and a bite goes straight on to the
+  battle; there's no "Oh! A bite!" timing to hit in these games (traced over 40k frames: nothing ever got away). A
+  button while the dots show reels in nothing.
+- The ROM's own data, read by `tools/dex`: the Game Corner's prizes differ by game (FireRed: Abra 180, Clefairy 500,
+  Dratini 2800, Scyther 5500, Porygon 9999 coins; LeafGreen: Abra 120, Clefairy 750, Pinsir 2500, Dratini 4600, Porygon
+  6500), and so do the in-game trades: each asks for what's common in its own game (FireRed's Lickitung for a Golduck,
+  LeafGreen's for a Slowbro; the Nidoran trades go opposite ways). Route 21 South's grass table is never used (no grass
+  there).

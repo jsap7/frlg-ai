@@ -439,19 +439,18 @@ static void family(Weigh *x, int s, bool breed) {
     for (int i = 0; i < t->count; i++) {
         const DexSource *e = &t->sources[i];
         if (e->how != DEX_EVOLVE || e->species != s) continue;
+        /* One in hand evolves into one thing (Eevee): those in hand, then a once-only one (the gift), go to the first of
+           what it becomes that's still to catch */
+        int before = 0, held = now->held[e->from];
+        for (int k = 0; k < t->count; k++)
+            before += t->sources[k].how == DEX_EVOLVE && t->sources[k].from == e->from && t->sources[k].species < s && t->sources[k].species <= DEX_KANTO &&
+                      !now->owned[t->sources[k].species];
+        const Way *another = &x->best[e->from];
         Way w = {0};
-        if (now->held[e->from]) w = (Way){true, false, false, DEX_EVOLVE, -1, 0, e->from, e->param, e->method, 0, 0, 0};
-        else if (x->best[e->from].ok && x->best[e->from].how != DEX_BREED) w = x->best[e->from], w.how = DEX_EVOLVE, w.from = e->from, w.param = e->param, w.method = e->method;
+        if (before < held) w = (Way){true, false, false, DEX_EVOLVE, -1, 0, e->from, e->param, e->method, 0, 0, 0};
+        else if (another->ok && another->how != DEX_BREED && (!another->once || before < held + 1))
+            w = *another, w.how = DEX_EVOLVE, w.from = e->from, w.param = e->param, w.method = e->method;
         if (!w.ok) continue;
-        /* a once-only one (Eevee) evolves into one thing: the first of its family not caught gets it */
-        if (w.once || (now->held[e->from] == 1 && !x->best[e->from].ok)) {
-            bool first = true;
-            for (int k = 0; k < t->count; k++)
-                if (t->sources[k].how == DEX_EVOLVE && t->sources[k].from == e->from && t->sources[k].species < s && t->sources[k].species <= DEX_KANTO &&
-                    !now->owned[t->sources[k].species])
-                    first = false;
-            if (!first) continue;
-        }
         w.need |= e->need & ~now->open;
         evolveStep(e, &w);
         if (better(&w, &x->best[s])) x->best[s] = w;

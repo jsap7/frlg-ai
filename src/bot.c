@@ -1319,11 +1319,10 @@ static int decide(Bot *b, FR *fr) {
         return teachMenus(b, fr, &s, &mu, STORY[b->teachStep].item, STORY[b->teachStep].move);
     }
     int fish = frFishing(fr);
-    if (fish >= 0) { /* the line's out: A at the bite and through what follows; nothing while the dots come (A then reels in
-                        nothing) */
+    if (fish >= 0) { /* the line's out: nothing while the dots come (A then reels in nothing), A through what follows */
         b->fishing = false, b->activity = BOT_HUNT;
-        snprintf(b->goal, sizeof b->goal, fish == FR_FISH_BITE ? "A bite! Reel it in" : "Fishing with the %s", dexHowName(b->huntHow));
-        if (fish == FR_FISH_BITE || fish >= FR_FISH_HOOKED) return press(b, FR_A, 2, 2, "A");
+        snprintf(b->goal, sizeof b->goal, fish >= FR_FISH_HOOKED ? "Fishing: reel it in" : "Fishing with the %s", dexHowName(b->huntHow));
+        if (fish >= FR_FISH_HOOKED) return press(b, FR_A, 2, 2, "A");
         return press(b, 0, 0, 1, "-");
     }
     if (b->fishing && frFrames(fr) - b->fishingAt > 600) b->fishing = false; /* the menus never got there: from the field again */
