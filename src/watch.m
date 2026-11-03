@@ -258,9 +258,9 @@ static void status(const RunView *v, BOOL card, NSString **label, unsigned *colo
         else *label = @"WILD BATTLE";
     } else {
         static NSString *labels[] = {@"STORY", @"TRAVELING", @"HUNTING", @"TRAINING", @"HEALING", @"SHOPPING", @"TO THE GYM", @"BATTLE", @"CATCHING", @"CUTSCENE",
-                                     @"EVOLVING", @"ITEM", @"TRAINER", @"TEAM", @"TRADING"};
-        static const unsigned colors[] = {SOFT, BLUE, CYAN, AMBER, GREEN, GREEN, FLAME, FLAME, CYAN, SOFT, VIOLET, CYAN, FLAME, VIOLET, GOLD};
-        int a = b->activity >= 0 && b->activity <= BOT_TRADE ? b->activity : BOT_TRAVEL;
+                                     @"EVOLVING", @"ITEM", @"TRAINER", @"TEAM", @"TRADING", @"TRADING"};
+        static const unsigned colors[] = {SOFT, BLUE, CYAN, AMBER, GREEN, GREEN, FLAME, FLAME, CYAN, SOFT, VIOLET, CYAN, FLAME, VIOLET, GOLD, GOLD};
+        int a = b->activity >= 0 && b->activity <= BOT_TRADE_WAIT ? b->activity : BOT_TRAVEL;
         *label = labels[a], *color = colors[a];
     }
 }
@@ -283,9 +283,9 @@ static NSString *titled(const char *s) { /* the game's capitals as a name: "POK�
 }
 /* The bot's activities as the stats pages fold them: gyms, cutscenes and evolving count as the story, items as travel,
    catching as hunting, trainers as battles. */
-static const struct { const char *name; unsigned color; } ACTS[8] = {
+static const struct { const char *name; unsigned color; } ACTS[9] = {
     {"Story", 0xC9D1DC}, {"Travel", 0x7C8390}, {"Hunt", 0x46C8FF}, {"Train", 0xFFC23D}, {"Heal", 0x3DDC84}, {"Shop", 0x7FDCA2}, {"Team", 0xB794FF},
-    {"Battle", 0xFF5A36}};
+    {"Battle", 0xFF5A36}, {"Trade", 0xF5C56A}};
 static int actGroup(int activity) {
     switch (activity) {
     case BOT_TRAVEL: case BOT_ITEM: return 1;
@@ -295,6 +295,7 @@ static int actGroup(int activity) {
     case BOT_SHOP: return 5;
     case BOT_TEAM: return 6;
     case BOT_BATTLE: case BOT_TRAINER: return 7;
+    case BOT_TRADE: case BOT_TRADE_WAIT: return 8;
     default: return 0;
     }
 }
@@ -2825,19 +2826,19 @@ static NSArray<NSString *> *planStops(const Bot *b) {
 
 /* A bar of the bot's time by activity, with its key; returns where it ends. */
 - (CGFloat)activityBar:(const uint32_t *)frames x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w {
-    double sum[8] = {0}, total = 0;
+    double sum[9] = {0}, total = 0;
     for (int a = 0; a < STATS_ACTIVITIES; a++) sum[actGroup(a)] += frames[a], total += frames[a];
     if (total <= 0) {
         text(@"Nothing timed yet.", sans(12, 400), TEXT3, 0, x, y, 0);
         return y + lineOf(sans(12, 400));
     }
     int shown = 0;
-    for (int g = 0; g < 8; g++) shown += sum[g] > 0;
+    for (int g = 0; g < 9; g++) shown += sum[g] > 0;
     if (!measuring) {
         [NSGraphicsContext saveGraphicsState];
         [[NSBezierPath bezierPathWithRoundedRect:TL(x, y, w, 14) xRadius:5 yRadius:5] addClip];
         CGFloat bx = x, room = w - 2 * (shown - 1);
-        for (int g = 0; g < 8; g++) {
+        for (int g = 0; g < 9; g++) {
             if (sum[g] <= 0) continue;
             CGFloat bw = room * sum[g] / total;
             fill(TL(bx, y, bw, 14), ACTS[g].color, 1, 0);
@@ -2848,7 +2849,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     y += 14 + 6;
     NSFont *kf = sans(12, 400);
     CGFloat kx = x;
-    for (int g = 0; g < 8; g++) {
+    for (int g = 0; g < 9; g++) {
         NSString *label = [NSString stringWithFormat:@" %s %.0f%%", ACTS[g].name, 100 * sum[g] / total];
         CGFloat iw = widthOf(@"■", kf, 0) + widthOf(label, kf, 0);
         if (kx + iw > x + w) kx = x, y += lineOf(kf) + 4;
@@ -3742,6 +3743,9 @@ static CGFloat tileRow(int n, NSString *const *labels, NSString *const *values, 
         NSMutableArray *rows = [NSMutableArray new];
         [rows addObject:@[@"Stalls repaired", [NSString stringWithFormat:@"%@ · %@ lost to them", number(g->stallTotal), hm(g->stallLost / 60)]]];
         [rows addObject:@[@"Heal trips", hours >= 0.5 ? [NSString stringWithFormat:@"%.1f an hour (%u visits in %@)", g->counters[15] / hours, g->counters[15], hm(g->play)] : @"—"]];
+        uint32_t traded = g->activity[BOT_TRADE], waited = g->activity[BOT_TRADE_WAIT];
+        if (traded || waited) /* (frames: 60 a second) */
+            [rows addObject:@[@"Trading", [NSString stringWithFormat:@"%@ to and at the Cable Club · %@ of it waiting for the other run", hm((traded + waited) / 60), hm(waited / 60)]]];
         if (now) [rows addObject:@[@"Lessons carried", [self lessonsOf:&v->bot]]];
         if (longest >= 0)
             [rows addObject:@[@"Longest stall", [NSString stringWithFormat:@"%@, %@: %@", [self placeTight:g->stalls[longest].map], hm(g->stalls[longest].lost / 60), @(g->stalls[longest].why)]]];

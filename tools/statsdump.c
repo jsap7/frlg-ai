@@ -10,7 +10,8 @@
 static FR *fr;
 static const char *ENDS[] = {"playing", "blackout", "champion", "abandoned"};
 static const char *GOT[] = {"wild", "static", "gift", "trade", "fossil", "evolved", "bred", "prize"};
-static const char *ACTIVITIES[] = {"story", "travel", "hunt", "train", "heal", "shop", "gym", "battle", "catching", "scene", "evolve", "item", "trainer", "team"};
+static const char *ACTIVITIES[] = {"story", "travel", "hunt", "train", "heal", "shop", "gym", "battle", "catching", "scene", "evolve", "item", "trainer", "team",
+                                   "trade", "trade-wait"};
 static const char *FIGHTS[] = {"gym", "rival", "elite four", "champion"};
 
 static const char *place(int map) {
@@ -173,7 +174,7 @@ static void full(const StatsGame *g) {
     printf("\nmaps (%d):", g->mapCount);
     for (int i = 0; i < g->mapCount; i++) printf(" %s %u s;", place(g->maps[i].map), g->maps[i].frames / 60);
     printf("\nactivity:");
-    for (int a = 0; a < 14; a++) printf(" %s %u s", ACTIVITIES[a], g->activity[a] / 60);
+    for (int a = 0; a < 16; a++) printf(" %s %u s", ACTIVITIES[a], g->activity[a] / 60);
     printf("\nstalls %u (lost %u s, longest without %u s, last at %u):\n", g->stallTotal, g->stallLost / 60, g->stallFree, g->lastStall);
     for (int i = 0; i < g->stallCount; i++)
         printf("  %s on %s (%d, %d), kind %d, lost %u s: %s\n", at(g->stalls[i].at), place(g->stalls[i].map), g->stalls[i].x, g->stalls[i].y, g->stalls[i].kind,
