@@ -3,6 +3,7 @@
 // it plays in short stretches. Up to 60 times a second its snapshot is rebuilt off to the side and swapped in under the
 // lock; the map and the frontier, the costly parts, only for the run the window has open.
 #include "fleet.h"
+#include "trade.h"
 #include "world.h"
 #include "wire.h"
 #include <fcntl.h>
@@ -23,6 +24,21 @@
 
 typedef struct Fleet Fleet;
 enum { STEADY = 30 }; /* snapshots in a row (about a second) a new badge or catch must read the same for before it counts */
+
+/* What a run could trade (see match), as its own thread last saw it: */
+typedef struct {
+    bool open;     /* free to be lined up: playing, a Pokédex and two in the party, not in the League's rooms or the Safari Zone */
+    bool national; /* the National Pokédex: Pokémon past Mew can go */
+    int count;
+    struct {
+        int species, into;      /* national numbers; into: what trading it evolves it into (0: nothing, or it holds an Everstone) */
+        uint32_t personality;   /* who it is */
+        bool fit;               /* it can go: not an egg, and not the party's last one able to fight */
+    } party[6];
+    bool owned[DEX_KANTO + 1];
+    bool wants[DEX_KANTO + 1];  /* ...and what its Pokédex plan says to get by trading, now */
+} Card;
+
 typedef struct {
     Fleet *fleet;
     int index;
@@ -47,6 +63,10 @@ typedef struct {
     RunView view, next; /* view: the published snapshot (under the lock); next: the one being built */
     uint32_t screen[240 * 160]; /* the latest frame, published more often than the rest (under the lock) */
     long screenFrames;
+    Card card;          /* what it could trade (under the lock) */
+    double cardAt;
+    double tradeAfter;  /* no trade for it before then (one was called off; under the lock) */
+    long tradeSince;    /* its frames when its part in one began: 20 game minutes to get to a Cable Club */
 } Run;
 
 typedef struct { /* a fleet on another Mac, as seen from here */
@@ -87,7 +107,16 @@ struct Fleet {
     double recordsAt;
     double started;
     volatile bool stopping;
+    struct {                     /* the trade lined up (see match), one at a time (under the lock) */
+        int state;               /* SWAP_OFF, SWAP_ON (the bots on their way), SWAP_LINKED (the leader's thread has both games) */
+        int run[2], slot[2];     /* the leader (the lower index) and the other, and the party slot each lends */
+        uint32_t personality[2]; /* ...who that is (a bot may reorder its party on the way) */
+        int species[2];
+        bool parked;             /* the other's at a Cable Club and its thread keeps off its game: the leader's to run */
+    } trade;
+    double tradeAt;              /* when one was last looked for */
 };
+enum { SWAP_OFF, SWAP_ON, SWAP_LINKED };
 
 static double now(void) {
     struct timespec t;
@@ -146,6 +175,20 @@ static int newId(Fleet *f) {
     return id;
 }
 
+/* The trade lined up, if this run's in it and it isn't linked yet: off, and neither tries another for a while (seconds). */
+static void callOff(Fleet *f, int index, const char *why, double wait) {
+    pthread_mutex_lock(&f->lock);
+    int a = f->trade.run[0], b = f->trade.run[1];
+    bool mine = f->trade.state == SWAP_ON && (a == index || b == index);
+    if (mine) {
+        f->trade.state = SWAP_OFF, f->trade.parked = false;
+        f->runs[a].tradeAfter = f->runs[b].tradeAfter = now() + wait;
+        f->runs[a].card.open = f->runs[b].card.open = false;
+    }
+    pthread_mutex_unlock(&f->lock);
+    if (mine) printf("Trade between runs %d and %d called off (run %d: %s)\n", a + 1, b + 1, index + 1, why);
+}
+
 /* A fresh bot for the game a run has loaded, knowing the lessons so far. */
 static void startBot(Fleet *f, Run *r) {
     FRState s;
@@ -164,8 +207,14 @@ static void startBot(Fleet *f, Run *r) {
     readDex(r->fr, r->owned);
 }
 
-/* A new game for a run: its first from `from` (when given), every one after from its game's bedroom. */
+/* Oak's names for a boy in each game, one a slot (in threes, as the slots are). */
+static const char *NAMES[2][3] = {{"RED", "FIRE", "ASH"}, {"GREEN", "LEAF", "GARY"}};
+
+/* A new game for a run: its first from `from` (when given), every one after from power-on: its slot's name, and a trainer
+   of its own (the seed's low bits are the frames on the naming keyboard, which make the trainer ID; see frBootNewGame),
+   so a Pokémon traded between runs is another trainer's. The bedroom save if that fails. */
 static void newGame(Fleet *f, Run *r, int index) {
+    callOff(f, index, "a new game", 60);
     if (r->rec.work && r->rec.game.end == STATS_PLAYING) { /* a game left unfinished: a new one was asked for */
         statsEnd(&r->rec, r->fr, &r->bot, STATS_ABANDONED);
         keep(f, &r->rec.game);
@@ -173,8 +222,9 @@ static void newGame(Fleet *f, Run *r, int index) {
     bool first = !r->attempt;
     char bedroom[256];
     snprintf(bedroom, sizeof bedroom, "%s/bedroom.state", GAMES[r->game].states);
-    frLoadState(r->fr, first && f->from[0] ? f->from : bedroom);
     r->seed = arc4random();
+    if (first && f->from[0]) frLoadState(r->fr, f->from);
+    else if (!frBootNewGame(r->fr, 60 * 60 * 15, r->seed % 1024, NAMES[r->game][index % 3], NULL, NULL)) frLoadState(r->fr, bedroom);
     frSeed(r->fr, r->seed);
     FRState s;
     frState(r->fr, &s);
@@ -365,7 +415,7 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         FRState s;
         frState(r->fr, &s);
         char path[256];
-        snprintf(path, sizeof path, "states/fleet/stuck-%02d-%d-%d.state", index + 1, r->attempt, r->bot.stuck);
+        snprintf(path, sizeof path, "%s/stuck-%02d-%d-%d.state", f->saves[0] ? f->saves : "states/fleet", index + 1, r->attempt, r->bot.stuck);
         frSaveState(r->fr, path);
         printf("Run %d (%s, %s) stuck on %s (%d, %d): %s; saved %s\n", index + 1, GAMES[r->game].name, botStarterName(r->starter),
                frMapLabel(r->fr, s.mapGroup, s.mapNum), s.x, s.y, r->bot.stuckWhy, path);
@@ -394,6 +444,265 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         statsSettle(&r->rec, r->fr);
         keep(f, &r->rec.game); /* ended: a blackout's record is final; the Champion's goes on (post-game) */
     }
+}
+
+/* Frames due since the last stretch: 60 a second times the speed, caught up after a pause (but not all at once); flat
+   out, short stretches, so snapshots keep coming. */
+static int due(Fleet *f, double *last, double *owed) {
+    double t = now();
+    int frames;
+    if (f->speed == 0) frames = 30;
+    else {
+        *owed += (t - *last) * 60 * f->speed;
+        frames = *owed > 600 ? 600 : (int)*owed;
+        *owed -= frames;
+        if (*owed > 600) *owed = 0; /* fell behind: don't try to catch up all at once */
+    }
+    *last = t;
+    return frames;
+}
+
+/* Trades (see fleet.h). */
+
+/* A run's card, from its own game, every few seconds. */
+static void card(Fleet *f, Run *r) {
+    static _Thread_local Card c;
+    memset(&c, 0, sizeof c);
+    FR *fr = r->fr;
+    FRState s;
+    frState(fr, &s);
+    const DexTable *table = dexTable(fr);
+    int everstone = frItemId(fr, "EVERSTONE"), standing = 0;
+    for (int i = 0; i < s.partyCount; i++) standing += s.party[i].hp > 0;
+    const char *label = frMapLabel(fr, s.mapGroup, s.mapNum);
+    c.open = !r->ended && !r->bot.done && s.partyCount >= 2 && frFlag(fr, FR_FLAG_GOT_POKEDEX) && strncmp(label, "PokemonLeague_", 14) &&
+             !strstr(label, "SafariZone"); /* (no Cable Club from the Elite Four's rooms; leaving the Safari Zone ends it) */
+    c.national = frFlag(fr, 0x840); /* FLAG_SYS_NATIONAL_DEX */
+    for (int i = 0; i < s.partyCount; i++) {
+        FRMonData d;
+        if (!frPartyData(fr, i, &d)) continue;
+        c.count = i + 1;
+        c.party[i].species = frNational(fr, d.speciesId), c.party[i].personality = d.personality;
+        c.party[i].fit = !d.egg && standing - (s.party[i].hp > 0) > 0;
+        for (int k = 0; k < table->count && d.item != everstone; k++) /* a trade evolution (method 5: no item needed) */
+            if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species)
+                c.party[i].into = table->sources[k].species;
+    }
+    const DexPlan *plan = &r->bot.dex; /* (the bot keeps it current) */
+    for (int n = 1; n <= DEX_KANTO; n++) {
+        const DexEntry *e = &plan->e[n];
+        c.owned[n] = frOwned(fr, n);
+        c.wants[n] = e->action == DEX_GET && (e->how == DEX_VERSION || e->how == DEX_RUN || e->how == DEX_EVOLVE);
+        if (c.wants[n] && e->how == DEX_EVOLVE) { /* ...an evolution, only by trading */
+            c.wants[n] = false;
+            for (int k = 0; k < table->count; k++)
+                c.wants[n] |= table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].species == n && table->sources[k].from == e->from;
+        }
+    }
+    pthread_mutex_lock(&f->lock);
+    c.open &= r->tradeAfter <= now();
+    r->card = c;
+    pthread_mutex_unlock(&f->lock);
+}
+
+/* What one side gets out of a trade: these species, each once, if new to its Pokédex: 3 for one its plan wants by
+   trade (counted in *wanted), 1 for any other. */
+static int worth(const Card *c, const int species[3], int *wanted) {
+    int n = 0;
+    for (int k = 0; k < 3; k++) {
+        int s = species[k];
+        bool again = (k > 0 && s == species[0]) || (k > 1 && s == species[1]);
+        if (s > 0 && s <= DEX_KANTO && !c->owned[s] && !again) n += c->wants[s] ? 3 : 1, *wanted += c->wants[s];
+    }
+    return n;
+}
+
+/* Every 10 seconds, with none on: the best trade there is between two open runs. Each lends one of its party and gets it
+   back (so nothing's lost, nothing disobeys, no team's broken up). What it's worth: the species new to each Pokédex,
+   the plan's wants three times over; it takes at least one of those, so trades come from the plans. The rules: party
+   only, no eggs, never a party's last one able to fight, nothing past Mew unless both have the National Pokédex, and an
+   Everstone means no evolution. */
+static void match(Fleet *f) {
+    pthread_mutex_lock(&f->lock);
+    if (now() - f->tradeAt < 10 || f->trade.state != SWAP_OFF) return (void)pthread_mutex_unlock(&f->lock);
+    f->tradeAt = now();
+    int best = 0, pick[4] = {0};
+    for (int i = 0; i < f->count; i++)
+        for (int j = i + 1; j < f->count; j++) {
+            const Card *x = &f->runs[i].card, *y = &f->runs[j].card;
+            if (!x->open || !y->open) continue;
+            for (int a = 0; a < x->count; a++)
+                for (int b = 0; b < y->count; b++) {
+                    bool past = x->party[a].species > DEX_KANTO || y->party[b].species > DEX_KANTO;
+                    if (!x->party[a].fit || !y->party[b].fit || (past && !(x->national && y->national))) continue;
+                    /* x gets y's (and what it evolves into, at x) and its own back evolved; so does y */
+                    int wanted = 0, forX[3] = {y->party[b].species, y->party[b].into, x->party[a].into},
+                        forY[3] = {x->party[a].species, x->party[a].into, y->party[b].into};
+                    int score = worth(x, forX, &wanted) + worth(y, forY, &wanted);
+                    if (wanted && score > best) best = score, pick[0] = i, pick[1] = j, pick[2] = a, pick[3] = b;
+                }
+        }
+    int species[2] = {0};
+    if (best) {
+        const Card *x = &f->runs[pick[0]].card, *y = &f->runs[pick[1]].card;
+        species[0] = x->party[pick[2]].species, species[1] = y->party[pick[3]].species;
+        f->trade.state = SWAP_ON, f->trade.parked = false;
+        f->trade.run[0] = pick[0], f->trade.run[1] = pick[1], f->trade.slot[0] = pick[2], f->trade.slot[1] = pick[3];
+        f->trade.personality[0] = x->party[pick[2]].personality, f->trade.personality[1] = y->party[pick[3]].personality;
+        f->trade.species[0] = species[0], f->trade.species[1] = species[1];
+    }
+    pthread_mutex_unlock(&f->lock);
+    if (best) printf("Trade lined up: run %d's #%03d for run %d's #%03d (worth %d)\n", pick[0] + 1, species[0], pick[1] + 1, species[1], best);
+}
+
+/* Is its game with the leader of its trade (runPair)? Then its thread keeps off it. */
+static bool lentOut(Fleet *f, int index) {
+    pthread_mutex_lock(&f->lock);
+    bool lent = f->trade.state != SWAP_OFF && f->trade.run[1] == index && f->trade.parked;
+    pthread_mutex_unlock(&f->lock);
+    return lent;
+}
+
+/* A run's screen and what it's doing, from the thread running its trade (the rest of its snapshot waits: its map and
+   plans are its own thread's to read). */
+static void showTrade(Fleet *f, Run *r) {
+    FRState s;
+    frState(r->fr, &s);
+    pthread_mutex_lock(&f->lock);
+    memcpy(r->screen, frPixels(r->fr), sizeof r->screen);
+    memcpy(r->view.pixels, r->screen, sizeof r->screen);
+    r->screenFrames = r->view.frames = frFrames(r->fr);
+    r->view.state = s, r->view.haveMap = false;
+    r->view.bot.activity = r->bot.activity;
+    memcpy(r->view.bot.goal, r->bot.goal, sizeof r->bot.goal);
+    pthread_mutex_unlock(&f->lock);
+}
+
+/* The trade lined up, both games on this (the leader's) thread: saved as they are, linked and stepped at the fleet's
+   speed, their screens and goals kept current, and unlinked. Any failure, or the fleet stopping, loads the saves back. */
+static void runPair(Fleet *f) {
+    pthread_mutex_lock(&f->lock);
+    f->trade.state = SWAP_LINKED;
+    int index[2] = {f->trade.run[0], f->trade.run[1]}, slot[2] = {f->trade.slot[0], f->trade.slot[1]};
+    pthread_mutex_unlock(&f->lock);
+    Run *runs[2] = {&f->runs[index[0]], &f->runs[index[1]]};
+    char saved[2][600], names[2][13];
+    FRMonData sent[2];
+    uint8_t had[2][49] = {{0}}, seen[49];
+    const char *why = f->saves[0] ? NULL : "no saves folder to go back to";
+    for (int i = 0; i < 2 && !why; i++) {
+        snprintf(saved[i], sizeof saved[i], "%s/trade-%02d.state", f->saves, index[i] + 1);
+        if (!frSaveState(runs[i]->fr, saved[i]) || !frPartyData(runs[i]->fr, slot[i], &sent[i])) why = "couldn't save first";
+        frDexFlags(runs[i]->fr, had[i], seen);
+        snprintf(names[i], sizeof names[i], "%s", sent[i].nickname);
+        runs[i]->bot.activity = BOT_TRADE;
+    }
+    Trade *x = why ? NULL : tradeOpen(runs[0]->fr, runs[1]->fr, slot[0], slot[1], 2);
+    double last = now(), owed = 0, shown = 0;
+    int state = x ? TRADE_GOING : TRADE_FAILED;
+    while (state == TRADE_GOING) {
+        if (f->stopping) {
+            why = "the fleet stopped";
+            break;
+        }
+        if (f->paused) {
+            last = now();
+            usleep(10000);
+            continue;
+        }
+        int frames = due(f, &last, &owed);
+        for (int k = 0; k < frames && state == TRADE_GOING; k++) {
+            state = tradeRun(x, 1);
+            for (int i = 0; i < 2; i++) statsFrame(&runs[i]->rec, runs[i]->fr, &runs[i]->bot);
+        }
+        if (now() - shown > 1 / 30.0) {
+            for (int i = 0; i < 2; i++) {
+                snprintf(runs[i]->bot.goal, sizeof runs[i]->bot.goal, "Trading %s with run %d: %s", names[i], index[!i] + 1, tradeStage(x, i));
+                showTrade(f, runs[i]);
+            }
+            shown = now();
+        }
+        if (f->speed) usleep(4000);
+    }
+    char failed[96] = "";
+    if (!why && state != TRADE_DONE) why = strcpy(failed, tradeWhy(x)); /* (kept past tradeClose) */
+    long frames = x ? tradeFrames(x) : 0;
+    tradeClose(x);
+    for (int i = 0; i < 2; i++) {
+        Run *r = runs[i];
+        if (why && x) frLoadState(r->fr, saved[i]); /* (nothing to undo if it never linked) */
+        FRMonData back;
+        uint8_t owned[49];
+        frDexFlags(r->fr, owned, seen);
+        int fresh = 0, newest = 0;
+        for (int n = 0; n < 49 * 8; n++)
+            if (owned[n / 8] >> n % 8 & 1 && !(had[i][n / 8] >> n % 8 & 1)) fresh++, newest = n + 1;
+        if (!why && frPartyData(r->fr, slot[i], &back)) {
+            char into[13];
+            frSpeciesName(r->fr, back.speciesId, into);
+            if (back.speciesId != sent[i].speciesId)
+                event(f, index[i], EVENT_TRADE, frNational(r->fr, back.speciesId), "Traded with run %d: %s came back as %s, +%d in the Pokédex", index[!i] + 1,
+                      names[i], into, fresh);
+            else event(f, index[i], EVENT_TRADE, newest, "Traded with run %d: lent %s, +%d in the Pokédex", index[!i] + 1, names[i], fresh);
+        }
+        readDex(r->fr, r->owned); /* what the trade brought isn't a catch */
+        memset(r->ownedReads, 0, sizeof r->ownedReads);
+        r->savedAt = 0; /* saved straight away, traded or put back */
+        showTrade(f, r);
+    }
+    printf("Trade between runs %d and %d %s after %ld frames%s%s\n", index[0] + 1, index[1] + 1, why ? "failed" : "done", frames, why ? ": " : "", why ? why : "");
+    if (why && x && !f->stopping) event(f, index[0], EVENT_TRADE, 0, "Trade with run %d failed: %s", index[1] + 1, why);
+    botTraded(&runs[0]->bot, runs[0]->fr); /* (the other's own thread does its, when it's back) */
+    pthread_mutex_lock(&f->lock);
+    f->trade.state = SWAP_OFF, f->trade.parked = false;
+    for (int i = 0; i < 2; i++) runs[i]->card.open = false, runs[i]->tradeAfter = why ? now() + 1800 : 0;
+    pthread_mutex_unlock(&f->lock);
+}
+
+/* A run's part in the trade lined up, between stretches of play: its bot to a Cable Club (while what it lends is still
+   in its party), where the other parks and the leader runs the pair. True when its game isn't its own to play now. */
+static bool tradeTurn(Fleet *f, Run *r, int index) {
+    pthread_mutex_lock(&f->lock);
+    int side = f->trade.state == SWAP_OFF ? -1 : f->trade.run[0] == index ? 0 : f->trade.run[1] == index ? 1 : -1;
+    uint32_t who = side >= 0 ? f->trade.personality[side] : 0;
+    int other = side >= 0 ? f->trade.run[!side] : 0, mine = side >= 0 ? f->trade.species[side] : 0, theirs = side >= 0 ? f->trade.species[!side] : 0;
+    bool parked = f->trade.parked;
+    pthread_mutex_unlock(&f->lock);
+    if (side < 0) {
+        if (r->bot.trade) botTraded(&r->bot, r->fr); /* called off, or over */
+        return false;
+    }
+    if (!r->bot.trade) {
+        char a[13], b[13];
+        frSpeciesName(r->fr, mine, a), frSpeciesName(r->fr, theirs, b); /* (Kanto's: species and national numbers agree) */
+        char what[96];
+        snprintf(what, sizeof what, "Trade %s for run %d's %s, and back", a, other + 1, b);
+        botTrade(&r->bot, r->fr, what);
+        r->tradeSince = frFrames(r->fr);
+    }
+    int slot = -1;
+    FRState s;
+    frState(r->fr, &s);
+    for (int i = 0; i < s.partyCount; i++) {
+        FRMonData d;
+        if (frPartyData(r->fr, i, &d) && d.personality == who) slot = i;
+    }
+    bool gone = r->bot.tradeReady && slot < 0; /* (put in the PC since its card was made: a fresh look will do) */
+    const char *off = r->ended || r->bot.done ? "its game is over"
+                    : frFrames(r->fr) - r->tradeSince > 20 * 3600 ? "no Cable Club in 20 game minutes"
+                    : gone ? "what it lends isn't in its party" : NULL;
+    if (off) {
+        callOff(f, index, off, gone ? 60 : 1800);
+        botTraded(&r->bot, r->fr);
+        return false;
+    }
+    if (!r->bot.tradeReady) return false;
+    pthread_mutex_lock(&f->lock);
+    f->trade.slot[side] = slot;
+    if (side == 1) f->trade.parked = true; /* from here its thread keeps off its game */
+    pthread_mutex_unlock(&f->lock);
+    if (side == 0 && parked) runPair(f);
+    return side == 1 || parked;
 }
 
 /* The fleet's records, every 10 seconds, over every game kept and every run's own; one changing hands goes to the feed. */
@@ -425,6 +734,11 @@ static void *runLoop(void *arg) {
     double last = now(), owed = 0, published = 0;
     for (;;) {
         double t = now();
+        if (lentOut(f, index)) { /* its game's with its trade's leader (runPair) for now */
+            last = t;
+            usleep(10000);
+            continue;
+        }
         if (f->stopping) { /* save, and stop */
             saveRun(f, r, index);
             return NULL;
@@ -436,15 +750,11 @@ static void *runLoop(void *arg) {
             usleep(10000);
             continue;
         }
-        int frames;
-        if (f->speed == 0) frames = 30; /* flat out: short stretches, so snapshots keep coming */
-        else {
-            owed += (t - last) * 60 * f->speed;
-            frames = owed > 600 ? 600 : (int)owed;
-            owed -= frames;
-            if (owed > 600) owed = 0; /* fell behind: don't try to catch up all at once */
+        int frames = due(f, &last, &owed);
+        if (tradeTurn(f, r, index)) { /* parked for its trade, or back from running it */
+            last = now();
+            continue;
         }
-        last = t;
         if (frames) play(f, r, index, frames);
         if (frFrames(r->fr) != r->screenFrames) { /* every new frame's picture, for the window to show at the game's pace */
             pthread_mutex_lock(&f->lock);
@@ -453,6 +763,8 @@ static void *runLoop(void *arg) {
             pthread_mutex_unlock(&f->lock);
         }
         if (t - published > 1 / 30.0) publish(f, r, index), published = t; /* the rest, 30 times a second */
+        if (t - r->cardAt > 5) card(f, r), r->cardAt = t;
+        if (t - f->tradeAt > 10) match(f);
         if (t - f->recordsAt > 10) records(f);
         if (f->speed) usleep(4000);
     }

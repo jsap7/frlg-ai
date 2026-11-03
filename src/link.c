@@ -121,7 +121,7 @@ bool linkRun(Link *link, uint32_t leaderKeys, uint32_t followerKeys, int frames)
     for (;;) {
         bool need[2], awake[2] = {link->players[0].awake, link->players[1].awake};
         for (int i = 0; i < 2; i++) need[i] = (int32_t)(cores[i]->frameCounter(cores[i]) - until[i]) < 0;
-        if (!need[0] && !need[1]) return true;
+        if (!need[0] && !need[1]) return frRan(link->games[0], frames), frRan(link->games[1], frames), true;
         /* Whichever is behind, so neither gets far ahead. One that's done its frames still runs while the other waits
            on it. */
         int i;

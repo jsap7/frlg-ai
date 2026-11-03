@@ -31,18 +31,24 @@ here should assume the current runs' history carries over.
 - **Level cap:** no Pokémon above the next gym leader's top level + 2. Read the leaders' teams from the ROM (same in
   both games): Brock 16, Misty 23, Surge 26, Erika 31, Koga 45, Sabrina 45, Blaine 49, Giovanni 52. No cap after the
   8th badge. It's soft "within reason": never train past it; a level over from a fight that couldn't be avoided is
-  fine, and shown.
+  fine, and shown. The cap is a ceiling, not a target: the team trains until the plan says it's ready to win, with
+  the EXP spread so no one's carried, and goes in. Raising all six to the cap before every gym made the first badge
+  take 10 hours of play (practice run, fa234b6).
 - **Team:** inside the cap, the strongest balanced party it can field. No one or two carries; no Route 1 filler
   that's not genuinely among the best six.
 - **Blackouts** still end the game (the slot starts a new one). After the Hall of Fame the bot must not black out
   at all, and the bank never battles to that point.
 - **Lessons:** "+2 levels to every target per blackout" goes. Blackouts came from relying on one Pokémon's level;
   a lesson should say who beat it and what would have answered them.
+- **The League** isn't held back. After the 8th badge the run readies its team and goes in; losing there is a
+  blackout like any other, and its lesson is how later runs get good enough to beat the Champion ("blackouts are
+  all teaching moments").
 - **Pokédex:** the Kanto 150/151 first; all three generations get added to the fleet later.
 - **Catching during the story:** catch what's reasonable. Anything at 10% or lower that can be got later waits for the
   post-game. A 1% one that's the only way into its family is worth hunting, now or later.
 - **Post-game:** its own phase: the Sevii Islands, breeding (Four Island Day Care) is important, trades, shinies.
-- **Trades:** real link-cable trades between runs, emulated; any free FireRed/LeafGreen pair.
+- **Trades:** real link-cable trades between runs, emulated; any free FireRed/LeafGreen pair. During the story too,
+  not only after the League: a loan brings Kadabra, Machoke, Graveler and Haunter back evolved, for the team.
 - **The bank:** the first game to finish the story and the whole Pokédex (minus Mew, for now) becomes the bank and
   holds every species and every shiny. The fleet becomes five playing runs plus the bank.
 - **Soft resets** are allowed for legendaries and one-chance Pokémon, never to undo a lost battle.
@@ -88,8 +94,7 @@ catch-now-or-defer rule above; hunting where the odds are best; fishing with the
 "how it'll be got" for the stats and the viewer. A new module, `src/frontier.c`, the hunting parts of `src/bot.c`.
 
 **E. Link trading.** Two runs' emulators joined by mGBA's link-cable support (`third_party/mgba` `GBASIOLockstep`), both
-bots walking into the Cable Club and trading what the planner picks, then unlinking. Starts as a standalone prototype
-(two saves, one scripted trade) before the fleet uses it. The prototype works: see Trading below.
+bots walking into the Cable Club and trading what the planner picks, then unlinking. In the fleet now: see Trading below.
 
 **Later:** in-game saving and soft resets (the bot has never saved in-game); the post-game (Sevii story, breeding,
 Cerulean Cave, the roaming beast, the bank, shiny hunting).
@@ -129,7 +134,7 @@ other game's ROM from the folder). Every way to every species of the first two g
   a LeafGreen run (Hall of Fame)", "later: a Game Corner prize: 5500 coins (Hall of Fame)".
 
 Where to read it: every run's `Bot.dex` (so `RunView.bot.dex` over the wire; refreshed every couple of seconds of play),
-or `dexNow(fr)` / `dexPlan(fr, team, &plan)` on a run's thread. The deferred list is the `DEX_LATER` entries; "how
+or `dexNow(fr)` / `dexPlan(fr, team, &plan)` on a run's thread (`dexNow` plans with `dexTeam`'s). The deferred list is the `DEX_LATER` entries; "how
 it'll be got" is `text`, or `how`/`from`/`need` for grouping. For link trading: a run's `DEX_VERSION` entries are what
 it wants from the other game, `DEX_RUN` from another run of its own, and `DEX_EVOLVE` with `method` 5 a trade to evolve.
 
@@ -139,100 +144,119 @@ after the League counts as one time, so a Mewtwo of its own beats a trade). Priz
 Gifts, fossils and one-off battles count once. Breeding needs a Ditto, which then counts as needed.
 
 **Fishing.** The rods are story steps: the Old Rod after Lt. Surge, the Super Rod after Route 12's Snorlax, the Good Rod
-after Koga. Hunting weighs each area's grass, water (with Surf) and shore (with a rod held) by what the plan wants there
+after Koga. They're errands: one there's no way to from where the run is (the Indigo Plateau, with no Fly) is left for
+half an hour and the story goes on. Hunting weighs each area's grass, water (with Surf) and shore (with a rod held) by what the plan wants there
 (`Bot.huntHow`), keeping the old rule of hunting where the odds are within 2/3 of the best in reach. Fishing walks to
-ground beside water a rod reaches, faces it, uses the rod from the bag, and presses A at the bite (`frFishing`). Wild
+ground beside water a rod reaches, faces it (by the game's facing, `frFacing`), uses the rod from the bag, and presses A
+at the bite (`frFishing`). Wild
 Pokémon it doesn't want are run from; any it meets that isn't caught yet is still caught.
 
+**What the team wants** (`dexTeam`, from the bot's `teamWants`): for each Pokémon of the trainers ahead (the next
+leader, the rivals on the road there) that nothing in the party or the PC answers one on one at the cap (team.c's
+`teamAnswer`), the likeliest met of the wild ones open now, at or under the cap, that would. It's caught now, rare or not
+(`DEX_NEED`, "for the team: ..."). Grown to the cap, a party usually has an answer for everything up to the League (and
+at the League there's no cap, so it's judged as it stands), so this seldom fires; a lone Charmeleon before Misty asks
+for whatever answers Starmie.
+
 **Not done yet** (the plan names these, the bot doesn't do them): gifts outside the story (Eevee, the Magikarp
-salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breeding, link trades. The `team` argument
-is for track C: species the team wants are caught now even when rare (`dexNow` passes none yet).
+salesman), in-game trades, the Game Corner, stones, Rock Smash encounters, breeding. Link trades are in (see Trading).
 
 ## Trading
 
-Real link-cable trades between a FireRed and a LeafGreen game work, emulated end to end, Cable Club and all.
+Real link-cable trades between runs work in the fleet, emulated end to end, Cable Club and all. A run trades when its
+Pokédex plan says a trade is the way to a species now, and the plan leaves every trade for after the League (`dex.c`:
+"by trading it: another run, after the League"), so no run trades before it's the Champion.
 
-**What there is.**
-- `src/link.c` (`link.h`): `linkOpen(leader, follower)`, `linkRun(link, leaderKeys, followerKeys, frames)`,
-  `linkClose`. Two cores joined by mGBA's `GBASIOLockstep`, stepped together on the caller's thread, no sockets or
-  frontend. mGBA's lockstep expects a thread per core and a frontend that parks one while it waits for the other;
-  `link.c` has the Qt frontend's callbacks with "park the thread" as "don't run that core", and runs whichever is
-  behind. Deterministic: the same saves and presses give byte-identical results. `fr.c` only gained `frCore()`. The
-  lockstep structs change shape without `NDEBUG` (libmgba is a release build), so `link.c` defines it.
-- `tools/trade.c`: `tools/bin/trade leader.state follower.state slot slot leader-out.state follower-out.state`. Works out
-  which game each save is (the ROM that takes it), walks each alone to the Direct Corner on a Pokémon Center's 2F, plugs
-  in, and drives both through the Cable Club. Logs each game's screen as it changes, checks species, original trainer
-  and Pokédex, and saves both. `trade show` prints parties and their trainers; `trade reload` powers a save off and on
-  and continues from the cartridge's own save.
-- Tried on the runs' saves of 3 November, put on a 2F with `warpto`:
-  - run 3 (FR) Kadabra for run 6 (LG) Haunter: LeafGreen gets Alakazam and FireRed Gengar, each with the other's
-    trainer ID; Pokédexes 69 → 70 and 60 → 61.
-  - the other way round, LeafGreen leading: Graveler for Kadabra, Golem in FireRed (69 → 71, Graveler and Golem both
-    new) and Alakazam in LeafGreen.
-  - run 1 (FR) Haunter for run 6 after its first trade, Graveler: Gengar in LeafGreen, Golem in FireRed.
-  - After each, `trade reload` finds the new party in the cartridge's save, and the bot plays on from the results: run 1
-    back to Silph Co's story, the Rocket Hideout's grunts, Route 9 and a catch; run 6 hunting and catching in the
-    Pokémon Mansion. (Run 3's bot only waits outside the League, as its live save does too.)
+**Loans, not swaps.** Each trade is two: the pair trade, then trade back. Each gets its own Pokémon back, evolved if
+trading evolves it, and each Pokédex keeps what it had in hand (the other's, and the evolution). Nothing's lost, no team
+is broken up, and nothing disobeys: obedience only matters for another trainer's Pokémon in battle, and none stays.
 
-**The sequence**, as the driver goes through it on each side, from the game's own state:
-1. To (10, 4) on the 2F (every Pokémon Center's 2F has the same layout; the Direct Corner's attendant stands at
-   (10, 2), across the counter), face up, A. A first visit plays a tutorial first; B gets through it.
+**How the fleet does it** (`src/fleet.c`, the "Trades" part):
+1. *Cards.* Every 5 seconds each run's own thread notes what it could trade: open or not (playing, a Pokédex and two in
+   the party, not in the League's rooms or the Safari Zone), its party (national numbers; what trading evolves each into,
+   unless it holds an Everstone; whether it can go: not an egg, not the party's last one able to fight), its Pokédex,
+   and its plan's wants by trade (`DEX_GET` by `DEX_VERSION`, `DEX_RUN`, or an evolution by trading).
+2. *The match.* Every 10 seconds with none on, any thread scores every pair of open runs and every pair of their party:
+   the species new to each Pokédex, 3 for a want and 1 for any other. At least one want is needed, so trades come from
+   the plans. Nothing past Mew goes unless both have the National Pokédex. One trade at a time; the lower index leads.
+3. *To the Cable Club.* `botTrade` gives each bot the goal: the nearest Pokémon Center's 2F (every one has the same
+   layout, and their stairs are in `world.c`'s graph; the Indigo Plateau's too), planning afresh (doors given up on for
+   its last goal, and its watchdogs' clocks). There it waits (`Bot.tradeReady`), which isn't counted as stuck. The
+   fleet follows what it lends by personality, so a party reordered on the way is fine.
+4. *The handoff.* Once there, the other run parks: its thread keeps off its game (`lentOut`). When the leader's there
+   too, its thread saves both (`trade-NN.state` in the saves folder) and runs the pair (`runPair`): `tradeOpen` plugs
+   the cable in, `tradeRun` steps both at the fleet's speed (and pauses with it), each screen and goal is published
+   ("Trading KADABRA with run 2: choosing"), the stats recorder sees every frame of both, and `tradeClose` unplugs. Both
+   bots plan afresh (`botTraded`), and both save straight away.
+5. *Failure.* A link error, a stuck link, an attendant who won't link, 20 game minutes, or the fleet stopping: both
+   saves are loaded back, cartridges included, the feed says so, and neither tries again for half an hour. Called off
+   before linking (a run's game ended, no Cable Club within 20 game minutes, what it lends left its party): half an
+   hour, or a minute for the last (its card was stale).
+6. *Showing it.* `BOT_TRADE` ("TRADING"); the feed's `EVENT_TRADE`, one per run: "Traded with run 5: KADABRA came back as
+   ALAKAZAM, +3 in the Pokédex". What a trade brings isn't counted as catches; the stats recorder files whatever turns
+   up in the Trade Center as got by trade. `WIRE_VERSION` 10.
+
+**The driver** (`src/trade.c`, `trade.h`): `tradeOpen(leader, follower, leaderSlot, followerSlot, swaps)`, `tradeRun`,
+`tradeClose`, `tradeStage`, `tradeWhy`, `tradeDescribe`, `tradeFloor`. Each side is stepped from its own screen, the way
+the bot plays, with the cable in from the start (the overworld doesn't touch it):
+1. To (10, 4) on the 2F (the Direct Corner's attendant stands at (10, 2), across the counter), face up, A. B gets through
+   anything in the way (a first visit's tutorial).
 2. Her script: the check for a wireless adapter fails cleanly over the lockstep, so she offers TRADE CENTER /
    COLOSSEUM / CANCEL; then the game is saved (YES) and "Please wait".
 3. The linkup (`Task_Linkup*`): the leader (player 1, the master) confirms with A, twice; the follower waits. Both are
    walked into the Trade Center.
-4. The room is a linked overworld. Each walks to its chair (the leader's at (4, 5), the follower's at (7, 5)); the trade
-   menu opens once both are seated.
-5. The trade menu (`sTradeMenu`: the cursor at 0x35, the spots shown at 0x38, what it's waiting for at 0x6F): the
-   cursor to the slot by the ROM's own cursor table (`sCursorMoveDestinations`), A, TRADE, YES to "Is this trade okay?".
+4. Each walks to its chair (the leader's at (4, 5), the follower's at (7, 5)); the trade menu opens once both are seated.
+5. The trade menu (`sTradeMenu`: the cursor at 0x35, the spots shown at 0x38, what it's waiting for at 0x6F): the cursor
+   to the slot by the ROM's own cursor table (`sCursorMoveDestinations`), A, TRADE, YES to "Is this trade okay?". The
+   received Pokémon takes the slot of the one sent, so trading back is the same slots again.
 6. The animation, any trade evolution (A for its messages, never B; a fifth move: no, then stop learning it), the link
-   save, back to the menu.
-7. CANCEL, YES on both. Back in the room the leader walks out the door (a south arrow) and says YES to ending the link,
-   which puts both out on their 2F, past the attendant's TRAINER CARD message. Done when both are free there and
-   `VAR_CABLE_CLUB_STATE` (0x406F) is 0 again.
+   save, back to the menu; then the next swap, or CANCEL and YES.
+7. The leader walks out the door (a south arrow) and says YES to ending the link, which puts both out on their 2F, past
+   the attendant's TRAINER CARD message. Done when both are free there and `VAR_CABLE_CLUB_STATE` (0x406F) is 0 again.
 
-**Timing.** The linked part is about 8,000 frames, 2 min 13 s of game time: the attendant and saving ~1,000, the linkup
-~650, the room and the seats ~600, choosing ~300, the animation ~1,900, an evolution ~1,450, the link save ~900, leaving
-~1,200. One thread runs both: 11 s on the M3 Pro, about 12x real time for the pair. Walking to the counter is the bots'.
+`src/link.c` (`link.h`) joins the two cores: `linkOpen`, `linkRun`, `linkClose`, mGBA's `GBASIOLockstep` stepped on the
+caller's thread with no sockets or frontend (the Qt frontend's callbacks, "park the thread" as "don't run that core",
+whichever is behind running first). Deterministic: the same saves and presses give byte-identical results. `linkRun`
+adds its frames to `frFrames` (`frRan`), so the viewer and the bots' timers keep moving. The lockstep structs change
+shape without `NDEBUG` (libmgba is a release build), so `link.c` defines it.
 
-**How the fleet would use it.**
-1. The planner (D) picks a trade: two free runs, a Pokémon from each, and why.
-2. Each run's bot gets a trade goal: the Pokémon into the party (it has the PC code), the nearest Pokémon Center, up to
-   the 2F (its stairs need to be in `world.c`'s graph; the bot already walks out of one), stand at (10, 4) facing up,
-   then idle and say it's ready.
-3. With both ready, the fleet pauses both threads between frames, savestates both, and the leader's thread runs the
-   pair: `linkOpen`, the trade driver for both until they're done or time's up, `linkClose`. The follower's thread
-   sleeps. Then each goes back to its own bot, which re-reads the party.
-4. On a failure (a timeout, `CB2_LinkError`, `linkRun` returning false): restore both savestates, mark the trade failed,
-   carry on. Nothing needs undoing by hand.
-5. The driver moves from `tools/trade.c` into a `src/trade.c`: a step per side like `botStep`, a pair runner, a result.
-   `bot.c` doesn't run while the cable's in.
+**Its own trainer.** Every new game is booted from power-on as a trainer of its own (`frBootNewGame`): the cartridge's
+save wiped, the slot's name typed on the keyboard (RED, FIRE, ASH in FireRed; GREEN, LEAF, GARY in LeafGreen), the
+rival the first name the game offers (GREEN; RED), and a wait on the naming keyboard taken from the seed's low bits. The
+game reads a timer as that keyboard closes for the trainer ID's low half (`SeedRngAndSetTrainerId`), so each wait is
+another trainer. A boot is about 2.5 s flat out; the bedroom save is the fallback. Runs from before (every FireRed run
+AA with ID 52750, every LeafGreen run AA with 52812) keep theirs till the restart; loans work for them all the same.
 
-**What can go wrong.**
-- Anything stepping a linked game but `linkRun` (`frRun`, `frTap`) runs it past a transfer without its partner: a link
-  error only a reset clears. Load savestates before `linkOpen`, never while linked.
-- `frFrames` doesn't count linked frames (`link.c` runs the cores itself). The fleet redraws a run's screen when
-  `frFrames` moves and the bot's timers use it, so fleet integration needs `fr.c` to count them, or the viewer freezes
-  for the trade's two minutes.
-- Saving in-game: entering the Cable Club saves the game, and so does each trade, the runs' first in-game saves.
-  Savestates carry the cartridge's save, so resuming works as before.
-- Obedience: a traded Pokémon (another trainer's ID and name) obeys up to level 10; 30 with 2 badges, 50 with 4, 70 with
-  6, any with 8. The bot knows nothing of disobedience, so the planner shouldn't send one over the receiver's cap if it's
-  to fight. Traded Pokémon get 1.5x EXP.
-- Every run is the same trainer: every FireRed run is AA with ID 52750, every LeafGreen run AA with 52812 (each new game
-  is booted with the same presses). A FireRed-to-FireRed trade would hand over a Pokémon the game takes for the
-  receiver's own: no obedience cap, no EXP boost, nothing to show it was traded. For the restart, vary the frames before
-  NEW GAME (and the name) by slot so each run is its own trainer.
-- An Everstone stops a trade evolution, and held items go with the Pokémon. Before the National Pokédex, trade
-  evolutions past Mew (Steelix, Scizor...) are called off and Pokémon past Mew can't be traded at all.
-- The attendant won't link without the Pokédex and two Pokémon in the party, or with a Bad Egg or an Enigma Berry; the
-  game won't trade away the last one able to fight.
-- Party only: a trade offers the party's six. Several trades a visit work (the menu comes back after each; the prototype
-  cancels after one), but fetching from the PC means leaving the room: ~3,000 frames and two saves a round trip. The
-  bank will want up to five a visit.
-- A trade evolution wanting a fifth move is told no and keeps its four; the bot's `teamForget` could choose instead.
-- Pairs only: the Trade Center seats two. Links are independent of each other, so two pairs could trade at once on two
-  threads; untried.
+**Timing.** A trade and back is about 11,200 linked frames (3 min 7 s of game time): 14.7 s on the M3 Pro alone, about
+35 s flat out with four other runs playing. Getting to a Cable Club is the bots' own time.
+
+**Tested** on copies of the mini's saves of 3 November, one made a Champion (`tools/bin/setflag save 0x82C save`, `LG=1`
+for LeafGreen) to open its trades:
+- `tools/bin/trade` (two saves on a 2F, `swaps` 2): run 3's Kadabra and run 6's Haunter there and back give each its own
+  Alakazam and Gengar, Pokédexes 69 → 71 and 60 → 62.
+- `tools/bin/fleetrun` (the fleet headless, six runs flat out): with run 3 the Champion, run 2's Graveler and run 3's
+  Machoke (both FireRed) came back as Golem and Machamp, +3 each, about a minute from the start. With run 5
+  (LeafGreen) the Champion, run 2's Graveler and run 5's Kadabra came back as Golem and Alakazam, each with its own
+  trainer, +3 each; then run 3's Machoke and run 5's Blastoise. The saves, the cartridges and the stats agree.
+- Cut 5 and 22 seconds into the link (`fleetrun ... cut22`): both games back as they were, cartridges included. With no
+  Champion, nothing is lined up.
+
+**Tools.** `tools/bin/trade leader.state follower.state slot slot leader-out.state follower-out.state [swaps]` (`show`:
+parties and trainers; `reload`: what the cartridge's own save holds). `tools/bin/fleetrun folder [runs] [seconds]
+[trade|cutN]`: the fleet headless from a folder of copies (never the mini's own), its log, goals and feed.
+
+**What's left, and what to watch.**
+- Only loans. A trade where a Pokémon stays (the bank; a team that wants another game's Pokémon) needs obedience (a
+  traded Pokémon obeys up to level 10; 30 with 2 badges, 50 with 4, 70 with 6, any with 8), the giver's team plan, and
+  the PC.
+- Party only: a Pokémon in the PC isn't fetched for a trade. One trade a visit, and one at a time; two pairs could trade
+  at once on two threads (links are independent), untried.
+- Trade evolutions wait for the League with every other trade. They'd help the teams (Alakazam, Gengar, Golem,
+  Machamp); trading earlier is one rule in `dex.c`.
+- The stats record keeps a borrowed Pokémon among the game's Pokémon, so a game's "top" can be one it only borrowed
+  (stats.c's summary, track A).
+- Never step a linked game with `frRun` or `frTap`, or load a save into one: only `trade.c` steps them.
+- The cartridge's own save after a trade continues somewhere odd (Vermilion, Route 23); the fleet never continues from it.
 
 ## Facts worth knowing
 
@@ -270,7 +294,9 @@ rest of `states/fleet`; `./mini.sh` already leaves `states/fleet` alone when it 
 
 **How a game ends** (`end`): `STATS_BLACKOUT`; `STATS_CHAMPION` (the Champion beaten: `endedAt`, the end fields and
 `hallOfFame` are set then, and the record goes on through the post-game); `STATS_ABANDONED` (a new game asked for
-from the viewer). `STATS_PLAYING` otherwise.
+from the viewer). `STATS_PLAYING` otherwise. A blackout keeps track C's lesson from it: `endLost` (`Bot.lostNow`:
+the trainer, theirs that did it, and what of ours would have answered it, 0 for nothing it had) and `endLesson`
+(`Bot.lesson`, in words; after wild ones, how much sooner the next game heals).
 
 **Scopes.**
 - GAME: `StatsGame` (everything) and `StatsSummary` (a game in short).
@@ -296,7 +322,7 @@ close calls and the end's foe use species ids (`frSpeciesName`, `frMonIcon`); `s
 - `fleetArchive(f, &list)`: every game kept, live ones included, as `StatsSummary`s by id (malloc'd: free it).
 - `fleetRecords(f, &fleet)`: `StatsFleet`.
 - Remote, each sends a request and returns the last reply: false (0) until one has come, so call again on the next
-  redraw. They ask at most once a second each. Wire (version 7): watch sends `G` (i32 run), `B` (i32 id), `A`;
+  redraw. They ask at most once a second each. Wire (since version 7; 10 now): watch sends `G` (i32 run), `B` (i32 id), `A`;
   serve answers `G` (run, zlib(`StatsGame`)), `B` (i32 id, zlib(`StatsGame`), empty if there's no such game), `A`
   (u32 count, zlib(`StatsSummary[n]`)), and pushes `K` (zlib(`StatsFleet`)) whenever it changes. A `StatsGame` is
   about 120 KB, 2-4 KB on the wire; `RunView` grows by one `StatsSummary` (about 300 bytes).
@@ -322,26 +348,30 @@ close calls and the end's foe use species ids (`frSpeciesName`, `frMonIcon`); `s
 | 6 gyms and the rival | `fights[]` (`trainer`, `name`, `kind`, `result`, `turns`, `sentOut[]`, `at`, `frames`); attempts: count the slot's games |
 | 7 owned · seen over time | `owned`, `seen`; `dex[]` (play, owned, seen at each change; thinned to every other point when full) |
 | first_seen; first_caught; encounters_before_catch | `species[n].seen` + `seenMap`; `.caught`, `caughtMap`, `level`, `ball`, `throws`; `.encountersToCatch` (1: the first; `.encounters` is all game) |
-| listed_odds; method; hunt_s | `species[n].odds` + `habitat` (`FR_LAND`...); `.how` (`GOT_WILD`...); `.huntFrames` |
+| listed_odds; method; hunt_s | `species[n].odds` + `habitat` (`FR_LAND`...; a bite, the rod that hooked it: `FR_OLD_ROD`..., its odds per bite); `.how` (`GOT_WILD`...); `.huntFrames`: hunting where the bot hunts (`Bot.huntMap`, on its way there too) the way it does (`huntHow`), while the plan wants it (`dexWanted`; past 151, while not caught); `.huntMap`, `.huntHow` (`DEX_GRASS`, `DEX_SURF`, a rod), `.huntOdds` (the plan's odds there, to set the time against) |
+| deferred · deferred_plan | `plan[n]` (track D's `DexEntry`, `Bot.dex`: the latest from before it was owned, so a caught one keeps how it was meant to be got; `text` "later: breed from EEVEE at Four Island (Rainbow Pass)"); `planLater[n]` (its latest while deferred); `species[n].passedUp` (the spec's deferred: when it was first left for later by the post-game rule, though it could be met already at 10% or lower; the plan's deferred list is wider: before the Pokédex it's everything); `planCounts[DEX_LATER]` the deferred list now (`RunView.record.deferred`); live, `RunView.bot.dex` |
 | shinies_seen; encounter_tally | `shinies[]`; `tally[]` (map, species, count) |
 | 8 money; from trainers; spent by item | `money`, `wallet[]` (thinned like `dex`); `fromTrainers`; `bought[]` (item, count, ₽; `SPENT_SAFARI` the fee, `SPENT_OTHER` anything else with nothing to show for it) |
 | items_found; items_used; balls_thrown | `found[]` (item balls, hidden items and gifts); `used[]` (battle, field; key items left out); `thrown[ball]`, `caughtWith[ball]` |
 | 9 fun counters | `counters[]` by `GAME_STAT_*`: 5 steps, 43 ledges, 15 Center visits, 17 Safari, 27 Struggle, 26 Splash, 28 jackpots, 13 eggs, 21 trades, 12 fishing |
 | 10 map_seconds | `maps[]` (map, frames) |
-| 11 activity_seconds; stalls; heal_trips_per_hour | `activity[Bot.activity]` (frames; fold GYM into story, ITEM into travel, TRAINER into battle, CATCHING into hunt); `stalls[]` (the latest 64: `at`, `map`, `x/y`, `kind`, `why`, `lost`), `stallTotal`, `stallLost`, `stallFree`; `counters[15]` ÷ play hours |
+| 11 activity_seconds; stalls; heal_trips_per_hour | `activity[Bot.activity]` (frames; fold GYM into story, ITEM into travel, TRAINER into battle, CATCHING into hunt, TEAM into train); `stalls[]` (the latest 64: `at`, `map`, `x/y`, `kind`, `why`, `lost`), `stallTotal`, `stallLost`, `stallFree`; `counters[15]` ÷ play hours |
 | emulation_fps | `fps[]` (one a minute, the latest 120) |
 | 12 games[]; by_version · by_starter; records | `fleetArchive`; sum the summaries by `game`, `starter`; `StatsFleet.records[]` (`RECORD_*`, holder, value, setAt, second place; `RECORD_BLACKOUTS` is a slot's, its `game` the slot + 1) |
+| lessons[] | learned in a game: its `endLost` + `endLesson` (`RunView.record.lesson`, `.answer`); applied in games: each game's `lostTo[]` (the lessons it played with, as `endLost`), `healAt`, `runAt`, `starterRun` |
+| fleet Pokédex: lives_in[version]; deferred_plan | the ROM's, not a game's: `dexTable(fr)` on the viewer's own `FR` for that game (it opens both ROMs), the `sources[]` with that `species` (wild by map and odds, gifts, static battles, in-game trades, fossils, prizes, evolutions); each run's `plan[n].text` |
 | hover: per_run_status / per_run_how / shinies | `RunView.owned/seen`; each run's `species[n]`; `shinies[]` |
 | hover: identity; species · nickname · level · moves; met | `mons[].now` (`personality`, `otId`, ...); `metLocation`, `metLevel`, `ball` |
 | caught · throws · encounters; evolutions; battle record | `mons[].caught`, `throws`, `encounters`, `before`; `evolutions[]`; `battles`, `kos`, `fainted`, `damageDealt`, `damageTaken`, `exp` |
 | mvp_rank | derive: by `kos`, then `damageDealt` |
 
-Not recorded here: `lives_in`, `deferred` and `deferred_plan` come from track D's planner (the encounter tables are
-`frWild`); `lessons[]` stays the lessons file (track C reworks lessons). Games from before the recorder aren't
+`StatsGame` holds track D's `DexEntry`, so a change to it changes the record's layout: bump `STATS_VERSION`. Not
+recorded here: `lives_in` is the ROM's (above), and lessons themselves stay the lessons file. Games from before the recorder aren't
 backfilled (the redesign starts from a reset); a game it first sees mid-way gets `recordedSince`, its Pokémon
 `before`, and the game's counters, met data and Pokédex flags as they stand.
 
 **Test tools.** `tools/statsdump folder [id...]` prints the games in a stats folder (every field with ids);
 `tools/statswire [socket [run]]` asks a fleet served here for its stats the way a remote viewer does;
 `tools/statsrun state frames` checks the recorder changes nothing and shows its record (`FLAG=`, `SEED=`, `LESSONS=`,
-`OUT=`); `tools/blackout`, `tools/shiny` and `tools/setflag` make saves that black out, meet a shiny or have a flag set.
+`OUT=`; `STORY=` and `RUSH=1` play an exam's save as `tools/exam` does, `REMEMBER=` writes a blackout's lesson);
+`tools/blackout`, `tools/shiny` and `tools/setflag` make saves that black out, meet a shiny or have a flag set.

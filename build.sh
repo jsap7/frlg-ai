@@ -15,6 +15,6 @@ if [ ! -f build/mgba/libmgba.a ]; then
 fi
 # mGBA's headers change shape with its build options, so its generated flags.h comes first.
 clang -O2 -Wall -fobjc-arc -include build/mgba/include/mgba/flags.h -Ithird_party/mgba/include -Ibuild/mgba/include \
-    src/fr.c src/world.c src/dex.c src/frontier.c src/team.c src/bot.c src/stats.c src/fleet.c src/serve.c src/watch.m src/main.c build/mgba/libmgba.a -lz \
+    src/fr.c src/link.c src/trade.c src/world.c src/dex.c src/frontier.c src/team.c src/bot.c src/stats.c src/fleet.c src/serve.c src/watch.m src/main.c build/mgba/libmgba.a -lz \
     -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO -o fr
 echo "Built ./fr"

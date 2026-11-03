@@ -170,6 +170,9 @@ int frShop(FR *fr, FRShop *shop); /* the phase */
    as traced: nothing ever got away); otherwise 14 and 15 put the rod away, A closing the message. */
 enum { FR_FISH_DOTS = 4, FR_FISH_HOOKED = 9 };
 int frFishing(FR *fr);
+/* The way the player faces, as the bot's directions (0 south, 1 north, 2 west, 3 east): a rod used facing land only says
+   "This isn't the time to use that!" */
+int frFacing(FR *fr);
 
 /* The Pokédex, by national number (the same as the species number for the first 251). */
 int frNational(FR *fr, int species);
@@ -306,8 +309,13 @@ void frSeed(FR *fr, uint32_t seed);                    /* the game's random numb
 double frTypeEffect(FR *fr, int moveType, int type1, int type2); /* 0, 0.25 ... 4 */
 const char *frTypeName(FR *fr, int type);
 
-bool frBootNewGame(FR *fr, int maxFrames, void (*each)(FR *, void *), void *context); /* title screen to the bedroom; each runs after every press */
+/* A new game, from power-on with the cartridge's save wiped, to the bedroom; each runs after every press. The player is
+   a boy named `name` (capitals; NULL: the game's own pick), the rival the first name the game offers. The trainer ID's
+   low half is a timer read as the naming keyboard closes (SeedRngAndSetTrainerId), so `wait` frames there make another
+   trainer (up to 1,024 of them). */
+bool frBootNewGame(FR *fr, int maxFrames, int wait, const char *name, void (*each)(FR *, void *), void *context);
 struct mCore *frCore(FR *fr);                     /* its mGBA core, for joining two with a link cable (link.h) */
+void frRan(FR *fr, int frames);                   /* ...and frames it ran that way, for frFrames */
 bool frSaveState(FR *fr, const char *path);
 bool frLoadState(FR *fr, const char *path);
 bool frScreenshot(FR *fr, const char *path);      /* PNG */

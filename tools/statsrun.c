@@ -3,9 +3,12 @@
 // prints the record it kept. FLAG=0x82C (the game beaten) sets a flag halfway through, after the comparison's runs, to
 // see the recorder take it as the Champion's end; OUT=folder saves the record there (for statsdump). SEED=n and
 // LESSONS=file start it as the fleet does (a game's seed is in its record), to replay a fleet's game from the bedroom.
+// STORY="Elite Four · Lorelei" and RUSH=1 set the bot up as tools/exam does, for an exam's save. A blackout ends the
+// record as the fleet's does; REMEMBER=file writes the lesson there (botRemember), for a next game's LESSONS.
 #include "stats.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 static double seconds(void) {
@@ -14,17 +17,30 @@ static double seconds(void) {
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+static void setUp(Bot *b) {
+    botInit(b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
+    if (getenv("LESSONS")) botRecall(b, getenv("LESSONS"));
+    for (int i = 0; getenv("STORY") && botStoryName(i); i++)
+        if (!strcmp(botStoryName(i), getenv("STORY"))) b->storyFrom = i;
+    b->rush = getenv("RUSH") != NULL;
+}
+
 static uint64_t play(FR *fr, const char *state, long frames, StatsRecorder *rec) {
     frLoadState(fr, state);
     if (getenv("SEED")) frSeed(fr, (uint32_t)strtoul(getenv("SEED"), NULL, 0));
     Bot b;
-    botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
-    if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS"));
+    setUp(&b);
     if (rec) statsBegin(rec, fr, 1, 0, 1, getenv("LG") != NULL, b.starter, 0, frPlaySeconds(fr) < 60);
     for (long f = 0; f < frames && !b.done; f++) {
         frRun(fr, botStep(&b, fr), 1);
         if (rec) statsFrame(rec, fr, &b);
     }
+    if (rec && b.blackedOut) {
+        statsEnd(rec, fr, &b, STATS_BLACKOUT);
+        printf("blacked out: %s; lost to %d's %d, answer %d\n", rec->game.endLesson, rec->game.endLost[0], rec->game.endLost[1], rec->game.endLost[2]);
+        if (getenv("REMEMBER")) botRemember(&b, getenv("REMEMBER"));
+    }
+    if (rec) statsSettle(rec, fr);
     uint64_t hash = 1469598103934665603ull; /* FNV-1a over EWRAM and IWRAM */
     for (uint32_t a = 0x02000000; a < 0x02040000; a += 4) hash = (hash ^ frRead(fr, a, 4)) * 1099511628211ull;
     for (uint32_t a = 0x03000000; a < 0x03008000; a += 4) hash = (hash ^ frRead(fr, a, 4)) * 1099511628211ull;
@@ -48,7 +64,7 @@ int main(int argc, char **argv) {
            rec.game.wins, rec.game.monCount, rec.game.mapCount, rec.game.owned);
     if (getenv("FLAG")) { /* on from where it stopped: a flag set halfway */
         Bot b;
-        botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
+        setUp(&b);
         int flag = (int)strtol(getenv("FLAG"), NULL, 0);
         for (long f = 0; f < atol(argv[2]) && !b.done; f++) {
             if (f == atol(argv[2]) / 2) {

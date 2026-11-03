@@ -40,7 +40,7 @@ typedef struct { /* a battle as it plays */
     float low;            /* the party's lowest HP over its max */
     int lowSpecies, lowLevel, fainted;
     int foeSpecies, foeLevel; /* theirs that last hit */
-    int throws, lastBall, safariBalls;
+    int throws, lastBall, safariBalls; /* safariBalls: left at the last look */
     bool failing;
 } Battle;
 
@@ -53,7 +53,7 @@ struct StatsWork {
     StatsWhen pendingAt;
     bool pendingInBattle; /* a battle was on as the pending snapshot was first read */
     long frame;
-    int map, mapIndex, x, y;
+    int map, mapIndex, x, y, nextMap;
     Battle battle, last; /* last: the one that ended last */
     long lastEnded, evolvedAt;
     int stuck;           /* the bot's stuck count, -1 till first seen */
@@ -65,9 +65,11 @@ struct StatsWork {
     double fpsAt;
     uint64_t fpsFrames;
     bool resolved;      /* the ids below, looked up once */
-    int storyCount, storyItem[64], storyMove[64], hm[7], safariEntrance, prizeRoom;
-    uint32_t safariBalls, player;
-    int wantedMap, wantedHabitat, wantedOwned, wanted[24], wantedCount; /* hunting: species still wanted where it is */
+    int storyCount, storyItem[64], storyMove[64], hm[7], safariEntrance, prizeRoom, tradeRoom;
+    uint32_t safariBalls, player, itemInUse; /* itemInUse: gSpecialVar_ItemId, the item last used (a rod, for a bite) */
+    int rods[3];
+    int wantedMap, wantedHow, wantedOwned, wanted[24], wantedOdds[24], wantedCount; /* hunting: species wanted there */
+    long wantedPlan, planAt; /* the plan (Bot.dexAt) the wanted ones were worked out from, and the one last copied */
     uint32_t unpaired, unpairedAt; /* money spent on nothing that came, and when: what comes just after was bought with it */
     int unpairedItem;
 };
@@ -183,7 +185,11 @@ static void resolve(StatsWork *w, FR *fr) {
     int g, n;
     w->safariEntrance = frFindMap(fr, "FuchsiaCity_SafariZone_Entrance", &g, &n) ? g << 8 | n : -1;
     w->prizeRoom = frFindMap(fr, "CeladonCity_GameCorner_PrizeRoom", &g, &n) ? g << 8 | n : -1;
+    w->tradeRoom = frFindMap(fr, "TradeCenter", &g, &n) ? g << 8 | n : -1; /* a link-cable trade (fleet.c) */
     w->safariBalls = frSym(fr, "gNumSafariBalls");
+    w->itemInUse = frSym(fr, "gSpecialVar_ItemId");
+    static const char *RODS[3] = {"OLD ROD", "GOOD ROD", "SUPER ROD"};
+    for (int k = 0; k < 3; k++) w->rods[k] = frItemId(fr, RODS[k]);
     w->player = frTrainerIdNumber(fr);
 }
 
@@ -237,7 +243,7 @@ static Battle *recentBattle(StatsWork *w) { return w->battle.on ? &w->battle : w
 /* How a Pokémon came, that the battle didn't bring: by its own data. */
 static int howCame(StatsWork *w, int national, int otId, int metLevel) {
     if (w->frame - w->evolvedAt < RECENT) return GOT_EVOLVED;
-    if ((uint32_t)otId != w->player) return GOT_TRADE;
+    if ((uint32_t)otId != w->player || w->map == w->tradeRoom) return GOT_TRADE; /* (its own, traded back evolved) */
     if (metLevel == 0) return GOT_BRED;
     if (national == 138 || national == 140 || national == 142) return GOT_FOSSIL; /* Omanyte, Kabuto, Aerodactyl */
     if (w->map == w->prizeRoom) return GOT_PRIZE;
@@ -246,7 +252,7 @@ static int howCame(StatsWork *w, int national, int otId, int metLevel) {
 
 static int wildOdds(FR *fr, int map, int habitat, int species) {
     FRWild wild[16];
-    int n = habitat <= FR_FISHING ? frWild(fr, map >> 8, map & 255, habitat, wild, 16) : 0;
+    int n = habitat <= FR_SUPER_ROD ? frWild(fr, map >> 8, map & 255, habitat, wild, 16) : 0;
     for (int i = 0; i < n; i++)
         if (wild[i].species == species) return wild[i].percent;
     return 0;
@@ -271,7 +277,7 @@ static void firstOwned(StatsGame *g, StatsWork *w, FR *fr, int national, StatsWh
             if (g->mons[i].before) sp->how = howCame(w, national, g->mons[i].now.otId, g->mons[i].metLevel);
             return;
         }
-    sp->how = w->frame - w->evolvedAt < RECENT ? GOT_EVOLVED : GOT_GIFT;
+    sp->how = w->frame - w->evolvedAt < RECENT ? GOT_EVOLVED : w->map == w->tradeRoom ? GOT_TRADE : GOT_GIFT;
     w->scanPC = true; /* it may have gone straight to the PC */
 }
 
@@ -429,19 +435,76 @@ static void readPartyMons(StatsGame *g, StatsWork *w, FR *fr, StatsWhen at) {
     w->partySeen = true;
 }
 
-/* Hunting: the frames go to each species still wanted where it is. */
-static void hunt(StatsGame *g, StatsWork *w, FR *fr, int frames) {
-    int habitat = frEncounterType(fr, w->map >> 8, w->map & 255, w->x, w->y) == 2 ? FR_WATER : FR_LAND; /* surfing, or not */
-    if (w->map != w->wantedMap || habitat != w->wantedHabitat || g->owned != w->wantedOwned) {
-        w->wantedMap = w->map, w->wantedHabitat = habitat, w->wantedOwned = g->owned, w->wantedCount = 0;
-        FRWild wild[16];
-        int n = frWild(fr, w->map >> 8, w->map & 255, habitat, wild, 16); /* merged by species already */
-        for (int i = 0; i < n && w->wantedCount < 24; i++) {
-            int national = frNational(fr, wild[i].species);
-            if (national > 0 && national <= 386 && !(w->now.owned[(national - 1) / 8] >> (national - 1) % 8 & 1)) w->wanted[w->wantedCount++] = national;
+static bool planned(const DexPlan *p) {
+    int total = 0;
+    for (int a = 0; a < DEX_ACTIONS; a++) total += p->counts[a];
+    return total > 0;
+}
+
+/* Hunting: the frames go to each species the Pokédex plan wants where the bot's hunting and how (on its way there too),
+   with its odds there. The plan covers Kanto's 151; past them (and before there's a plan), any not caught yet. */
+static void hunt(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot, int frames) {
+    int map = bot->huntMap >= 0 ? bot->huntMap : w->map, how = bot->huntHow;
+    if (map != w->wantedMap || how != w->wantedHow || g->owned != w->wantedOwned || bot->dexAt != w->wantedPlan) {
+        w->wantedMap = map, w->wantedHow = how, w->wantedOwned = g->owned, w->wantedPlan = bot->dexAt, w->wantedCount = 0;
+        FRWild wild[32];
+        int n = dexWildAt(fr, map, how, wild, 32); /* (national numbers: the table's) */
+        bool plan = planned(&bot->dex);
+        for (int i = 0; i < n; i++) {
+            int national = wild[i].species, k = 0;
+            if (national <= 0 || national > 386) continue;
+            bool wanted = plan && national <= DEX_KANTO ? dexWanted(&bot->dex, national) : !(w->now.owned[(national - 1) / 8] >> (national - 1) % 8 & 1);
+            while (k < w->wantedCount && w->wanted[k] != national) k++;
+            if (!wanted || k == 24) continue;
+            if (k == w->wantedCount) w->wanted[w->wantedCount++] = national, w->wantedOdds[k] = 0;
+            w->wantedOdds[k] += wild[i].percent; /* (one species at two levels is two slots) */
         }
     }
-    for (int k = 0; k < w->wantedCount; k++) g->species[w->wanted[k]].huntFrames += frames;
+    for (int k = 0; k < w->wantedCount; k++) {
+        StatsSpecies *sp = &g->species[w->wanted[k]];
+        sp->huntFrames += frames, sp->huntMap = map, sp->huntHow = how, sp->huntOdds = w->wantedOdds[k] < 100 ? w->wantedOdds[k] : 100;
+    }
+}
+
+/* The Pokédex plan, each time the bot redoes it (Bot.dex, every couple of seconds): each species' entry, the deferred
+   list, and which on it could be met already (passed up by the post-game rule; before the Pokédex, the list is everything). */
+static void plan(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot, StatsWhen at) {
+    if (bot->dexAt == w->planAt) return;
+    w->planAt = bot->dexAt;
+    const DexPlan *p = &bot->dex;
+    if (!planned(p)) return;
+    memcpy(g->planCounts, p->counts, sizeof g->planCounts);
+    g->planAt = at;
+    bool unpassed = false;
+    for (int n = 1; n <= DEX_KANTO; n++) {
+        const DexEntry *e = &p->e[n];
+        if (e->action == DEX_OWNED) continue;
+        g->plan[n] = *e;
+        if (e->action != DEX_LATER) continue;
+        g->planLater[n] = *e;
+        unpassed |= !g->species[n].passedUp.real;
+    }
+    if (!unpassed) return;
+    const DexTable *t = dexTable(fr);
+    uint32_t needs[32];
+    bool open[32];
+    int known = 0;
+    for (int i = 0; i < t->count; i++) {
+        const DexSource *s = &t->sources[i];
+        if (!dexWild(s->how) || s->species <= 0 || s->species > DEX_KANTO || p->e[s->species].action != DEX_LATER || g->species[s->species].passedUp.real) continue;
+        int k = 0;
+        while (k < known && needs[k] != s->need) k++;
+        if (k == known && known < 32) needs[known] = s->need, open[known++] = dexOpen(fr, s->need);
+        if (k < known && open[k]) g->species[s->species].passedUp = at;
+    }
+}
+
+/* The lessons the bot plays with (botRecall's, from the file; a blackout makes it stricter, for the next game). */
+static void lessons(StatsGame *g, const Bot *bot) {
+    if (bot->blackedOut) return;
+    g->starterRun = bot->run, g->healAt = bot->healAt, g->runAt = bot->runAt;
+    g->lostToCount = bot->lostCount < 8 ? bot->lostCount : 8;
+    memcpy(g->lostTo, bot->lostTo, sizeof g->lostTo);
 }
 
 static void sample(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot) {
@@ -462,7 +525,9 @@ static void sample(StatsGame *g, StatsWork *w, FR *fr, const Bot *bot) {
         } else if (memcmp(&s, &w->now, sizeof s)) commit(g, w, fr, &w->now, &s, w->pendingAt);
         w->now = s;
     }
-    if (bot->activity == BOT_HUNT && w->map >= 0) hunt(g, w, fr, EVERY);
+    if (bot->activity == BOT_HUNT && w->map >= 0) hunt(g, w, fr, bot, EVERY);
+    plan(g, w, fr, bot, at);
+    lessons(g, bot);
 }
 
 /* Battles */
@@ -506,6 +571,9 @@ static void battleStart(StatsGame *g, StatsWork *w, FR *fr) {
     frState(fr, &s);
     int tile = frEncounterType(fr, s.mapGroup, s.mapNum, s.x, s.y);
     b->habitat = s.surfing || tile == 2 ? FR_WATER : tile == 1 ? FR_LAND : wildOdds(fr, b->map, FR_FISHING, d.speciesId) ? FR_FISHING : FR_ROCK_SMASH;
+    int item = w->itemInUse ? (int)frRead(fr, w->itemInUse, 2) : 0; /* a bite: the rod it came on (each has its own odds) */
+    for (int k = 0; k < 3 && b->habitat == FR_FISHING; k++)
+        if (item == w->rods[k]) b->habitat = FR_OLD_ROD + k;
     if (b->wildNational > 0 && b->wildNational <= 386) g->species[b->wildNational].encounters++;
     int t = 0;
     while (t < g->tallyCount && !(g->tally[t].map == b->map && g->tally[t].species == b->wildNational)) t++;
@@ -515,15 +583,20 @@ static void battleStart(StatsGame *g, StatsWork *w, FR *fr) {
         g->shinies[b->shiny = g->shinyCount++] = (__typeof__(g->shinies[0])){b->wildNational, b->map, b->at, false};
 }
 
+/* Safari Balls aren't in the bag: counted as they go (a catch is noted before its battle ends). */
+static void safariThrows(StatsGame *g, StatsWork *w, FR *fr, Battle *b) {
+    if (!b->safari || !w->safariBalls) return;
+    int left = (int)frRead(fr, w->safariBalls, 1);
+    if (left < b->safariBalls) g->thrown[5] += b->safariBalls - left, b->throws += b->safariBalls - left, b->lastBall = 5;
+    b->safariBalls = left;
+}
+
 static void battleEnd(StatsGame *g, StatsWork *w, FR *fr, bool whiteout) {
     Battle *b = &w->battle;
     b->on = false;
     b->outcome = whiteout ? 2 : frBattleOutcome(fr);
     g->wins += b->outcome == 1, g->losses += b->outcome == 2, g->escapes += b->outcome == 4, g->caught += b->outcome == 7;
-    if (b->safari && w->safariBalls) { /* Safari Balls aren't in the bag */
-        int thrown = b->safariBalls - (int)frRead(fr, w->safariBalls, 1);
-        if (thrown > 0) g->thrown[5] += thrown, b->throws += thrown, b->lastBall = 5;
-    }
+    safariThrows(g, w, fr, b);
     if (b->outcome == 7 && b->lastBall > 0 && b->lastBall <= 12) g->caughtWith[b->lastBall]++;
     if (b->outcome == 7) w->scanPC = true; /* a full party sends it to the PC */
     if (b->shiny >= 0 && b->outcome == 7) g->shinies[b->shiny].caught = true;
@@ -564,6 +637,7 @@ static void battleFrame(StatsGame *g, StatsWork *w, FR *fr, int screen) {
     if (!b->on) return;
     if (screen == FR_SCREEN_FIELD || screen == FR_SCREEN_WHITEOUT) return battleEnd(g, w, fr, screen == FR_SCREEN_WHITEOUT);
     if (screen != FR_SCREEN_BATTLE) return; /* the bag or the party screen, over it */
+    safariThrows(g, w, fr, b);
     bool counting = ++b->frames > 60; /* the first second is the battle setting up: its old numbers aren't hits */
     int attacker = frBattleAttacker(fr);
     for (int k = 0; k < (b->doubles ? 4 : 2); k++) {
@@ -624,11 +698,14 @@ void statsFrame(StatsRecorder *r, FR *fr, const Bot *bot) {
     StatsWork *w = r->work;
     g->frames++, w->frame++;
     int x, y, map = frMapNow(fr, &x, &y), screen = frScreen(fr);
-    if (map >= 0) {
+    if (map >= 0 && w->map >= 0 && map != w->map && map != w->nextMap) w->nextMap = map; /* a new map counts once it reads the same
+                                                                                             twice: a frame can end as the save blocks move */
+    else if (map >= 0) {
         if (map != w->map) w->map = map, w->mapIndex = mapEntry(g, map);
+        w->nextMap = -1;
         w->x = x, w->y = y;
-        if (w->mapIndex >= 0) g->maps[w->mapIndex].frames++;
     }
+    if (map >= 0 && w->mapIndex >= 0) g->maps[w->mapIndex].frames++;
     if (bot->activity >= 0 && bot->activity < STATS_ACTIVITIES) g->activity[bot->activity]++;
     if (screen == FR_SCREEN_EVOLVING) w->evolvedAt = w->frame;
     battleFrame(g, w, fr, screen);
@@ -648,6 +725,7 @@ static void startWork(StatsRecorder *r, FR *fr, bool fresh) {
     if (!r->work) r->work = malloc(sizeof *r->work);
     memset(r->work, 0, sizeof *r->work);
     r->work->fresh = fresh, r->work->stuck = -1, r->work->map = -1, r->work->mapIndex = -1, r->work->wantedMap = -1;
+    r->work->wantedPlan = r->work->planAt = r->work->nextMap = -1;
     r->work->lastEnded = r->work->evolvedAt = -100000;
     resolve(r->work, fr);
 }
@@ -696,6 +774,10 @@ void statsEnd(StatsRecorder *r, FR *fr, const Bot *bot, int end) {
         g->endFoeSpecies = b->foeSpecies, g->endFoeLevel = b->foeLevel;
     } else if (end == STATS_BLACKOUT)
         snprintf(g->endFoe, sizeof g->endFoe, "%s", bot->foe);
+    if (end == STATS_BLACKOUT) {
+        memcpy(g->endLost, bot->lostNow, sizeof g->endLost);
+        snprintf(g->endLesson, sizeof g->endLesson, "%s", bot->lesson);
+    }
 }
 
 void statsSummarize(const StatsGame *g, StatsSummary *o) {
@@ -729,6 +811,8 @@ void statsSummarize(const StatsGame *g, StatsSummary *o) {
         if (l > luck) luck = l, o->luckySpecies = n, o->luckyOdds = sp->odds, o->luckyEncounters = sp->encountersToCatch;
     }
     o->money = g->money;
+    o->deferred = g->planCounts[DEX_LATER], o->answer = g->endLost[2];
+    snprintf(o->lesson, sizeof o->lesson, "%s", g->endLesson);
 }
 
 /* Files */
