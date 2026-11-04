@@ -50,6 +50,7 @@ typedef struct {
                                      item, a fossil's item, a prize's coins */
     int16_t map;          /* group << 8 | num, -1 for none */
     uint32_t need;        /* 1 << DEX_NEED_... */
+    uint32_t script;      /* a gift, a trade, a fossil: the script of whoever does it, on `map` (to talk to) */
 } DexSource;
 
 typedef struct {
@@ -76,6 +77,7 @@ typedef struct {
     uint8_t action, how, percent;
     uint8_t need;      /* LATER: the step it waits for, DEX_NEED_...; DEX_NEEDS when it's open now */
     int16_t map, from; /* where (wild, gift...), and from what (evolve, breed, trade) */
+    uint32_t script;   /* GET by a gift, a trade or a fossil: whom to talk to there */
     char text[80];     /* "Route 24 · grass 15%", "later: breed from Nidoking at Four Island (Rainbow Pass)" */
 } DexEntry;
 

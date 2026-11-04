@@ -117,8 +117,8 @@ static void build(FR *fr, DexTable *t) {
     static FRMap m;
     uint32_t tradeInfo = frSym(fr, "EventScript_GetInGameTradeSpeciesInfo"), trades = frSym(fr, "sInGameTrades");
     static int fossilScientists, gifts; /* (static: the script walks below fill them; built under a lock) */
-    static struct { int16_t species, map, level; } fossils[4];
-    static struct { int16_t species, level, price; } given[16];
+    static struct { int16_t species, map, level; uint32_t script; } fossils[4];
+    static struct { int16_t species, level, price; uint32_t script; } given[16];
     fossilScientists = 0;
 
     /* Every map: its wild Pokémon, then what its scripts do. */
@@ -156,13 +156,14 @@ static void build(FR *fr, DexTable *t) {
                 __block uint32_t wants = 0;
                 static uint32_t staticAt[4];
                 static struct { int var, value, price; } set[32];
-                frScriptEach(fr, roots[i], ^(uint32_t a, int op) {
+                uint32_t root = roots[i]; /* (the person's: who gives it) */
+                frScriptEach(fr, root, ^(uint32_t a, int op) {
                     if (op == 0x79) { /* givemon species level item */
                         int species = frRead(fr, a + 1, 2), level = frRead(fr, a + 3, 1);
                         if (species >= 0x4000) giveVar = species, giveLevel = level; /* from a var: set below */
                         else if (strstr(label, "_PokemonLab_ExperimentRoom") && fossilScientists < 4)
-                            fossils[fossilScientists++] = (typeof(fossils[0])){frNational(fr, species), map, level};
-                        else if (gifts < 16) given[gifts++] = (typeof(given[0])){frNational(fr, species), level, -1};
+                            fossils[fossilScientists++] = (typeof(fossils[0])){frNational(fr, species), map, level, root};
+                        else if (gifts < 16) given[gifts++] = (typeof(given[0])){frNational(fr, species), level, -1, root};
                     }
                     if (op == 0x47) /* checkitem: a key item it wants first */
                         for (int k = 0; k < (int)(sizeof KEYS / sizeof *KEYS); k++)
@@ -188,11 +189,12 @@ static void build(FR *fr, DexTable *t) {
                 for (int k = 0; giveVar && k < setCount; k++)
                     if (set[k].var == giveVar && set[k].value > 0 && set[k].value < 412 && gifts < 16) {
                         bool prize = strstr(label, "PrizeRoom") != NULL;
-                        given[gifts++] = (typeof(given[0])){frNational(fr, set[k].value), giveLevel, prize ? set[k].price : -1};
+                        given[gifts++] = (typeof(given[0])){frNational(fr, set[k].value), giveLevel, prize ? set[k].price : -1, roots[i]};
                     }
                 if (traded && tradeIndex >= 0 && tradeIndex < 16 && trades) { /* InGameTrade: 60 bytes, species at 0xC, wanted at 0x38 */
                     uint32_t trade = trades + 60 * tradeIndex;
-                    put(t, (DexSource){DEX_TRADE, 0, 0, 0, 0, 0, frNational(fr, frRead(fr, trade + 0xC, 2)), frNational(fr, frRead(fr, trade + 0x38, 2)), 0, map, need});
+                    put(t, (DexSource){DEX_TRADE, 0, 0, 0, 0, 0, frNational(fr, frRead(fr, trade + 0xC, 2)), frNational(fr, frRead(fr, trade + 0x38, 2)), 0, map, need,
+                                       roots[i]});
                 }
             }
             /* What this map's people hand over: Oak's three, the Dojo's two (one of each set), prizes, the rest. */
@@ -209,7 +211,7 @@ static void build(FR *fr, DexTable *t) {
                 if (again) continue;
                 int how = starters ? DEX_STARTER : prizes ? DEX_PRIZE : DEX_GIFT, choice = starters ? 1 : !prizes && distinct > 1 ? 3 : 0;
                 put(t, (DexSource){how, 0, choice, 0, given[i].level, given[i].level, given[i].species, 0, prizes ? given[i].price : 0, map,
-                                   need | (prizes ? N(COINS) : 0)});
+                                   need | (prizes ? N(COINS) : 0), given[i].script});
             }
         }
 
@@ -223,7 +225,8 @@ static void build(FR *fr, DexTable *t) {
             if (strcmp(name, fossilItems[k][0]) || item <= 0 || item >= 400) continue;
             bool moon = items.any[item] && !strncmp(frMapLabel(fr, items.map[item] >> 8, items.map[item] & 255), "MtMoon", 6);
             put(t, (DexSource){DEX_FOSSIL, 0, moon ? 2 : 0, 0, fossils[i].level, fossils[i].level, fossils[i].species, 0, item, fossils[i].map,
-                               placeNeed(frMapLabel(fr, fossils[i].map >> 8, fossils[i].map & 255)) | (items.any[item] ? items.need[item] : N(CHAMPION))});
+                               placeNeed(frMapLabel(fr, fossils[i].map >> 8, fossils[i].map & 255)) | (items.any[item] ? items.need[item] : N(CHAMPION)),
+                               fossils[i].script});
         }
     }
 
@@ -384,6 +387,7 @@ typedef struct {
     int how, map, percent, from, param, method, minLevel;
     uint32_t need;
     int effort;
+    uint32_t script; /* whom to talk to (a gift, a trade, a fossil) */
 } Way;
 
 /* When it opens, for comparing: everything after the League counts as one time. */
@@ -404,6 +408,7 @@ static bool better(const Way *a, const Way *b) {
 
 static Way direct(FR *fr, const DexSource *s, const Now *now) {
     Way w = {true, dexWild(s->how) && s->percent <= 10, false, s->how, s->map, s->percent, s->from, s->param, s->method, s->minLevel, s->need & ~now->open};
+    w.script = s->script;
     static const int factor[6] = {1, 1, 2, 2, 2, 3}; /* a rod's bite comes one cast in two; Rock Smash, one rock in a few */
     if (!dexWild(s->how)) {
         w.once = s->how != DEX_PRIZE, w.effort = s->how == DEX_PRIZE ? s->param / 5 : s->how == DEX_TRADE ? 30 : 10;
@@ -614,6 +619,7 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         } else if (best->ok && (!best->rare || !dexWild(best->how)) && !(post && best->need && open->ok)) { /* (a rare one's family:
                                        from the one hunted, or by trade; after the Hall of Fame, not waiting on what isn't open) */
             e->action = best->need ? DEX_LATER : DEX_GET, e->how = best->how, e->map = best->map, e->from = best->from, e->percent = best->percent;
+            e->script = best->script;
             describe(fr, x.t, s, best, how, sizeof how);
             if (best->need) e->need = rank(best->need) - 1, snprintf(e->text, sizeof e->text, "later: %s (%s)", how, dexNeedName(e->need));
             else snprintf(e->text, sizeof e->text, "%s", how);

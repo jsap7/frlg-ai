@@ -1052,6 +1052,10 @@ static bool pastVictoryRoad(FR *fr, const FRState *s) {
 
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
+    /* The Champion: the League and the way to it are done (the Elite Four's flags come back for rematches after the Hall of
+       Fame, and a Champion went back to train for Lorelei) */
+    if (frFlag(fr, 0x82C) && STORY[step].map && (!strncmp(STORY[step].map, "PokemonLeague_", 14) || !strncmp(STORY[step].map, "VictoryRoad_", 12) ||
+                                                 !strncmp(STORY[step].map, "IndigoPlateau", 13))) return true;
     if (STORY[step].kind == STEP_BOULDER && !strncmp(STORY[step].map, "VictoryRoad_", 12) && pastVictoryRoad(fr, s)) return true;
     if (STORY[step].badge) return s->badges >> (STORY[step].badge - 1) & 1;
     if (STORY[step].var) return frVar(fr, STORY[step].var) == STORY[step].value;
@@ -1721,6 +1725,35 @@ static const FrontierItem *nearestTodo(Bot *b, FR *fr, int here, int x, int y, i
     return best;
 }
 
+/* A Pokémon someone hands over or trades for (the plan's GET by a gift or an in-game trade), open now and reachable: its
+   national number, or 0. A trade only with what they want in the party. Before the Hall of Fame, only one a few doors
+   off (not a detour from the story); after it, any. Worked out every 5 game seconds. */
+static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
+    if (frFrames(fr) - b->getAt < 300) return b->getNational;
+    b->getAt = frFrames(fr), b->getNational = 0;
+    const DexPlan *p = dexNow(fr);
+    int depth = frFlag(fr, 0x82C) ? 24 : 3;
+    for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
+        const DexEntry *e = &p->e[n];
+        if (e->action != DEX_GET || !e->script || e->map < 0 || (e->how != DEX_GIFT && e->how != DEX_TRADE) || skipped(b, fr, e->script)) continue;
+        bool has = e->how != DEX_TRADE;
+        for (int i = 0; i < s->partyCount && !has; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
+        WorldRoute r;
+        int map = e->map;
+        if (has && (here == map || worldRoute(fr, here, s->x, s->y, depth, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
+    }
+    if (b->getNational != b->getWas || (b->getNational && here != p->e[b->getNational].map))
+        b->getWas = b->getNational, b->getSince = frFrames(fr); /* (the clock runs from getting there, not the walk) */
+    if (b->getNational && frFrames(fr) - b->getSince > 5 * 3600) { /* five game minutes and still not got: set aside for half an hour
+                                       (the Dojo's two before its master's beaten, a trade that wants something else) */
+        int slot = 1;
+        for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+        b->skip[slot] = p->e[b->getNational].script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+        b->getNational = b->getWas = 0;
+    }
+    return b->getNational;
+}
+
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
@@ -1840,6 +1873,17 @@ static int decide(Bot *b, FR *fr) {
         if (pocket != want) return press(b, pocket < want ? FR_RIGHT : FR_LEFT, 4, 12, pocket < want ? "right" : "left");
         if (index != slot) return press(b, index < slot ? FR_DOWN : FR_UP, 4, 8, index < slot ? "down" : "up");
         return press(b, FR_A, 4, 16, "A");
+    }
+    /* an in-game trade's party screen: the one they want */
+    if (b->getNational && s.partyCount && frMenu(fr, &mu) && mu.menu == FR_MENU_PARTY && !mu.battle) {
+        const DexEntry *e = &dexNow(fr)->e[b->getNational];
+        int slot = -1;
+        for (int i = 0; i < s.partyCount && e->how == DEX_TRADE && slot < 0; i++)
+            if (frNational(fr, s.party[i].speciesId) == e->from) slot = i;
+        if (slot >= 0) {
+            snprintf(b->goal, sizeof b->goal, "Trade %s", s.party[slot].species);
+            return mu.cursor != slot ? press(b, mu.cursor < slot ? FR_DOWN : FR_UP, 4, 8, mu.cursor < slot ? "down" : "up") : press(b, FR_A, 4, 16, "A");
+        }
     }
     /* the field's menus: START, the party screen, the PC, while sorting the team out (B out of them otherwise) */
     if (s.partyCount && frMenu(fr, &mu) && !mu.battle && mu.menu <= FR_MENU_BOX_EXIT && (mu.menu != FR_MENU_CHOICE || b->teamOp == TEAM_FETCH))
@@ -2287,6 +2331,20 @@ static int decide(Bot *b, FR *fr) {
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && getErrand(b, fr, &s, here)) { /* a gift or an in-game trade */
+            const DexEntry *e = &dexNow(fr)->e[b->getNational];
+            static _Thread_local char getPerson[64], getText[80];
+            const char *label = frMapLabel(fr, e->map >> 8, e->map & 255), *name = frSymName(fr, e->script);
+            snprintf(getPerson, sizeof getPerson, "%s", name && !strncmp(name, label, strlen(label)) ? name + strlen(label) : "");
+            char sp[13], want[13] = "";
+            frSpeciesName(fr, b->getNational, sp);
+            if (e->from) frSpeciesName(fr, e->from, want);
+            if (e->how == DEX_TRADE) snprintf(getText, sizeof getText, "Trade a %s for %s", want, sp);
+            else snprintf(getText, sizeof getText, "Get %s: a gift", sp);
+            destination = e->map, person = getPerson, depth = 24, what = getText;
+            destArea = targetArea(fr, destination, label, person);
+            b->activity = BOT_STORY;
+            because(b, "For the Pokédex: %s", e->text);
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
             while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) ||
