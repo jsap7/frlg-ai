@@ -1378,6 +1378,14 @@ static bool mansionStatue(FR *fr, int map, int *x, int *y) {
     return *x = far ? 27 : 24, *y = far ? 5 : 29, true;
 }
 
+/* The level of a map's wild Pokémon (in the grass), on average. */
+static int wildLevel(FR *fr, int map) {
+    FRWild there[16];
+    int n = frWild(fr, map >> 8, map & 255, FR_LAND, there, 16), sum = 0, of = 0;
+    for (int i = 0; i < n; i++) sum += there[i].percent * (there[i].minLevel + there[i].maxLevel) / 2, of += there[i].percent;
+    return of ? sum / of : 0;
+}
+
 /* Somewhere with wild Pokémon to train on: land encounters, and not the Safari Zone (no EXP there, and $500 a trip), nor
    Pokémon Tower without the Silph Scope (ghosts that can't be fought: every battle's a run). */
 static bool trainingGround(FR *fr, int map) {
@@ -1883,10 +1891,10 @@ static int flyMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     return press(b, 0, 0, 4, "-"); /* the screen changing */
 }
 
-/* A Mart within a shopping trip's reach (the route's depth for one: 8 maps). */
-static bool martNear(FR *fr, int here, int x, int y) {
+/* A Mart (or a Pokémon Center: kind) within an errand's reach (the route's depth for one: 8 maps). */
+static bool nearby(FR *fr, int here, int x, int y, const char *kind) {
     WorldRoute r;
-    return worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &r);
+    return worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, kind); }, &r);
 }
 
 /* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
@@ -2391,6 +2399,9 @@ static int decide(Bot *b, FR *fr) {
             if (strstr(frMapLabel(fr, s.mapGroup, s.mapNum), "VictoryRoad") || !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14))
                 b->lowPP = false; /* going back for PP (by Route 23) sets its boulders back: on to the League's Center; and
                                      inside the League there's no Center to go back to: on with what's left */
+            if (b->lowPP && !nearby(fr, here, s.x, s.y, "_PokemonCenter_1F"))
+                b->lowPP = false; /* nor with no way to one (the Mansion's switch as it is: four runs stood in its basement for
+                                     PP, the Secret Key in reach) */
             bool hurt = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst; /* (the lead: the first
                                                                                                          still standing, as below) */
             hurt |= b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first (to raise, train or open) fainted: no EXP while it's down (run 1's
@@ -2589,7 +2600,7 @@ static int decide(Bot *b, FR *fr) {
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= SHOP_RESERVE + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
-                   frFrames(fr) - b->healShopAt > 30 * 3600 && martNear(fr, here, s.x, s.y)) { /* low on healing items, with
+                   frFrames(fr) - b->healShopAt > 30 * 3600 && nearby(fr, here, s.x, s.y, "_Mart")) { /* low on healing items, with
                                          money: a Mart first (once in a while: the nearest may not sell them), if there's one in
                                          reach (run 1 stood in the Rocket Hideout's B2F for an hour, none in reach from there) */
             kindOf = "_Mart", person = "_EventScript_Clerk", shop = true;
@@ -2894,16 +2905,17 @@ static int decide(Bot *b, FR *fr) {
                 int odds = huntOdds(fr, map, area, NULL);
                 if (odds > best) best = odds;
             });
+        int lv = s.partyCount ? s.party[0].level : 0; /* training: the one leading */
         for (int pass = 0; pass < 3 && !found; pass++) { /* hunting: somewhere they're common, else where the odds are within a
-                                                             third of the best; training: close by, else further (deep in the
-                                                             Safari Zone or Silph Co, the nearest grass is more than 4 doors off) */
-            int odds = pass ? (best * 2 / 3 > 1 ? best * 2 / 3 : 1) : 20, reach = train && pass ? 8 : depth;
+                                                             third of the best; training: where they're near its level, else the
+                                                             nearest (run 6 raised a Lv 27 Doduo on Route 2's Lv 3 Pidgeys) */
+            int odds = pass ? (best * 2 / 3 > 1 ? best * 2 / 3 : 1) : 20, reach = train ? 8 : depth;
             if (pass == 2 && (!destArea.count || inMansion(fr, destination))) break; /* (the Mansion: its switches, below) */
             if (pass == 2) destArea.count = 0; /* the story target's own area out of reach as the ROM lays it out (Lt. Surge behind
                                             beams the switches take down): its map will do, and what's there gets solved on arrival */
             found = worldRoute(fr, here, s.x, s.y, reach, ^bool(int map, int area) {
                 bool wild = worldGrass(fr, map, area); /* tall grass, or a cave's floor */
-                if (train) return wild && trainingGround(fr, map);
+                if (train) return wild && trainingGround(fr, map) && (pass || (wildLevel(fr, map) * 3 >= lv * 2 && wildLevel(fr, map) <= lv + 5));
                 if (hunt) return huntOdds(fr, map, area, NULL) >= odds;
                 bool near = !destArea.count;
                 for (int k = 0; k < destArea.count; k++) near |= area == destArea.area[k];
@@ -2912,6 +2924,9 @@ static int decide(Bot *b, FR *fr) {
                 return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination && near;
             }, &r);
         }
+        if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) /* the story further than that (run 5: Viridian to Mr. Fuji's
+                                                                             floor, by Rock Tunnel, is 30 doors) */
+            found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) { return map == destination; }, &r);
         if (!found && hunt && !train && b->mission == BOT_PLAY) { /* nowhere to hunt from here (walled into Victory Road): on with
                                        the story, and hunting again in 10 game minutes (this ended run 6's game) */
             b->huntAfter = frFrames(fr) + 10 * 3600;
