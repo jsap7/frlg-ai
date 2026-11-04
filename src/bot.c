@@ -1735,12 +1735,28 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
     int depth = frFlag(fr, 0x82C) ? 24 : 3;
     for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
         const DexEntry *e = &p->e[n];
-        if (e->action != DEX_GET || !e->script || e->map < 0 || (e->how != DEX_GIFT && e->how != DEX_TRADE) || skipped(b, fr, e->script)) continue;
-        bool has = e->how != DEX_TRADE;
-        for (int i = 0; i < s->partyCount && !has; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
+        if (e->action != DEX_GET || !e->script || e->map < 0 || (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL) || skipped(b, fr, e->script))
+            continue;
+        /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
+        bool has = e->how == DEX_GIFT || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n));
+        for (int i = 0; i < s->partyCount && !has && e->how == DEX_TRADE; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
+        if (!has && e->how == DEX_TRADE) { /* in the PC: fetched first (see decide) */
+            static _Thread_local FRStored st[420];
+            int count = frStored(fr, st, 420);
+            for (int i = 0; i < count && !has; i++) has = frNational(fr, st[i].speciesId) == e->from;
+        }
         WorldRoute r;
         int map = e->map;
         if (has && (here == map || worldRoute(fr, here, s->x, s->y, depth, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
+    }
+    const DexEntry *got = b->getNational ? &p->e[b->getNational] : NULL;
+    if (got && got->how == DEX_FOSSIL && !frHasItem(fr, got->param) && b->fossilGiven != b->getNational) { /* handed over: it's revived
+                                       once you've been away, so off for a minute, then back to the scientist for it */
+        b->fossilGiven = b->getNational;
+        int slot = 1;
+        for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+        b->skip[slot] = got->script, b->skipUntil[slot] = frFrames(fr) + 3600;
+        return b->getNational = b->getWas = 0;
     }
     if (b->getNational != b->getWas || (b->getNational && here != p->e[b->getNational].map))
         b->getWas = b->getNational, b->getSince = frFrames(fr); /* (the clock runs from getting there, not the walk) */
@@ -1965,9 +1981,10 @@ static int decide(Bot *b, FR *fr) {
         because(b, "Champion!");
         return press(b, FR_A, 4, 30, "A");
     }
-    if (!s.overworld && s.partyCount) {
+    if (!s.overworld && s.partyCount) { /* B backs out of what it doesn't know; every fourth, A, for a scene's text that only A moves
+                                           on ("Take good care of CH'DING!" after a trade) */
         snprintf(b->goal, sizeof b->goal, "Wait out the screen change");
-        return press(b, FR_B, 4, 8, "B");
+        return b->presses++ % 4 == 3 ? press(b, FR_A, 4, 8, "A") : press(b, FR_B, 4, 8, "B");
     }
     if (!s.overworld) {
         snprintf(b->goal, sizeof b->goal, "Get through the intro");
@@ -2167,7 +2184,7 @@ static int decide(Bot *b, FR *fr) {
                 if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, b->cap, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
                 b->raising |= keep;
             }
-            bool lineup = !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
+            bool lineup = gym >= 0 && !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
                           !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)) && /* (a fight next: its opener leads... */
                           !(b->openFor > 0 && !frTrainerBeaten(fr, b->openFor) && frFrames(fr) - b->openAt <= 1800); /* ...one whose
                                          scene's on the way too: Mt. Moon's Super Nerd, and the trainee and Metapod swapped places 59 times) */
@@ -2333,6 +2350,7 @@ static int decide(Bot *b, FR *fr) {
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && getErrand(b, fr, &s, here)) { /* a gift or an in-game trade */
             const DexEntry *e = &dexNow(fr)->e[b->getNational];
+            b->object = 0; /* (not an item or a trainer: their route isn't worked out here, and a stale one read garbage) */
             static _Thread_local char getPerson[64], getText[80];
             const char *label = frMapLabel(fr, e->map >> 8, e->map & 255), *name = frSymName(fr, e->script);
             snprintf(getPerson, sizeof getPerson, "%s", name && !strncmp(name, label, strlen(label)) ? name + strlen(label) : "");
@@ -2340,11 +2358,29 @@ static int decide(Bot *b, FR *fr) {
             frSpeciesName(fr, b->getNational, sp);
             if (e->from) frSpeciesName(fr, e->from, want);
             if (e->how == DEX_TRADE) snprintf(getText, sizeof getText, "Trade a %s for %s", want, sp);
+            else if (e->how == DEX_FOSSIL) snprintf(getText, sizeof getText, b->fossilGiven == b->getNational ? "Collect %s, revived" : "Revive %s from its fossil", sp);
             else snprintf(getText, sizeof getText, "Get %s: a gift", sp);
             destination = e->map, person = getPerson, depth = 24, what = getText;
             destArea = targetArea(fr, destination, label, person);
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
+            bool inParty = e->how != DEX_TRADE;
+            for (int i = 0; i < s.partyCount && !inParty; i++) inParty = frNational(fr, s.party[i].speciesId) == e->from;
+            if (!inParty) { /* what they want is in the PC: out of it first, at a Pokémon Center */
+                static _Thread_local FRStored st[420];
+                int count = frStored(fr, st, 420);
+                for (int i = 0; i < count; i++)
+                    if (frNational(fr, st[i].speciesId) == e->from) {
+                        b->fetch = (TeamPick){true, -1, st[i].box, st[i].slot, st[i].speciesId, st[i].level, st[i].level, 0, ""}; /* (as swapFor's:
+                                                    not the trainee's, which with no gym left ahead read STORY[-1]) */
+                        memcpy(b->fetch.name, st[i].species, sizeof b->fetch.name);
+                        b->teamOp = TEAM_FETCH, b->swapping = true;
+                        break;
+                    }
+                kindOf = "_PokemonCenter_1F", pc = true, person = NULL, destination = -1, depth = 8, destArea.count = 0;
+                snprintf(getText, sizeof getText, "Take %s out of the PC", want);
+                because(b, "To trade for %s", sp);
+            }
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
             while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) ||
@@ -2353,14 +2389,19 @@ static int decide(Bot *b, FR *fr) {
             if (step < STORY_COUNT && errand(step)) errandStep = step;
             if (step == STORY_COUNT) { /* the Champion: the post-game, the rest of the Pokédex (the plan opens everything that's in
                                           the wild once the Hall of Fame's done), not a stop */
-                if (frFrames(fr) < b->huntAfter) {
-                    snprintf(b->goal, sizeof b->goal, "Post-game: everything in reach is caught for now");
-                    because(b, "The rest come by trade, evolving or places not built yet (the Sevii Islands)");
-                    return press(b, 0, 0, 20, "wait");
-                }
+                if (frFrames(fr) < b->huntAfter) { /* waiting at a Pokémon Center (three runs stood in the Safari Zone) */
+                    if (labelEndsWith(fr, here, "_PokemonCenter_1F")) {
+                        snprintf(b->goal, sizeof b->goal, "Post-game: everything in reach is caught for now");
+                        because(b, "The rest come by trade, evolving or places not built yet (the Sevii Islands)");
+                        return press(b, 0, 0, 20, "wait");
+                    }
+                    kindOf = "_PokemonCenter_1F", what = "Post-game: to a Pokémon Center to wait", depth = 24;
+                    because(b, "Everything in reach is caught for now");
+                } else {
                 snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
                 hunt = true, depth = 24, b->activity = BOT_HUNT;
                 because(b, "Champion: on to the rest of the Pokédex");
+                }
             } else {
             snprintf(b->story, sizeof b->story, "%s", STORY[step].name);
             if (STORY[step].map && frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;

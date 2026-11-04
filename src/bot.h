@@ -45,6 +45,7 @@ typedef struct {
     int blank;                       /* frames in a row it decided nothing */
     int getNational, getWas;         /* a gift or an in-game trade it's after (getErrand), and the last one */
     long getAt, getSince;            /* ...worked out then; after since then */
+    int fossilGiven;                 /* the Pokémon whose fossil is with Cinnabar's scientist, to collect */
     bool healing;                    /* using one from the bag, on the field: */
     int healItem, healTarget, healFrom; /* ...which, on which party slot, and its HP before */
     int paceX, paceY, paceAxis;      /* the trainer being walked up to, where it was last seen, and the way it paces (1: up and

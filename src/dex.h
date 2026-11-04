@@ -78,6 +78,7 @@ typedef struct {
     uint8_t need;      /* LATER: the step it waits for, DEX_NEED_...; DEX_NEEDS when it's open now */
     int16_t map, from; /* where (wild, gift...), and from what (evolve, breed, trade) */
     uint32_t script;   /* GET by a gift, a trade or a fossil: whom to talk to there */
+    int16_t param;     /* ...a fossil's item, a prize's coins */
     char text[80];     /* "Route 24 · grass 15%", "later: breed from Nidoking at Four Island (Rainbow Pass)" */
 } DexEntry;
 
