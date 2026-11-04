@@ -57,7 +57,7 @@ status)
     if running; then echo "Playing on $MINI:"; else echo "Not playing on $MINI. Last log:"; fi
     ssh "$MINI" "tail -5 $LOG; echo; cat $DIR/states/lessons.txt 2>/dev/null | sed 's/^/lesson: /'"
     ;;
-watch) exec ./fr watch --remote "$MINI" ;;
+watch) ./build.sh >/dev/null && exec ./fr watch --remote "$MINI" ;; # built from this code: the wire must match the fleet's
 *)
     sed -n '2,9p' "$0" | cut -c3-
     exit 2
