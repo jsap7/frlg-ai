@@ -19,8 +19,8 @@ The fleet is six runs: FireRed and LeafGreen, each with Bulbasaur, Squirtle and 
   git clone --depth 1 --branch 0.10.5 https://github.com/mgba-emu/mgba third_party/mgba
   ```
 
-- **The two games, as ROM files, which you supply yourself.** They aren't in this repo and never should be: dump your
-  own cartridges. The bot only works with these exact versions, because it reads the game's memory by address:
+- **The two games, as ROM files, which you supply yourself.** They aren't in this repo and never should be. The bot
+  only works with these exact versions, because it reads the game's memory by address:
 
   | Game | Version | File name, in the project folder | SHA-1 |
   |---|---|---|---|
