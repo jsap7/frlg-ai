@@ -44,6 +44,11 @@ typedef struct {
     long huntAfter;                  /* nowhere to hunt from where it was: not again till then */
     int blank;                       /* frames in a row it decided nothing */
     int getNational, getWas;         /* a gift or an in-game trade it's after (getErrand), and the last one */
+    int getGift;                     /* ...a gift for the team: its source in the Pokédex table (dexTable), -1 if the plan's */
+    int stoneItem, stoneSlot, stoneFrom; /* a stone for the team (stoneJob): which, on whom; and the species it's being used on */
+    long stoneAt;                    /* ...worked out then */
+    TeamPick stonePick;              /* ...one in the PC (stoneSlot -1): fetched once the stone's bought */
+    int buyItem;                     /* one thing to buy at the shop it's going to (a stone), 0 if none */
     long getAt, getSince;            /* ...worked out then; after since then */
     int fossilGiven;                 /* the Pokémon whose fossil is with Cinnabar's scientist, to collect */
     int flyTo, flyFor;               /* flying: the town (flyTarget's index), -1 if not; the destination it was worked out for */

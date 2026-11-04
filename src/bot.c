@@ -715,6 +715,9 @@ static int pickInGrid(Bot *b, int cursor, int target, const char *what) {
 static int shop(Bot *b, FR *fr, const FRShop *sh) {
     b->activity = BOT_SHOP;
     int balls = ballsHeld(b, fr), heals = healsHeld(fr), row = -1, item = 0, want = 0, keep = 0;
+    if (b->buyItem && frHasItem(fr, b->buyItem)) b->buyItem = 0; /* (got it) */
+    for (int i = 0; b->buyItem && i < sh->itemCount; i++) /* one thing asked for (a stone): just that */
+        if (sh->items[i] == b->buyItem) row = i, item = b->buyItem, want = 1;
     for (int k = 0; k < 3 && row < 0; k++)
         for (int i = 0; i < sh->itemCount; i++)
             if (sh->items[i] == b->balls[k] && (k == 2 || frMoney(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
@@ -722,7 +725,8 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         for (int i = 0; i < sh->itemCount; i++)
             if (sh->items[i] == b->balls[k]) row = i, b->ball = b->balls[k];
     int ballsFor = b->shopFor > 5 ? b->shopFor : 5; /* never under five: a shiny can come any time (run 2, 8 badges, carried none) */
-    if (balls < ballsFor && row >= 0) item = b->ball, want = ballsFor - balls;
+    if (item) {} /* (the one thing asked for) */
+    else if (balls < ballsFor && row >= 0) item = b->ball, want = ballsFor - balls;
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
         row = -1, keep = SHOP_RESERVE;
         for (int k = 3; k >= 0 && !item; k--)
@@ -742,7 +746,11 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     int price = item ? frItemPrice(fr, item) : 0;
     bool enough = !item || want <= 0 || !price || frMoney(fr) - keep < price;
     if (enough) snprintf(b->goal, sizeof b->goal, "Done shopping: %d balls, %d healing items", balls, heals);
-    else snprintf(b->goal, sizeof b->goal, "Buy %d %s", want, item == b->ball ? "balls" : "healing items");
+    else if (item == b->buyItem) {
+        char name[16];
+        frItemName(fr, item, name);
+        snprintf(b->goal, sizeof b->goal, "Buy a %s", name);
+    } else snprintf(b->goal, sizeof b->goal, "Buy %d %s", want, item == b->ball ? "balls" : "healing items");
     if (sh->phase == FR_SHOP_MENU) return enough ? press(b, FR_B, 4, 12, "SEE YA") : press(b, FR_A, 4, 12, "BUY");
     if (sh->phase == FR_SHOP_LIST) {
         if (enough || row < 0) return press(b, FR_B, 4, 12, "B");
@@ -1183,7 +1191,10 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
 /* START, BAG, the Items pocket, the item, USE, the Pokémon; once its HP's up, B back out of it all. */
 static int healMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     bool none = b->healTarget < 0; /* an item used on no one (a Repel): done once there's one fewer */
-    bool done = none ? frItemCount(fr, b->healItem) < b->healFrom : b->healTarget >= s->partyCount || s->party[b->healTarget].hp > b->healFrom || !frHasItem(fr, b->healItem);
+    bool done = none ? frItemCount(fr, b->healItem) < b->healFrom
+              : b->stoneFrom ? b->healTarget >= s->partyCount || s->party[b->healTarget].speciesId != b->stoneFrom || !frHasItem(fr, b->healItem)
+              : b->healTarget >= s->partyCount || s->party[b->healTarget].hp > b->healFrom || !frHasItem(fr, b->healItem);
+    if (done) b->stoneFrom = 0, b->stoneAt = -100000; /* (a stone: work out the next) */
     char name[16];
     frItemName(fr, b->healItem, name);
     b->activity = BOT_HEAL;
@@ -1853,14 +1864,80 @@ static int flyMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     return press(b, 0, 0, 4, "-"); /* the screen changing */
 }
 
+/* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
+   Water, Thunder, Leaf). Eevee becomes what the team lacks most (Water, Electric or Fire, the order by trainer ID, so
+   runs differ). slot and stone: who and which; worked out every 5 game seconds. */
+static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
+    if (frFrames(fr) - b->stoneAt < 300) return *slot = b->stoneSlot, *stone = b->stoneItem, b->stoneItem != 0;
+    b->stoneAt = frFrames(fr), b->stoneItem = 0, b->stoneSlot = -1;
+    static const char *SOLD[4] = {"FIRE STONE", "WATER STONE", "THUNDERSTONE", "LEAF STONE"};
+    const DexTable *t = dexTable(fr);
+    bool typed[18] = {0};
+    for (int i = 0; i < s->partyCount; i++) {
+        FRSpecies sp;
+        frSpeciesInfo(fr, s->party[i].speciesId, &sp);
+        typed[sp.types[0] % 18] = typed[sp.types[1] % 18] = true;
+    }
+    int turn = frTrainerIdNumber(fr) % 3;
+    static _Thread_local FRStored st[420];
+    int stored = frStored(fr, st, 420);
+    for (int i = 0; i < s->partyCount + stored && !b->stoneItem; i++) { /* the party, then the PC (a gift that went there) */
+        bool party = i < s->partyCount;
+        int from = frNational(fr, party ? s->party[i].speciesId : st[i - s->partyCount].speciesId), best = 0, bestScore = -1;
+        for (int k = 0; k < t->count; k++) {
+            const DexSource *e = &t->sources[k];
+            if (e->how != DEX_EVOLVE || e->method != 7 || e->from != from || (party && s->party[i].hp <= 0)) continue;
+            char item[16];
+            frItemName(fr, e->param, item);
+            bool sold = false;
+            for (int j = 0; j < 4; j++) sold |= !strcmp(item, SOLD[j]);
+            if (!frHasItem(fr, e->param) && (!sold || frMoney(fr) < SHOP_RESERVE + 3000)) continue;
+            FRSpecies into;
+            frSpeciesInfo(fr, e->species, &into);
+            int score = (!typed[into.types[0] % 18] ? 10 : 0) + (e->param + turn) % 3; /* a type the team lacks first */
+            if (score > bestScore) bestScore = score, best = e->param;
+        }
+        if (best && party) b->stoneItem = best, b->stoneSlot = i;
+        else if (best) { /* in the PC: out of it once there's a stone for it */
+            const FRStored *p = &st[i - s->partyCount];
+            b->stoneItem = best, b->stoneSlot = -1;
+            b->stonePick = (TeamPick){true, -1, p->box, p->slot, p->speciesId, p->level, p->level, 0, ""};
+            memcpy(b->stonePick.name, p->species, sizeof b->stonePick.name);
+        }
+    }
+    *slot = b->stoneSlot, *stone = b->stoneItem;
+    return b->stoneItem != 0;
+}
+
+/* The errand getErrand picked, as a plan entry: the plan's own, or one made for a gift for the team. */
+static DexEntry errandEntry(const Bot *b, FR *fr) {
+    if (b->getGift < 0) return dexNow(fr)->e[b->getNational];
+    const DexSource *g = &dexTable(fr)->sources[b->getGift];
+    DexEntry e = {DEX_GET, DEX_GIFT, 0, DEX_NEEDS, g->map, 0, g->script, g->param, ""};
+    snprintf(e.text, sizeof e.text, "a gift for the team");
+    return e;
+}
+
 /* A Pokémon someone hands over or trades for (the plan's GET by a gift or an in-game trade), open now and reachable: its
    national number, or 0. A trade only with what they want in the party. Before the Hall of Fame, only one a few doors
    off (not a detour from the story); after it, any. Worked out every 5 game seconds. */
 static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
     if (frFrames(fr) - b->getAt < 300) return b->getNational;
-    b->getAt = frFrames(fr), b->getNational = 0;
+    b->getAt = frFrames(fr), b->getNational = 0, b->getGift = -1;
     const DexPlan *p = dexNow(fr);
     int depth = frFlag(fr, 0x82C) ? 24 : 3;
+    /* A gift for the team during the story (Lapras, Eevee, the Dojo's, a Magikarp that becomes Gyarados), the fleet's or not:
+       each run takes each one or not by its trainer ID, so teams differ, and goes up to 8 doors for it. */
+    const DexTable *t = dexTable(fr);
+    uint32_t id = frTrainerIdNumber(fr);
+    for (int i = 0; i < t->count && !frFlag(fr, 0x82C) && !b->getNational; i++) {
+        const DexSource *g = &t->sources[i];
+        if (g->how != DEX_GIFT || !g->script || g->map < 0 || frOwned(fr, g->species) || skipped(b, fr, g->script) || !dexOpen(fr, g->need)) continue;
+        if (((id ^ (uint32_t)g->species * 2654435761u) >> 16 & 1) == 0) continue; /* this run passes on it */
+        WorldRoute r;
+        int map = g->map;
+        if (here == map || worldRoute(fr, here, s->x, s->y, 8, ^bool(int m, int area) { return m == map; }, &r)) b->getNational = g->species, b->getGift = i;
+    }
     for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
         const DexEntry *e = &p->e[n];
         if (e->action != DEX_GET || !e->script || e->map < 0 || (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL) || skipped(b, fr, e->script))
@@ -1877,7 +1954,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         int map = e->map;
         if (has && (here == map || worldRoute(fr, here, s->x, s->y, depth, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
     }
-    const DexEntry *got = b->getNational ? &p->e[b->getNational] : NULL;
+    DexEntry gotEntry = b->getNational ? errandEntry(b, fr) : (DexEntry){0};
+    const DexEntry *got = b->getNational ? &gotEntry : NULL;
     if (got && got->how == DEX_FOSSIL && !frHasItem(fr, got->param) && b->fossilGiven != b->getNational) { /* handed over: it's revived
                                        once you've been away, so off for a minute, then back to the scientist for it */
         b->fossilGiven = b->getNational;
@@ -1886,13 +1964,13 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         b->skip[slot] = got->script, b->skipUntil[slot] = frFrames(fr) + 3600;
         return b->getNational = b->getWas = 0;
     }
-    if (b->getNational != b->getWas || (b->getNational && here != p->e[b->getNational].map))
+    if (b->getNational != b->getWas || (b->getNational && here != got->map))
         b->getWas = b->getNational, b->getSince = frFrames(fr); /* (the clock runs from getting there, not the walk) */
     if (b->getNational && frFrames(fr) - b->getSince > 5 * 3600) { /* five game minutes and still not got: set aside for half an hour
                                        (the Dojo's two before its master's beaten, a trade that wants something else) */
         int slot = 1;
         for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
-        b->skip[slot] = p->e[b->getNational].script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+        b->skip[slot] = got->script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
         b->getNational = b->getWas = 0;
     }
     return b->getNational;
@@ -2027,7 +2105,8 @@ static int decide(Bot *b, FR *fr) {
     }
     /* an in-game trade's party screen: the one they want */
     if (b->getNational && s.partyCount && frMenu(fr, &mu) && mu.menu == FR_MENU_PARTY && !mu.battle) {
-        const DexEntry *e = &dexNow(fr)->e[b->getNational];
+        DexEntry errand = errandEntry(b, fr);
+        const DexEntry *e = &errand;
         int slot = -1;
         for (int i = 0; i < s.partyCount && e->how == DEX_TRADE && slot < 0; i++)
             if (frNational(fr, s.party[i].speciesId) == e->from) slot = i;
@@ -2253,7 +2332,9 @@ static int decide(Bot *b, FR *fr) {
         static _Thread_local char who[96], wantedNames[96], text[96];
         const char *person = NULL, *what = "Head for Viridian City", *kindOf = NULL; /* kindOf: a label ending, like "_Mart" */
         bool shop = false, hunt = false, train = false, pc = false, gymStep = false;
-        int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1;
+        int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1, stoneSlot = -1, stone = 0, storeMap = -1;
+        WorldRoute stoneRoute;
+        if (frFindMap(fr, "CeladonCity_DepartmentStore_4F", &g, &n)) storeMap = g << 8 | n;
         Areas destArea = {0};
         for (int i = 0; i < s.partyCount; i++) hp += s.party[i].hp, maxHp += s.party[i].maxHp;
         int stage = b->mission >= BOT_CATCH && !dex ? BOT_DELIVER_PARCEL : b->mission; /* no Pokédex, no Poké Balls for sale (and
@@ -2483,8 +2564,34 @@ static int decide(Bot *b, FR *fr) {
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
+                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, 12, ^bool(int map, int area) { return map == storeMap; }, &stoneRoute))) {
+            char item[16];
+            frItemName(fr, stone, item);
+            static _Thread_local char stoneText[64];
+            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party (not unique for the League) */
+                int weakest = -1;
+                for (int i = 1; i < s.partyCount; i++)
+                    if (weakest < 0 || s.party[i].level < s.party[weakest].level) weakest = i;
+                b->fetch = b->stonePick, b->teamOp = TEAM_FETCH, b->swapping = true;
+                if (weakest >= 0) b->storeSpecies = s.party[weakest].speciesId, b->storeLevel = s.party[weakest].level;
+                snprintf(stoneText, sizeof stoneText, "Take %s out of the PC: a %s for it", b->stonePick.name, item);
+                kindOf = "_PokemonCenter_1F", pc = true, what = stoneText;
+                because(b, "It evolves into something stronger for the team");
+            } else if (frHasItem(fr, stone)) { /* START, BAG, the stone, USE, them: healMenus, done once they've evolved */
+                b->healing = true, b->healItem = stone, b->healTarget = stoneSlot, b->healFrom = s.party[stoneSlot].hp;
+                b->stoneFrom = s.party[stoneSlot].speciesId;
+                snprintf(b->goal, sizeof b->goal, "Use a %s on %s", item, s.party[stoneSlot].species);
+                because(b, "It evolves into something stronger for the team");
+                return press(b, FR_START, 4, 12, "START");
+            } else {
+                snprintf(stoneText, sizeof stoneText, "Buy a %s in Celadon", item);
+                destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = 12, what = stoneText;
+                because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
+            }
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && getErrand(b, fr, &s, here)) { /* a gift or an in-game trade */
-            const DexEntry *e = &dexNow(fr)->e[b->getNational];
+            DexEntry errand = errandEntry(b, fr);
+        const DexEntry *e = &errand;
             b->object = 0; /* (not an item or a trainer: their route isn't worked out here, and a stale one read garbage) */
             static _Thread_local char getPerson[64], getText[80];
             const char *label = frMapLabel(fr, e->map >> 8, e->map & 255), *name = frSymName(fr, e->script);
@@ -2812,7 +2919,8 @@ static int decide(Bot *b, FR *fr) {
             WorldRoute out;
             if (b->getNational && stage == BOT_BEAT_BROCK && person) { /* a gift or a trade with no way there from here: half an hour on,
                                        from wherever it's got to by then (run 3 went in and out of Vermilion for its Farfetch'd) */
-                const DexEntry *e = &dexNow(fr)->e[b->getNational];
+                DexEntry errand = errandEntry(b, fr);
+        const DexEntry *e = &errand;
                 int slot = 1;
                 for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
                 b->skip[slot] = e->script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
