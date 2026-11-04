@@ -2393,6 +2393,8 @@ static int decide(Bot *b, FR *fr) {
                                      inside the League there's no Center to go back to: on with what's left */
             bool hurt = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst; /* (the lead: the first
                                                                                                          still standing, as below) */
+            hurt |= b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first (to raise, train or open) fainted: no EXP while it's down (run 1's
+                                           Nidoran♀ led fainted for an hour, Alakazam fighting in its place) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
                                                                    on with what's left */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
@@ -2560,15 +2562,17 @@ static int decide(Bot *b, FR *fr) {
         }
         if (stage == BOT_CATCH) {
             int balls = ballsHeld(b, fr);
-            if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst) { /* the team, its lead or its ace */
-                if (!b->lowPP && !b->healFirst && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
+            bool down = b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first fainted (see hurt): a Center's, not a Potion */
+            if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst || down) { /* the team, its lead or its ace */
+                if (!b->lowPP && !b->healFirst && !down && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
                                        (not when it's going to one anyway, for PP or to go in at full strength) */
                     snprintf(b->goal, sizeof b->goal, "Heal from the bag");
                     because(b, "No Pokémon Center near: a healing item from the bag");
                     return press(b, FR_START, 4, 12, "START");
                 }
                 kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";
-                if (b->healFirst) because(b, "A trainer or a scene's ahead: going in at full strength");
+                if (down) because(b, "%s fainted, and it's the one put first", s.party[0].species);
+                else if (b->healFirst) because(b, "A trainer or a scene's ahead: going in at full strength");
                 else if (b->lowPP) because(b, "%s's attacks are nearly out of PP", s.party[0].species);
                 else if (leadHp < b->healAt) because(b, "%s is down to %d%% HP", s.party[up].species, leadHp);
                 else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
