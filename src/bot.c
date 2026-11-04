@@ -1664,6 +1664,12 @@ static void lead_(Bot *b, const FRState *s, int i, const char *against) {
     because(b, "%s is up against %s next", s->party[i].species, against);
 }
 
+/* A ready trainer's scene on the way ahead (b->sceneFor) other than this one: theirs comes first, so this one's opener waits.
+   Else each puts its own first in turn, for ever. */
+static bool sceneFirst(const Bot *b, FR *fr, int trainer) {
+    return b->sceneFor > 0 && b->sceneFor != trainer && !frTrainerBeaten(fr, b->sceneFor) && frFrames(fr) - b->sceneAt < 1800;
+}
+
 /* Before a trainer's fight: whoever the plan (team.h) sends out first against their first leads; against one that needn't
    be won at all costs, the one in training (b->pick) instead, or else the road's lead (roadLead), if the plan with it
    out first still wins with no one down: its EXP. Worked out again when the party changes, and now and then. True if
@@ -2480,7 +2486,7 @@ static int decide(Bot *b, FR *fr) {
                     snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s.party[partnerFor(&s)].species);
                     because(b, "%s battle two at once: the strongest two go out first", trainer->name);
                     return press(b, FR_START, 4, 12, "START");
-                } else if (!frTrainerDouble(fr, trainer->trainer) && open(b, fr, &s, trainer->trainer, trainer->name)) {
+                } else if (!frTrainerDouble(fr, trainer->trainer) && !sceneFirst(b, fr, trainer->trainer) && open(b, fr, &s, trainer->trainer, trainer->name)) {
                     return press(b, FR_START, 4, 12, "START");
                 } else {
                     b->object = trainer->script, b->activity = BOT_TRAINER;
@@ -2779,7 +2785,7 @@ static int decide(Bot *b, FR *fr) {
                 } else if (hp < maxHp && !inLeague) {
                     kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up to full before the gym";
                     because(b, "There's no running from a gym battle");
-                } else if (open(b, fr, &s, storyTrainer(fr, step), leader)) {
+                } else if (!sceneFirst(b, fr, storyTrainer(fr, step)) && open(b, fr, &s, storyTrainer(fr, step), leader)) {
                     return press(b, FR_START, 4, 12, "START");
                 } else {
                     if (frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;
@@ -3181,6 +3187,7 @@ static int decide(Bot *b, FR *fr) {
         char name[32];
         frTrainerName(fr, trainer, name);
         if (ambushReady(b, fr, &s, trainer)) {
+            b->sceneFor = trainer, b->sceneAt = frFrames(fr);
             if (!frTrainerDouble(fr, trainer) && open(b, fr, &s, trainer, name)) return press(b, FR_START, 4, 12, "START");
             continue;
         }
