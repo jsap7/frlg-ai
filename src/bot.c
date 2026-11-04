@@ -57,6 +57,8 @@ static void lessonKey(const Bot *b, char key[48]) { /* "play.charmander" */
    at; and one per trainer who beat a run, "play.charmander lost 415 121 47": who (the trainer), the one of theirs that
    did it, and what of ours would have answered it (0: nothing that run had). */
 typedef struct { char key[48]; int runs, healAt, runAt, lost[3]; bool loss; } Lesson;
+enum { HEAL_MOST = 60, RUN_MOST = 35 }; /* the most the story's lessons go to: past that, a run heals and flees so soon it never
+                                          trains (run 2: 80 and 50, a Lv 7 Squirtle fleeing Weedles, 60 games lost in a row) */
 
 static bool readLesson(const char *line, Lesson *l) {
     memset(l, 0, sizeof *l);
@@ -75,8 +77,8 @@ void botRecall(Bot *b, const char *path) {
         if (l.loss && b->lostCount < 8) memcpy(b->lostTo[b->lostCount++], l.lost, sizeof l.lost);
         if (l.loss) continue;
         b->run = l.runs + 1;
-        if (l.healAt > b->healAt) b->healAt = l.healAt;
-        if (l.runAt > b->runAt) b->runAt = l.runAt;
+        if (l.healAt > b->healAt) b->healAt = l.healAt < HEAL_MOST ? l.healAt : HEAL_MOST;
+        if (l.runAt > b->runAt) b->runAt = l.runAt < RUN_MOST ? l.runAt : RUN_MOST;
     }
     if (f) fclose(f);
 }
@@ -86,7 +88,8 @@ void botRecall(Bot *b, const char *path) {
 void botRemember(const Bot *b, const char *path) {
     char lines[48][128], key[48];
     int n = 0;
-    Lesson mine = {"", b->run, b->healAt, b->runAt}, l;
+    Lesson mine = {"", b->run, b->healAt < HEAL_MOST ? b->healAt : HEAL_MOST, b->runAt < RUN_MOST ? b->runAt : RUN_MOST}, l; /* (not the
+                                       post-game's 70 and 50: new games ran from every wild battle at half HP) */
     bool known = !b->lostNow[0];
     lessonKey(b, key);
     FILE *f = fopen(path, "r");
@@ -357,6 +360,8 @@ static int planFromHere(Bot *b, FR *fr, const FRState *s, const FRBattle *bt, in
 }
 
 enum { SHOP_RESERVE = 3000 }; /* money kept back when buying them (a Safari trip, balls later) */
+static int shopReserve(FR *fr) { return frFlag(fr, 0x820) ? SHOP_RESERVE : 500; } /* before the first badge, a few Potions come
+                                       first (a new game has ¥3000: it went into Viridian Forest with none, and poison did the rest) */
 
 static int healsHeld(FR *fr) {
     int held = 0;
@@ -728,7 +733,7 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     if (item) {} /* (the one thing asked for) */
     else if (balls < ballsFor && row >= 0) item = b->ball, want = ballsFor - balls;
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
-        row = -1, keep = SHOP_RESERVE;
+        row = -1, keep = shopReserve(fr);
         for (int k = 3; k >= 0 && !item; k--)
             for (int i = 0; i < sh->itemCount; i++)
                 if (sh->items[i] == frItemId(fr, HEALS[k]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
@@ -737,6 +742,10 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         for (int i = 0; i < sh->itemCount && (!item || want <= 0) && revives < 3; i++) /* and a few Revives */
             if (sh->items[i] == frItemId(fr, "REVIVE") && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
                 row = i, item = sh->items[i], want = 3 - revives;
+        int antidotes = frItemCount(fr, frItemId(fr, "ANTIDOTE"));
+        for (int i = 0; i < sh->itemCount && (!item || want <= 0) && antidotes < 2; i++) /* and two Antidotes (see fieldHeal) */
+            if (sh->items[i] == frItemId(fr, "ANTIDOTE") && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
+                row = i, item = sh->items[i], want = 2 - antidotes;
         int repels = 0; /* and with everyone at the cap, Repels (the strongest sold) */
         for (int k = 0; k < 3; k++) repels += frItemCount(fr, frItemId(fr, REPELS[k]));
         for (int k = 0; k < 3 && b->capped && (!item || want <= 0) && repels < 5; k++)
@@ -1155,13 +1164,24 @@ static int teach(Bot *b, FR *fr, const FRState *s, const char *item, const char 
 /* Healing from the bag rather than walking back to a Pokémon Center: when none is within 2 doors, or there's no leaving
    (Victory Road, the League). A fainted one gets a Revive; then whoever's worst off of those standing (under `at`
    percent) gets the smallest item that makes up what they're missing. */
+static bool poisoned(const FRMon *m) { return m->status & 0x88; } /* poison, or bad poison */
+
 static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, int at) {
     const char *label = frMapLabel(fr, here >> 8, here & 255);
     WorldRoute near;
     bool stuckHere = strstr(label, "VictoryRoad") || strstr(label, "PokemonLeague") || strstr(label, "IndigoPlateau");
     int revive = frHasItem(fr, frItemId(fr, "REVIVE")) ? frItemId(fr, "REVIVE") : frHasItem(fr, frItemId(fr, "MAX REVIVE")) ? frItemId(fr, "MAX REVIVE") : 0;
-    if ((!healsHeld(fr) && !revive) || (!stuckHere && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near)))
+    int cure = frHasItem(fr, frItemId(fr, "ANTIDOTE")) ? frItemId(fr, "ANTIDOTE") : frHasItem(fr, frItemId(fr, "FULL HEAL")) ? frItemId(fr, "FULL HEAL") : 0;
+    bool sick = false; /* poisoned: the bag even with a Center near (it can faint on the way) */
+    for (int i = 0; i < s->partyCount; i++) sick |= s->party[i].hp > 0 && poisoned(&s->party[i]);
+    if ((!healsHeld(fr) && !revive && !cure) || (!stuckHere && !sick && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near)))
         return false;
+    for (int i = 0; cure && i < s->partyCount; i++) /* poisoned: it loses HP as it walks, and can faint of it (run 2's Squirtles,
+                                                      60 games running, walking to Viridian's Center after a Weedle) */
+        if (s->party[i].hp > 0 && poisoned(&s->party[i])) {
+            b->healing = b->healCure = true, b->healItem = cure, b->healTarget = i, b->healFrom = s->party[i].hp;
+            return true;
+        }
     for (int i = 0; revive && i < s->partyCount; i++) /* a fainted one first, with a Revive */
         if (s->party[i].speciesId && s->party[i].hp == 0) {
             b->healing = true, b->healItem = revive, b->healTarget = i, b->healFrom = 0;
@@ -1194,8 +1214,9 @@ static int healMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     bool none = b->healTarget < 0; /* an item used on no one (a Repel): done once there's one fewer */
     bool done = none ? frItemCount(fr, b->healItem) < b->healFrom
               : b->stoneFrom ? b->healTarget >= s->partyCount || s->party[b->healTarget].speciesId != b->stoneFrom || !frHasItem(fr, b->healItem)
+              : b->healCure ? b->healTarget >= s->partyCount || !poisoned(&s->party[b->healTarget]) || !frHasItem(fr, b->healItem)
               : b->healTarget >= s->partyCount || s->party[b->healTarget].hp > b->healFrom || !frHasItem(fr, b->healItem);
-    if (done) b->stoneFrom = 0, b->stoneAt = -100000; /* (a stone: work out the next) */
+    if (done) b->stoneFrom = 0, b->stoneAt = -100000, b->healCure = false; /* (a stone: work out the next) */
     char name[16];
     frItemName(fr, b->healItem, name);
     b->activity = BOT_HEAL;
@@ -1984,8 +2005,9 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
             for (int i = 0; i < count && !has; i++) has = frNational(fr, st[i].speciesId) == e->from;
         }
         WorldRoute r;
-        int map = e->map;
-        if (has && (here == map || worldRoute(fr, here, s->x, s->y, depth, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
+        int map = e->map, reach = depth + (n == b->getWas ? 8 : 0); /* (further for the one it's on: run 4 went into Cinnabar's Center for
+                                       Slowbro, one door further from the trade, gave it up, went out, and took it up again, for an hour) */
+        if (has && (here == map || worldRoute(fr, here, s->x, s->y, reach, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
     }
     DexEntry gotEntry = b->getNational ? errandEntry(b, fr) : (DexEntry){0};
     const DexEntry *got = b->getNational ? &gotEntry : NULL;
@@ -2052,8 +2074,8 @@ static int decide(Bot *b, FR *fr) {
             if (a >= 0) snprintf(b->lesson + strlen(b->lesson), sizeof b->lesson - strlen(b->lesson), " would have answered it");
             snprintf(b->goal, sizeof b->goal, "Blacked out! %s", b->lesson);
         } else { /* worn down by wild Pokémon: heal and run sooner */
-            b->healAt = b->healAt + 10 < 80 ? b->healAt + 10 : 80;
-            b->runAt = b->runAt + 10 < 50 ? b->runAt + 10 : 50;
+            b->healAt = b->healAt + 10 < HEAL_MOST ? b->healAt + 10 : HEAL_MOST;
+            b->runAt = b->runAt + 10 < RUN_MOST ? b->runAt + 10 : RUN_MOST;
             snprintf(b->lesson, sizeof b->lesson, "Next run heals at %d%% HP", b->healAt);
             snprintf(b->goal, sizeof b->goal, "Blacked out! %s", b->lesson);
         }
@@ -2388,7 +2410,7 @@ static int decide(Bot *b, FR *fr) {
         b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
-        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->opening = b->swapping = false;
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false;
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
@@ -2404,6 +2426,9 @@ static int decide(Bot *b, FR *fr) {
                                      PP, the Secret Key in reach) */
             bool hurt = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst; /* (the lead: the first
                                                                                                          still standing, as below) */
+            bool sick = false; /* poisoned: a cure from the bag, or a Center (it faints of it, walking) */
+            for (int i = 0; i < s.partyCount; i++) sick |= s.party[i].hp > 0 && poisoned(&s.party[i]);
+            hurt |= sick;
             hurt |= b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first (to raise, train or open) fainted: no EXP while it's down (run 1's
                                            Nidoran♀ led fainted for an hour, Alakazam fighting in its place) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
@@ -2574,7 +2599,9 @@ static int decide(Bot *b, FR *fr) {
         if (stage == BOT_CATCH) {
             int balls = ballsHeld(b, fr);
             bool down = b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first fainted (see hurt): a Center's, not a Potion */
-            if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst || down) { /* the team, its lead or its ace */
+            bool sick = false;
+            for (int i = 0; i < s.partyCount; i++) sick |= s.party[i].hp > 0 && poisoned(&s.party[i]);
+            if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst || down || sick) { /* the team, its lead or its ace */
                 if (!b->lowPP && !b->healFirst && !down && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
                                        (not when it's going to one anyway, for PP or to go in at full strength) */
                     snprintf(b->goal, sizeof b->goal, "Heal from the bag");
@@ -2583,6 +2610,7 @@ static int decide(Bot *b, FR *fr) {
                 }
                 kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";
                 if (down) because(b, "%s fainted, and it's the one put first", s.party[0].species);
+                else if (sick) because(b, "Poisoned: it loses HP with every few steps");
                 else if (b->healFirst) because(b, "A trainer or a scene's ahead: going in at full strength");
                 else if (b->lowPP) because(b, "%s's attacks are nearly out of PP", s.party[0].species);
                 else if (leadHp < b->healAt) because(b, "%s is down to %d%% HP", s.party[up].species, leadHp);
@@ -2597,7 +2625,7 @@ static int decide(Bot *b, FR *fr) {
                 return press(b, 0, 0, 1, "-");
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= SHOP_RESERVE + 1000 &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
                    frFrames(fr) - b->healShopAt > 30 * 3600 && nearby(fr, here, s.x, s.y, "_Mart")) { /* low on healing items, with
@@ -2953,7 +2981,9 @@ static int decide(Bot *b, FR *fr) {
             }
             if (found) hunt = pc = false, person = NULL, b->object = 0;
         }
-        if (!found && mansionStatue(fr, here, &statueX, &statueY)) { /* a switch first */
+        if ((!found || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, &statueX, &statueY)) { /* a
+                                       switch first: when the world sees no way, or saw one the switch has shut (it's laid out as the
+                                       ROM has it; runs 2 and 5 stood at B1F's stairs, the way the world saw walled off) */
             found = true, hunt = pc = false, person = NULL, b->object = 0, r.map = here, r.doors = 0;
             snprintf(text, sizeof text, "Press the Mansion's statue switch (%s)", frFlag(fr, 0x26C) ? "it's on" : "it's off");
             what = text;
@@ -3197,6 +3227,7 @@ static int decide(Bot *b, FR *fr) {
         return press(b, 0, 0, 20, "wait");
     }
     if (length < 0) {
+        if (inMansion(fr, here) && statueX < 0) b->walledAt = frFrames(fr); /* (its statue next: see above) */
         snprintf(b->goal, sizeof b->goal, "No way through, waiting");
         if (getenv("FR_DEBUG_ROUTE")) { /* DEBUG */
             fprintf(stderr, "no route from (%d,%d) kind %d avoid %d:", s.x, s.y, kind, b->avoidCount);

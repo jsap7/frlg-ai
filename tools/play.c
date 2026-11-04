@@ -27,6 +27,7 @@ int main(int argc, char **argv) {
             if (fam > 0 && fam < 387) b.taken[fam >> 3] |= 1 << (fam & 7);
         }
     }
+    if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS")); /* LESSONS=states/lessons.txt: what earlier games learned */
     if (getenv("FLEET")) { /* FLEET=all: as if other runs had every species (fleet-aware catching) */
         static bool owned[DEX_SPECIES];
         for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;
