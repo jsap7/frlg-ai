@@ -357,6 +357,11 @@ static inline bool frShiny(uint32_t personality, uint32_t otId) {
     return ((otId >> 16) ^ (otId & 0xFFFF) ^ (personality >> 16) ^ (personality & 0xFFFF)) < 8;
 }
 void frMapSectionName(FR *fr, int section, char out[24]); /* a met location: "ROUTE 12", "MT. MOON" */
+int frMapSection(FR *fr, int group, int num);              /* the map's section (where it is on the town map), -1 if none */
+bool frRegionCell(FR *fr, int section, int *x, int *y);    /* a section's cell on Kanto's town map (22 by 15), the first found */
+bool frFlyCursor(FR *fr, int *x, int *y);                  /* the fly map's cursor, while it's up */
+int frWorldMapFlag(FR *fr, int group, int num);            /* the flag a town sets on arriving (setworldmapflag): flying there
+                                                              is open once it's set; -1 if it sets none */
 int frBattlerHp(FR *fr, int battler);   /* in a battle: 0 and 2 yours, 1 and 3 theirs */
 int frBattlerSpecies(FR *fr, int battler, int *level);
 void frPartyHp(FR *fr, int *hp, int *maxHp); /* the party's, summed */

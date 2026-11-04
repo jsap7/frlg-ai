@@ -503,6 +503,36 @@ static uint32_t headerOf(FR *fr, int group, int num) {
     return inROM(header) ? header : 0;
 }
 
+int frMapSection(FR *fr, int group, int num) {
+    uint32_t header = headerOf(fr, group, num);
+    return header ? (int)frRead(fr, header + 0x14, 1) : -1; /* MapHeader.regionMapSectionId */
+}
+
+bool frRegionCell(FR *fr, int section, int *x, int *y) {
+    uint32_t grid = frSym(fr, "sRegionMapSections_Kanto"); /* [layer][15][22], layer 0: the map */
+    for (int i = 0; grid && i < 15 * 22; i++)
+        if ((int)frRead(fr, grid + i, 1) == section) return *x = i % 22, *y = i / 22, true;
+    return false;
+}
+
+bool frFlyCursor(FR *fr, int *x, int *y) {
+    uint32_t fly = frRead(fr, frSym(fr, "sFlyMap"), 4), cursor = frRead(fr, frSym(fr, "sMapCursor"), 4);
+    if (!inRAM(fly) || !inRAM(cursor)) return false;
+    *x = (int16_t)frRead(fr, cursor, 2), *y = (int16_t)frRead(fr, cursor + 2, 2); /* struct MapCursor: x, y first */
+    return true;
+}
+
+int frWorldMapFlag(FR *fr, int group, int num) {
+    uint32_t scripts[16];
+    __block int flag = -1;
+    int n = frMapScripts(fr, group, num, scripts, 16);
+    for (int i = 0; i < n && flag < 0; i++)
+        frScriptEach(fr, scripts[i], ^(uint32_t a, int op) {
+            if (op == 0xD0 && flag < 0) flag = frRead(fr, a + 1, 2); /* setworldmapflag */
+        });
+    return flag;
+}
+
 bool frMapSize(FR *fr, int group, int num, int *w, int *h) {
     uint32_t header = headerOf(fr, group, num), layout = header ? frRead(fr, header, 4) : 0;
     if (!inROM(layout)) return false;

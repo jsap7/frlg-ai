@@ -2637,6 +2637,16 @@ static int decide(Bot *b, FR *fr) {
                since (Lt. Surge's beams). If it sees no way off this map at all, leave by any door the live map shows;
                from the next map, plans work again. */
             WorldRoute out;
+            if (b->getNational && stage == BOT_BEAT_BROCK && person) { /* a gift or a trade with no way there from here: half an hour on,
+                                       from wherever it's got to by then (run 3 went in and out of Vermilion for its Farfetch'd) */
+                const DexEntry *e = &dexNow(fr)->e[b->getNational];
+                int slot = 1;
+                for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+                b->skip[slot] = e->script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+                b->getNational = b->getWas = 0, b->getAt = -100000;
+                snprintf(b->goal, sizeof b->goal, "%s: no way there from here, later", what);
+                return press(b, 0, 0, 20, "wait");
+            }
             if (errandStep >= 0) { /* on with the story without it */
                 int slot = 0;
                 for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;

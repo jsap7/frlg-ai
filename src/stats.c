@@ -905,6 +905,27 @@ bool statsSave(const StatsGame *g, const char *folder) {
     return ok && !rename(fresh, path);
 }
 
+/* The plan's entries kept in a record, as earlier builds laid them out. A record from one of those reads with them,
+   converted: adding the gift's script and the fossil's item to DexEntry made every run's record unreadable, and each
+   started a new one partway through ("the recorder joined"). */
+typedef struct { uint8_t action, how, percent, need; int16_t map, from; char text[80]; } DexEntryA;                    /* first */
+typedef struct { uint8_t action, how, percent, need; int16_t map, from; uint32_t script; char text[80]; } DexEntryB;  /* + script */
+enum { ENTRIES = 2 * (DEX_KANTO + 1) }; /* plan and planLater, one after the other */
+static size_t layoutSize(size_t entry) { return sizeof(StatsGame) - ENTRIES * sizeof(DexEntry) + ENTRIES * entry; }
+static void convert(const uint8_t *old, size_t entry, StatsGame *out) {
+    size_t at = offsetof(StatsGame, plan), tail = sizeof(StatsGame) - at - ENTRIES * sizeof(DexEntry);
+    memcpy(out, old, at);
+    DexEntry *e = out->plan; /* (planLater follows plan) */
+    for (int i = 0; i < ENTRIES; i++) {
+        const uint8_t *o = old + at + i * entry;
+        memset(&e[i], 0, sizeof e[i]);
+        memcpy(&e[i], o, 8); /* action, how, percent, need, map, from */
+        if (entry == sizeof(DexEntryB)) memcpy(&e[i].script, o + offsetof(DexEntryB, script), 4);
+        memcpy(e[i].text, o + (entry == sizeof(DexEntryB) ? offsetof(DexEntryB, text) : offsetof(DexEntryA, text)), sizeof e[i].text);
+    }
+    memcpy((uint8_t *)out + at + ENTRIES * sizeof(DexEntry), old + at + ENTRIES * entry, tail);
+}
+
 bool statsRead(const char *folder, int id, StatsGame *out) {
     char path[600];
     pathOf(folder, id, path, sizeof path);
@@ -914,12 +935,18 @@ bool statsRead(const char *folder, int id, StatsGame *out) {
     fseek(file, 0, SEEK_END);
     long length = ftell(file) - (long)sizeof header;
     fseek(file, 0, SEEK_SET);
-    bool ok = length > 0 && fread(header, sizeof header, 1, file) == 1 && header[0] == STATS_MAGIC && header[1] == STATS_VERSION && header[2] == sizeof *out;
-    uint8_t *packed = ok ? malloc(length) : NULL;
+    bool ok = length > 0 && fread(header, sizeof header, 1, file) == 1 && header[0] == STATS_MAGIC && header[1] == STATS_VERSION;
+    size_t entry = !ok ? 0 : header[2] == sizeof *out ? sizeof(DexEntry) : header[2] == layoutSize(sizeof(DexEntryB)) ? sizeof(DexEntryB)
+                 : header[2] == layoutSize(sizeof(DexEntryA)) ? sizeof(DexEntryA) : 0;
+    ok = ok && entry;
+    uint8_t *packed = ok ? malloc(length) : NULL, *old = ok && entry != sizeof(DexEntry) ? malloc(header[2]) : NULL;
     ok = ok && fread(packed, length, 1, file) == 1;
     fclose(file);
-    uLongf size = sizeof *out;
-    ok = ok && uncompress((Bytef *)out, &size, packed, length) == Z_OK && size == sizeof *out && out->id == id;
+    uLongf size = ok ? header[2] : 0;
+    ok = ok && uncompress(old ? old : (Bytef *)out, &size, packed, length) == Z_OK && size == header[2];
+    if (ok && old) convert(old, entry, out);
+    free(old);
+    ok = ok && out->id == id;
     free(packed);
     return ok;
 }
