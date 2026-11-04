@@ -240,6 +240,7 @@ typedef struct { /* a game in short: each run's snapshot (RunView.record) and th
     uint32_t luckyEncounters;
     uint32_t money;
     uint16_t trades;               /* link trades done */
+    uint16_t shinies;              /* shinies met */
     uint16_t deferred;             /* on the Pokédex plan's deferred list now */
     uint16_t answer;               /* a blackout's: what would have answered them (endLost[2]), and the lesson */
     char lesson[96];

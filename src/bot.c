@@ -537,10 +537,14 @@ static int battle(Bot *b, FR *fr) {
     }
     bool unseen = bt.ghost && !frHasItem(fr, frItemId(fr, "SILPH SCOPE")); /* a ghost it can't see: no catching, no hitting */
     /* No running from one that won't come again, nor from the Marowak (its scene starts over until it's beaten). */
-    bool stay = bt.once || (bt.ghost && !unseen);
+    /* A shiny (1 in 8,192) is caught whatever it is, owned or not: never run from, never knocked out, every ball tried.
+       The bank keeps every one. */
+    FRMonData wildData;
+    bool shiny = !bt.trainer && frEnemyData(fr, 0, &wildData) && frShiny(wildData.personality, wildData.otId);
+    bool stay = bt.once || shiny || (bt.ghost && !unseen);
     /* With the scope, the only ghost battle left is Pokémon Tower's Marowak: it dodges every ball, so it's fought. */
     bool wanted = (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
-                  !frOwned(fr, frNational(fr, foeSpecies)) && ballsHeld(b, fr) && (b->throws < 8 || bt.once);
+                  (!frOwned(fr, frNational(fr, foeSpecies)) || shiny) && ballsHeld(b, fr) && (b->throws < 8 || bt.once || shiny);
     if (unseen && !bt.trainer) { /* run: it can't be beaten without the Silph Scope */
         snprintf(b->goal, sizeof b->goal, "Run from the ghost");
         because(b, "Without the Silph Scope it can't be hit or caught");
@@ -568,7 +572,8 @@ static int battle(Bot *b, FR *fr) {
             if (bt.phase == FR_CHOOSE_MOVE && bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
         } else if (ready || flees || me->hp * 100 < me->maxHp * b->runAt) {
             b->throwing = true;
-            because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
+            if (shiny) because(b, "It's shiny (1 in 8,192): every ball it takes; it's at %d%% HP", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
+            else because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
             if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
             if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
@@ -710,7 +715,8 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     for (int k = 1; k >= 0 && row < 0; k--) /* only pricier ones on sale: the cheaper of those */
         for (int i = 0; i < sh->itemCount; i++)
             if (sh->items[i] == b->balls[k]) row = i, b->ball = b->balls[k];
-    if (balls < b->shopFor && row >= 0) item = b->ball, want = b->shopFor - balls;
+    int ballsFor = b->shopFor > 5 ? b->shopFor : 5; /* never under five: a shiny can come any time (run 2, 8 badges, carried none) */
+    if (balls < ballsFor && row >= 0) item = b->ball, want = ballsFor - balls;
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
         row = -1, keep = SHOP_RESERVE;
         for (int k = 3; k >= 0 && !item; k--)
@@ -2251,12 +2257,14 @@ static int decide(Bot *b, FR *fr) {
                 return press(b, 0, 0, 1, "-");
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && healsHeld(fr) < 3 && frMoney(fr) >= SHOP_RESERVE + 1000 &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= SHOP_RESERVE + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && /* (not from inside Victory Road: see walledIn) */
                    frFrames(fr) - b->healShopAt > 30 * 3600) { /* low on healing items, with money: a Mart first (once in a while:
                                                                   the nearest may not sell them) */
-            kindOf = "_Mart", person = "_EventScript_Clerk", what = "Stock up on healing items at the nearest Mart", shop = true;
-            because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
+            kindOf = "_Mart", person = "_EventScript_Clerk", shop = true;
+            what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
+            if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
+            else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
             while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step)))))

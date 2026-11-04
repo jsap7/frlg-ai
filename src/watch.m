@@ -2490,13 +2490,13 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     return [self drawNumbers:y];
 }
 
-/* The fleet's totals, eight tiles across. */
+/* The fleet's totals, nine tiles across. */
 - (CGFloat)drawTotals:(CGFloat)y {
-    int live = 0, champions = 0, blackouts = 0, best = 0, battles = 0, trainers = 0, caught = 0, stalls = 0, evolved = 0, owned = 0, seen = 0;
+    int live = 0, champions = 0, blackouts = 0, best = 0, battles = 0, trainers = 0, caught = 0, stalls = 0, evolved = 0, owned = 0, seen = 0, wild = 0, shinies = 0;
     for (int k = 0; k < archiveCount; k++) {
         const StatsSummary *s = &archive[k];
         champions += s->end == STATS_CHAMPION, blackouts += s->end == STATS_BLACKOUT, best = MAX(best, s->badges);
-        battles += s->battles, trainers += s->trainerBattles, caught += s->captures, stalls += s->stalls;
+        battles += s->battles, trainers += s->trainerBattles, caught += s->captures, stalls += s->stalls, wild += s->wildBattles, shinies += s->shinies;
     }
     int furthest = -1;
     for (int i = 0; i < count; i++) {
@@ -2517,19 +2517,20 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     if (nowHolders.count) [holders addObject:[NSString stringWithFormat:@"Run%@ %@ now", nowHolders.count > 1 ? @"s" : @"", [nowHolders componentsJoinedByString:@" and "]]];
     if (earlier.count) [holders addObject:[NSString stringWithFormat:@"an earlier Run %@", earlier.lastObject]];
     NSString *championNote = champions ? @"the Hall of Fame's" : furthest >= 0 ? [NSString stringWithFormat:@"Run %02d is at %@", furthest + 1, [self placeShort:views[furthest].record.map]] : @"none yet";
-    struct { NSString *label, *value, *sub; unsigned color; } t[8] = {
+    struct { NSString *label, *value, *sub; unsigned color; } t[9] = {
         {@"GAMES", @(archiveCount).stringValue, [NSString stringWithFormat:@"%d playing · %d ended", live, MAX(0, archiveCount - live)], TEXT},
         {@"CHAMPIONS", @(champions).stringValue, championNote, 0xFFD166},
         {@"BLACKOUTS", @(blackouts).stringValue, blackouts ? @"every one ended a game" : @"none yet", RED},
         {@"BEST", [NSString stringWithFormat:@"%d badge%s", best, best == 1 ? "" : "s"], holders.count ? [holders componentsJoinedByString:@" · "] : @"none yet", AMBER},
-        {@"BATTLES", number(battles), [NSString stringWithFormat:@"%@ against trainers", number(trainers)], TEXT},
+        {@"BATTLES", number(battles), [NSString stringWithFormat:@"%@ wild · %@ trainers", number(wild), number(trainers)], TEXT},
         {@"CAUGHT", number(caught), [NSString stringWithFormat:@"%d more by evolving", evolved], CYAN},
         {@"FLEET DEX", [NSString stringWithFormat:@"%d/151", owned], [NSString stringWithFormat:@"%d seen", seen], CYAN},
-        {@"STALLS", number(stalls), stalls ? @"every one repaired" : @"none yet", AMBER}};
+        {@"STALLS", number(stalls), stalls ? @"every one repaired" : @"none yet", AMBER},
+        {@"SHINIES", @(shinies).stringValue, [NSString stringWithFormat:@"in %@ wild · 1 in 8,192 each", number(wild)], 0xFFD166}};
     NSFont *lf = pixel(10), *vf = pixel(26), *nf = sans(12, 400);
-    CGFloat w = (1392 - 70) / 8.0, h = 0;
-    for (int i = 0; i < 8; i++) h = fmax(h, 15 + lineOf(lf) + 4 + wrapHeight(t[i].value, vf, w - 34) + 4 + wrapHeight(t[i].sub, nf, w - 34) + 15);
-    for (int i = 0; i < 8; i++) {
+    CGFloat w = (1392 - 80) / 9.0, h = 0;
+    for (int i = 0; i < 9; i++) h = fmax(h, 15 + lineOf(lf) + 4 + wrapHeight(t[i].value, vf, w - 34) + 4 + wrapHeight(t[i].sub, nf, w - 34) + 15);
+    for (int i = 0; i < 9; i++) {
         CGFloat tx = 24 + i * (w + 10), cy = y + 15;
         box(TL(tx, y, w, h), PANEL, 1, LINE, 1, 14);
         text(t[i].label, lf, TEXT2, 1.5, tx + 17, cy, 0);
@@ -3147,13 +3148,21 @@ static CGFloat tileRow(int n, NSString *const *labels, NSString *const *values, 
     for (NSNumber *k in mine)
         if (archive[k.intValue].id < g->id && !strncmp(archive[k.intValue].foe, "LEADER", 6)) gymLosses++;
     double hours = g->play / 3600.0;
-    NSString *labels[9] = {@"PLAY TIME", @"BADGES", @"OWNED", @"STEPS", @"BATTLES", @"CAUGHT", @"CENTER VISITS", @"LEDGES", @"MONEY"};
+    NSString *labels[9] = {@"PLAY TIME", @"BADGES", @"OWNED", @"STEPS", @"BATTLES", @"CAUGHT", @"CENTER VISITS", @"SHINIES", @"MONEY"};
+    NSMutableArray<NSString *> *shinyNames = [NSMutableArray new];
+    for (int i = 0; i < g->shinyCount; i++) {
+        char sn[13] = "";
+        frSpeciesName(self.rom, g->shinies[i].species, sn); /* (national is the species number for the first 251) */
+        [shinyNames addObject:[NSString stringWithFormat:@"%s%s", sn, g->shinies[i].caught ? "" : " (got away)"]];
+    }
     NSString *values[9] = {hm(g->play), @(g->badges).stringValue, @(g->owned).stringValue, number(g->counters[5]), number(g->counters[7]), number(g->counters[11]),
-                           number(g->counters[15]), number(g->counters[43]), money(g->money)};
+                           number(g->counters[15]), @(g->shinyCount).stringValue, money(g->money)};
     NSString *subs[9] = {[NSString stringWithFormat:@"game %d", g->attempt],
                          !g->badges ? @"none yet" : gymLosses ? [NSString stringWithFormat:@"%d gym loss%s before", gymLosses, gymLosses == 1 ? "" : "es"] : @"all in one try",
-                         @"of 151", [NSString stringWithFormat:@"about %.0f km", g->counters[5] / 1000.0], [NSString stringWithFormat:@"%@ trainers", number(g->counters[9])],
-                         @"the game's count", hours >= 0.5 ? [NSString stringWithFormat:@"%.1f an hour", g->counters[15] / hours] : @"—", @"jumped",
+                         @"of 151", [NSString stringWithFormat:@"about %.0f km", g->counters[5] / 1000.0],
+                         [NSString stringWithFormat:@"%@ wild · %@ trainers", number(g->counters[8]), number(g->counters[9])],
+                         @"the game's count", hours >= 0.5 ? [NSString stringWithFormat:@"%.1f an hour", g->counters[15] / hours] : @"—",
+                         shinyNames.count ? [shinyNames componentsJoinedByString:@", "] : [NSString stringWithFormat:@"in %@ wild · 1 in 8,192 each", number(g->counters[8])],
                          [NSString stringWithFormat:@"%@ from trainers", money(g->fromTrainers)]};
     CGFloat y = tileRow(9, labels, values, subs, top) + 20;
 

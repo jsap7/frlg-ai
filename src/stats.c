@@ -859,7 +859,7 @@ void statsSummarize(const StatsGame *g, StatsSummary *o) {
     }
     o->steps = g->counters[5], o->battles = g->counters[7], o->wildBattles = g->counters[8], o->trainerBattles = g->counters[9];
     o->captures = g->counters[11], o->centers = g->counters[15], o->ledges = g->counters[43], o->safari = g->counters[17];
-    o->wins = g->wins, o->losses = g->losses, o->escapes = g->escapes, o->stalls = g->stallTotal;
+    o->wins = g->wins, o->losses = g->losses, o->escapes = g->escapes, o->stalls = g->stallTotal, o->shinies = g->shinyCount;
     o->stallFree = g->play > g->lastStall && g->play - g->lastStall > g->stallFree ? g->play - g->lastStall : g->stallFree;
     bool ended = g->end == STATS_BLACKOUT || g->end == STATS_ABANDONED;
     o->map = ended ? g->endMap : g->map, o->x = ended ? g->endX : g->x, o->y = ended ? g->endY : g->y;
