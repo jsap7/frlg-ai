@@ -540,7 +540,7 @@ static int battle(Bot *b, FR *fr) {
     /* A shiny (1 in 8,192) is caught whatever it is, owned or not: never run from, never knocked out, every ball tried.
        The bank keeps every one. */
     FRMonData wildData;
-    bool shiny = !bt.trainer && frEnemyData(fr, 0, &wildData) && frShiny(wildData.personality, wildData.otId);
+    bool shiny = !bt.trainer && frEnemyData(fr, 0, &wildData) && wildData.otId == frTrainerIdNumber(fr) && frShiny(wildData.personality, wildData.otId);
     bool stay = bt.once || shiny || (bt.ghost && !unseen);
     /* With the scope, the only ghost battle left is Pokémon Tower's Marowak: it dodges every ball, so it's fought. */
     bool wanted = (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&

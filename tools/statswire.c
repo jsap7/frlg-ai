@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
             n = count * sizeof *list;
             if (!count || uncompress((Bytef *)list, &n, data + 4, length - 4) == Z_OK) {
                 printf("A: %u games:", count);
-                for (uint32_t i = 0; i < count; i++) printf(" %d (Run %02d #%d, %s)", list[i].id, list[i].slot + 1, list[i].attempt, list[i].end ? "ended" : "playing");
+                for (uint32_t i = 0; i < count; i++) printf(" %d (Run %02d #%d, %s, %u shinies, %u wild)", list[i].id, list[i].slot + 1, list[i].attempt, list[i].end ? "ended" : "playing", list[i].shinies, list[i].wildBattles);
                 printf("\n");
                 archive = true;
                 if (count && !asked) firstId = list[0].id, ask(fd, 'B', firstId), ask(fd, 'B', 99999), asked = 1;

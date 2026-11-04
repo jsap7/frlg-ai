@@ -607,7 +607,9 @@ static void battleStart(StatsGame *g, StatsWork *w, FR *fr) {
     while (t < g->tallyCount && !(g->tally[t].map == b->map && g->tally[t].species == b->wildNational)) t++;
     if (t == g->tallyCount && t < STATS_TALLY) g->tally[g->tallyCount++] = (__typeof__(g->tally[0])){b->map, b->wildNational, 0};
     if (t < g->tallyCount) g->tally[t].count++;
-    if (frShiny(d.personality, d.otId) && g->shinyCount < STATS_SHINIES)
+    /* A wild one carries the player's ID; anything else is the data not yet set (a battle read as it resumes from a save
+       counted five "shinies" at the fleet's restarts) */
+    if (d.otId == w->player && frShiny(d.personality, d.otId) && g->shinyCount < STATS_SHINIES)
         g->shinies[b->shiny = g->shinyCount++] = (__typeof__(g->shinies[0])){b->wildNational, b->map, b->at, false};
 }
 
