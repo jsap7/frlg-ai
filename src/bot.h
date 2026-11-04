@@ -40,6 +40,9 @@ typedef struct {
     int stockUp;                     /* ...at least this many: a once-only catch is next (Snorlax) */
     int healFor;                     /* ...and healing items, after the balls */
     long healShopAt;                 /* when it last went shopping (it tries for healing items now and then) */
+    long teachRetry;                 /* an HM no one can learn: tried again from then */
+    long huntAfter;                  /* nowhere to hunt from where it was: not again till then */
+    int blank;                       /* frames in a row it decided nothing */
     bool healing;                    /* using one from the bag, on the field: */
     int healItem, healTarget, healFrom; /* ...which, on which party slot, and its HP before */
     int paceX, paceY, paceAxis;      /* the trainer being walked up to, where it was last seen, and the way it paces (1: up and

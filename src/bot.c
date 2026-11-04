@@ -1097,16 +1097,18 @@ static int teach(Bot *b, FR *fr, const FRState *s, const char *item, const char 
     }
     if (b->learner < 0) {
         FRStored st[64];
-        int n = frStored(fr, st, 64), box = frBox(fr);
-        for (int i = 0; i < n; i++)
-            if (st[i].box == box && frCanLearnTM(fr, st[i].speciesId, tm)) {
+        int n = frStored(fr, st, 64);
+        for (int i = 0; i < n; i++) /* (any box: the PC turns them) */
+            if (frCanLearnTM(fr, st[i].speciesId, tm)) {
                 b->pick = (TeamPick){true, -1, st[i].box, st[i].slot, st[i].speciesId, st[i].level, st[i].level, 0, ""};
                 memcpy(b->pick.name, st[i].species, sizeof b->pick.name);
                 b->teamOp = TEAM_FETCH;
                 return -1;
             }
-        snprintf(b->goal, sizeof b->goal, "No one can learn %s", move);
-        b->done = true;
+        /* no one at all: on with everything else (catching brings one, sooner or later), and try again in half an hour;
+           it used to end the run here (run 1, a Bulbasaur team with no one for Surf) */
+        snprintf(b->goal, sizeof b->goal, "No one can learn %s yet: catching on", move);
+        b->teachRetry = frFrames(fr) + 30 * 3600;
         return press(b, 0, 0, 1, "-");
     }
     b->teaching = true;
@@ -1651,6 +1653,8 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
        Alakazam and the rest at 33-37, then had everything left to train). */
     enum { BAND = 8 };
     int top = 0, behind = -1;
+    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) return; /* (no training in the League: run 2
+                                                                                  waited in Bruno's room to raise Venomoth one level) */
     for (int i = 0; i < s->partyCount; i++) top = s->party[i].speciesId && s->party[i].level > top ? s->party[i].level : top;
     int floor = (top < b->cap ? top : b->cap) - BAND;
     for (int i = 0; i < s->partyCount; i++) {
@@ -2048,7 +2052,10 @@ static int decide(Bot *b, FR *fr) {
         if (!b->ball) b->ball = frItemId(fr, "POKé BALL");
         b->activity = BOT_TRAVEL;
         b->why[0] = 0;
-        int leadHp = s.party[0].maxHp ? s.party[0].hp * 100 / s.party[0].maxHp : 0, teamHp = maxHp ? hp * 100 / maxHp : 0;
+        int up = 0; /* the lead: the first still standing (a fainted one first sent run 6 for a Center it couldn't reach from Victory
+                       Road; the team's HP still says when to heal) */
+        while (up < s.partyCount - 1 && !s.party[up].hp) up++;
+        int leadHp = s.party[up].maxHp ? s.party[up].hp * 100 / s.party[up].maxHp : 0, teamHp = maxHp ? hp * 100 / maxHp : 0;
         const FRMon *lead = &s.party[0], *ace = NULL; /* ace: the strongest after the lead, who comes in when the lead can't cope */
         for (int i = 1; i < s.partyCount; i++)
             if (!ace || s.party[i].level > ace->level) ace = &s.party[i];
@@ -2069,7 +2076,8 @@ static int decide(Bot *b, FR *fr) {
             if (strstr(frMapLabel(fr, s.mapGroup, s.mapNum), "VictoryRoad") || !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14))
                 b->lowPP = false; /* going back for PP (by Route 23) sets its boulders back: on to the League's Center; and
                                      inside the League there's no Center to go back to: on with what's left */
-            bool hurt = hp * 100 < maxHp * b->healAt || lead->hp * 100 < lead->maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst;
+            bool hurt = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst; /* (the lead: the first
+                                                                                                         still standing, as below) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
                                                                    on with what's left */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
@@ -2228,14 +2236,14 @@ static int decide(Bot *b, FR *fr) {
                                                      came back to push it again); the Plateau's Mart is on the way */
                 bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
-                stage = armed && seen && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
+                stage = armed && seen && frFrames(fr) >= b->huntAfter && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
                     return huntOdds(fr, map, area, NULL) >= 1; /* rare ones too (those the plan hunts) */
                 }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
             }
         }
         if (stage == BOT_CATCH) {
             int balls = ballsHeld(b, fr);
-            if (hp * 100 < maxHp * b->healAt || s.party[0].hp * 100 < s.party[0].maxHp * b->healAt || aceHurt || b->lowPP || b->healFirst) { /* the team, its lead or its ace */
+            if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst) { /* the team, its lead or its ace */
                 if (!b->lowPP && !b->healFirst && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
                                        (not when it's going to one anyway, for PP or to go in at full strength) */
                     snprintf(b->goal, sizeof b->goal, "Heal from the bag");
@@ -2245,7 +2253,7 @@ static int decide(Bot *b, FR *fr) {
                 kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";
                 if (b->healFirst) because(b, "A trainer or a scene's ahead: going in at full strength");
                 else if (b->lowPP) because(b, "%s's attacks are nearly out of PP", s.party[0].species);
-                else if (leadHp < b->healAt) because(b, "%s is down to %d%% HP", s.party[0].species, leadHp);
+                else if (leadHp < b->healAt) because(b, "%s is down to %d%% HP", s.party[up].species, leadHp);
                 else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
                 else because(b, "The team is down to %d%% HP", teamHp);
             } else if (!balls && frMoney(fr) >= 200) {
@@ -2258,7 +2266,8 @@ static int decide(Bot *b, FR *fr) {
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= SHOP_RESERVE + 1000 &&
-                   strncmp(label, "VictoryRoad_", 12) && /* (not from inside Victory Road: see walledIn) */
+                   strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
+                                                                walledIn; nor the League, where there's no way out to one) */
                    frFrames(fr) - b->healShopAt > 30 * 3600) { /* low on healing items, with money: a Mart first (once in a while:
                                                                   the nearest may not sell them) */
             kindOf = "_Mart", person = "_EventScript_Clerk", shop = true;
@@ -2267,7 +2276,8 @@ static int decide(Bot *b, FR *fr) {
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
-            while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step)))))
+            while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) ||
+                                                                     (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry)))
                 step++;
             if (step < STORY_COUNT && errand(step)) errandStep = step;
             if (step == STORY_COUNT) {
@@ -2470,6 +2480,12 @@ static int decide(Bot *b, FR *fr) {
                     return true; /* the Plateau's Mart is a counter in its Center: the only one north of Victory Road */
                 return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination && near;
             }, &r);
+        }
+        if (!found && hunt && !train && b->mission == BOT_PLAY) { /* nowhere to hunt from here (walled into Victory Road): on with
+                                       the story, and hunting again in 10 game minutes (this ended run 6's game) */
+            b->huntAfter = frFrames(fr) + 10 * 3600;
+            snprintf(b->goal, sizeof b->goal, "Nowhere to hunt from here: on with the story");
+            return press(b, 0, 0, 1, "-");
         }
         if (!found && hunt && !train) {
             b->done = true;
@@ -2866,7 +2882,15 @@ uint32_t botStep(Bot *b, FR *fr) {
     if (b->hold > 0) return b->hold--, b->keys;
     if (b->rest > 0) return b->rest--, 0;
     decide(b, fr);
-    if (b->hold > 0) return b->hold--, b->keys;
-    if (b->rest > 0) b->rest--;
+    if (b->hold > 0) return b->blank = 0, b->hold--, b->keys;
+    if (b->rest > 0) return b->blank = 0, b->rest--, 0;
+    /* Nothing decided for 10 seconds, a game going: a screen it doesn't know (a save made with the field's party screen
+       open, resumed after a restart, left run 1 waiting half an hour). Back out of it. */
+    if (++b->blank > 600) {
+        FRState s;
+        frState(fr, &s);
+        b->blank = 0;
+        if (s.partyCount > 0) return snprintf(b->goal, sizeof b->goal, "Back out of a screen it doesn't know"), b->keys = FR_B, b->hold = 3, FR_B;
+    }
     return 0;
 }
