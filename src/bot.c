@@ -779,6 +779,15 @@ static bool stillStored(FR *fr, const TeamPick *p) {
     return false;
 }
 
+/* Holding Mail: the PC won't take it (the in-game trade's Jynx comes with Fab Mail, and run 5 tried to store it for good). */
+static bool holdsMail(FR *fr, int slot) {
+    FRMonData d;
+    char name[16];
+    if (!frPartyData(fr, slot, &d) || !d.item) return false;
+    frItemName(fr, d.item, name);
+    return strstr(name, "MAIL") != NULL;
+}
+
 static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     const TeamPick *p = b->raising ? &b->raise : b->opening ? &b->opener : b->swapping ? &b->fetch : &b->pick;
     int members = 0; /* the party's count only catches up once the box screen closes */
@@ -811,7 +820,7 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
             return press(b, ahead <= 7 ? FR_RIGHT : FR_LEFT, 4, 24, ahead <= 7 ? "next box" : "box before");
         }
         for (int i = 0; store && mu->area == 1 && b->swapping && i < s->partyCount; i++) /* the one the six leave out */
-            if (s->party[i].speciesId == b->storeSpecies && s->party[i].level == b->storeLevel) target = i;
+            if (s->party[i].speciesId == b->storeSpecies && s->party[i].level == b->storeLevel && !holdsMail(fr, i)) target = i;
         if (store && mu->area == 1 && target < 0) { /* the lowest-level Pokémon after the lead, not one with a field move (Cut, Surf...:
                                          they only work from the party) unless all are */
             bool (^field)(int) = ^bool(int i) {
@@ -821,7 +830,8 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
             };
             for (int pass = 0; pass < 2 && target < 0; pass++)
                 for (int i = 1; i < s->partyCount; i++)
-                    if (s->party[i].speciesId && (pass || !field(i)) && (target < 0 || s->party[i].level <= s->party[target].level)) target = i;
+                    if (s->party[i].speciesId && (pass || !field(i)) && !holdsMail(fr, i) && (target < 0 || s->party[i].level <= s->party[target].level))
+                        target = i;
         } else if (fetch && !store && mu->area == 0)
             target = p->boxSlot;
         if (target < 0) return press(b, FR_B, 4, 12, "B");
@@ -1367,7 +1377,7 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
                                                                                      that one, whatever it costs */
     static _Thread_local FRStored stored[420];
     FRWild there[16];
-    int count = frStored(fr, stored, 420), box = frBox(fr), kinds = wild >= 0 ? frWild(fr, wild >> 8, wild & 255, FR_LAND, there, 16) : 0;
+    int count = frStored(fr, stored, 420), kinds = wild >= 0 ? frWild(fr, wild >> 8, wild & 255, FR_LAND, there, 16) : 0;
     double perBattle = 0, wildLevel = 0; /* a wild battle's EXP there, on average (base EXP x level / 7), and its level */
     for (int i = 0; i < kinds; i++) {
         FRSpecies sp;
@@ -1381,8 +1391,8 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
     for (int i = 0; i < s->partyCount + count; i++) {
         bool party = i < s->partyCount;
         const FRStored *st = party ? NULL : &stored[i - s->partyCount];
-        if (st && st->box != box) continue;
-        int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into;
+        int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into; /* (any box:
+                                                                                                 the PC turns them) */
         int at = frEvolution(fr, species, &into);
         if (!at || at > cap || frOwned(fr, frNational(fr, into)) || (keep && species != keep)) continue; /* (not past the cap) */
         FRSpecies sp;
@@ -1392,7 +1402,8 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         bool fights = false;
         for (int k = 0; k < 4; k++) fights |= moves[k] && teamWorth(fr, species, moves[k]) > 0;
         double share = fights && level + 5 >= wildLevel ? 1 : 0.5;
-        if (exp >= best || (!keep && exp > RAISE_BATTLES * perBattle * share)) continue; /* too long a job here and now */
+        /* too long a job here and now; after the Hall of Fame it's the main one left, so four times as long */
+        if (exp >= best || (!keep && exp > RAISE_BATTLES * perBattle * share * (frFlag(fr, 0x82C) ? 4 : 1))) continue;
         best = exp;
         *out = (TeamPick){true, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, at, exp, ""};
         memcpy(out->name, party ? s->party[i].species : st->species, sizeof out->name);
