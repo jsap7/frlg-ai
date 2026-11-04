@@ -1621,6 +1621,12 @@ static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name
     return true;
 }
 
+/* Why b->pick trains: for the next fight, or to keep the team together. */
+static void whyTrain(Bot *b, const char *name, int need, const char *leader, const char *tail) {
+    if (b->pick.band) because(b, "%s is furthest behind: the team comes up together, to Lv %d", name, need);
+    else because(b, "%s at Lv %d would get the team ready for %s%s", name, need, leader, tail);
+}
+
 /* Who trains for a gym's leader (b->pick), worked out again when the party changes, and now and then: whoever'd get the
    team ready for them for the least EXP (teamTrainee), up to the cap, one that can knock things out itself first. If no
    one gets it there alone and it'd lose, the one that comes closest, as far as it goes, then the next; if it'd win with
@@ -1634,6 +1640,23 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
     teamTrainee(fr, s, leader, b->cap, tough, &b->pick);
     if (!b->pick.found && b->pick.partySlot >= 0 && b->pick.need > b->pick.level && !teamWins(fr, s, leader, tough)) b->pick.found = true;
+    /* A balanced team all the way, not one carry: no one that can fight falls more than BAND levels behind the strongest
+       (the cap holds that one). The one furthest behind trains first, ready or not (runs reached the League with a Lv 68
+       Alakazam and the rest at 33-37, then had everything left to train). */
+    enum { BAND = 8 };
+    int top = 0, behind = -1;
+    for (int i = 0; i < s->partyCount; i++) top = s->party[i].speciesId && s->party[i].level > top ? s->party[i].level : top;
+    int floor = (top < b->cap ? top : b->cap) - BAND;
+    for (int i = 0; i < s->partyCount; i++) {
+        const FRMon *m = &s->party[i];
+        if (!m->speciesId || m->level >= floor || teamFighting(fr, m->speciesId, m->level, m->moves, floor) < floor) continue;
+        if (behind < 0 || m->level < s->party[behind].level) behind = i;
+    }
+    if (behind >= 0) {
+        const FRMon *m = &s->party[behind];
+        b->pick = (TeamPick){true, behind, 0, 0, m->speciesId, m->level, floor, 0, "", true};
+        memcpy(b->pick.name, m->species, sizeof b->pick.name);
+    }
     b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = s->party[0].speciesId * 8 + s->partyCount;
 }
 
@@ -2099,7 +2122,7 @@ static int decide(Bot *b, FR *fr) {
             } else if (lineup) {
                 const char *leader = strstr(STORY[gym].name, "· ") ? strstr(STORY[gym].name, "· ") + 3 : STORY[gym].name;
                 b->teamOp = b->pick.partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
-                because(b, "%s at Lv %d would get the team ready for %s: it leads and trains on the way", b->pick.name, b->pick.need, leader);
+                whyTrain(b, b->pick.name, b->pick.need, leader, ": it leads and trains on the way");
                 if (b->teamOp == TEAM_LEAD) {
                     b->activity = BOT_TEAM;
                     snprintf(b->goal, sizeof b->goal, "Put %s first in the party", b->pick.name);
@@ -2330,11 +2353,11 @@ static int decide(Bot *b, FR *fr) {
                     kindOf = "_PokemonCenter_1F", pc = true;
                     snprintf(text, sizeof text, "Take %s out of the PC", p->name);
                     what = text;
-                    because(b, "%s at Lv %d would get the team ready for %s", p->name, p->need, leader);
+                    whyTrain(b, p->name, p->need, leader, "");
                 } else if (b->teamOp == TEAM_LEAD) {
                     b->activity = BOT_TEAM;
                     snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
-                    because(b, "%s at Lv %d would get the team ready for %s: it leads while it trains", p->name, p->need, leader);
+                    whyTrain(b, p->name, p->need, leader, ": it leads while it trains");
                     return press(b, FR_START, 4, 12, "START");
                 } else if (!inLeague && (lead->hp * 100 < lead->maxHp * (b->healAt + 10) || aceHurt || b->lowPP)) {
                     kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = b->lowPP ? "Restore PP at the nearest Pokémon Center" : "Heal up at the nearest Pokémon Center";

@@ -10,6 +10,7 @@ typedef struct {
     int species, level, need;    /* what it is now, and the level it's wanted at */
     uint32_t exp;                /* the EXP it still needs to get there */
     char name[13];
+    bool band;                   /* picked to keep the team together (furthest behind), not for the next fight */
 } TeamPick;
 
 /* Team against team: theirs played out against ours, a duel at a time, HP and PP carried over, theirs coming out as the
