@@ -1216,7 +1216,7 @@ static int healMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
               : b->stoneFrom ? b->healTarget >= s->partyCount || s->party[b->healTarget].speciesId != b->stoneFrom || !frHasItem(fr, b->healItem)
               : b->healCure ? b->healTarget >= s->partyCount || !poisoned(&s->party[b->healTarget]) || !frHasItem(fr, b->healItem)
               : b->healTarget >= s->partyCount || s->party[b->healTarget].hp > b->healFrom || !frHasItem(fr, b->healItem);
-    if (done) b->stoneFrom = 0, b->stoneAt = -100000, b->healCure = false; /* (a stone: work out the next) */
+    if (done) b->stoneFrom = 0, b->stoneAt = -100000; /* (a stone: work out the next; healCure stays till the menus are closed) */
     char name[16];
     frItemName(fr, b->healItem, name);
     b->activity = BOT_HEAL;
@@ -2179,7 +2179,9 @@ static int decide(Bot *b, FR *fr) {
         if (mu.cursor != target) return press(b, mu.cursor < target ? FR_DOWN : FR_UP, 4, 8, mu.cursor < target ? "down" : "up");
         return press(b, FR_A, 4, 16, "A");
     }
-    if (s.partyMenu && !mu.battle) return press(b, 0, 0, 4, "wait"); /* the field's party screen mid-swap */
+    if (s.partyMenu && !mu.battle) /* the field's party screen mid-swap; B now and then, for a message nothing's reading (a save
+                                      made on "It won't have any effect", resumed by a bot that wasn't healing, waited for good) */
+        return b->presses++ % 30 < 29 ? press(b, 0, 0, 4, "wait") : press(b, FR_B, 4, 8, "B");
     if (s.partyMenu) { /* the battle's: who it's switching to, or (one fainted) whoever'd do best (A on them, A on SHIFT).
                           While it's open the game keeps the party in the screen's order, the one out first. */
         FRBattle bt;
