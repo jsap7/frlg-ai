@@ -508,6 +508,11 @@ int frMapSection(FR *fr, int group, int num) {
     return header ? (int)frRead(fr, header + 0x14, 1) : -1; /* MapHeader.regionMapSectionId */
 }
 
+int frMapType(FR *fr, int group, int num) {
+    uint32_t header = headerOf(fr, group, num);
+    return header ? (int)frRead(fr, header + 0x17, 1) : -1; /* MapHeader.mapType */
+}
+
 bool frRegionCell(FR *fr, int section, int *x, int *y) {
     uint32_t grid = frSym(fr, "sRegionMapSections_Kanto"); /* [layer][15][22], layer 0: the map */
     for (int i = 0; grid && i < 15 * 22; i++)

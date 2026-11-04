@@ -46,6 +46,8 @@ typedef struct {
     int getNational, getWas;         /* a gift or an in-game trade it's after (getErrand), and the last one */
     long getAt, getSince;            /* ...worked out then; after since then */
     int fossilGiven;                 /* the Pokémon whose fossil is with Cinnabar's scientist, to collect */
+    int flyTo, flyFor;               /* flying: the town (flyTarget's index), -1 if not; the destination it was worked out for */
+    long flyAt, flyCheck;            /* ...set off then; last worked out then */
     bool healing;                    /* using one from the bag, on the field: */
     int healItem, healTarget, healFrom; /* ...which, on which party slot, and its HP before */
     int paceX, paceY, paceAxis;      /* the trainer being walked up to, where it was last seen, and the way it paces (1: up and
@@ -158,6 +160,7 @@ typedef struct {
 } Bot;
 
 void botInit(Bot *bot, int starter, int mission);
+bool botFlyTo(Bot *bot, FR *fr, const char *label); /* for tests: fly to that town (its map's label) now; false if it isn't one */
 uint32_t botStep(Bot *bot, FR *fr); /* the keys to hold for the next frame */
 void botTrade(Bot *bot, FR *fr, const char *what); /* the fleet's lined up a trade (what: for showing): to a Pokémon Center's
                                                      2F, and wait there till it's linked */

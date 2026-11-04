@@ -274,7 +274,8 @@ enum {
 };
 enum { FR_START_POKEDEX, FR_START_POKEMON, FR_START_BAG }; /* START menu items */
 bool frCanLearnTM(FR *fr, int species, int tm); /* tm: 0 for TM01 ... 49 for TM50, 50 for HM01 ... */
-enum { FR_ACTION_SUMMARY, FR_ACTION_SWITCH, FR_ACTION_CANCEL };  /* party actions */
+enum { FR_ACTION_SUMMARY, FR_ACTION_SWITCH, FR_ACTION_CANCEL,     /* party actions; field moves from MENU_FIELD_MOVES (18) on, */
+       FR_ACTION_FLY = 18 + 2 };                                  /* in the game's order (Flash, Cut, Fly...) */
 typedef struct {
     int menu, cursor, count, items[9];
     int area;    /* the box screen's */
@@ -358,6 +359,7 @@ static inline bool frShiny(uint32_t personality, uint32_t otId) {
 }
 void frMapSectionName(FR *fr, int section, char out[24]); /* a met location: "ROUTE 12", "MT. MOON" */
 int frMapSection(FR *fr, int group, int num);              /* the map's section (where it is on the town map), -1 if none */
+int frMapType(FR *fr, int group, int num);                 /* 1 town, 2 city, 3 route, 6 ocean route (outdoors: Fly works), 8 inside */
 bool frRegionCell(FR *fr, int section, int *x, int *y);    /* a section's cell on Kanto's town map (22 by 15), the first found */
 bool frFlyCursor(FR *fr, int *x, int *y);                  /* the fly map's cursor, while it's up */
 int frWorldMapFlag(FR *fr, int group, int num);            /* the flag a town sets on arriving (setworldmapflag): flying there

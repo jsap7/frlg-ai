@@ -115,7 +115,7 @@ void botInit(Bot *b, int starter, int mission) {
     b->starter = starter;
     b->mission = mission;
     b->startOwned = b->huntMap = -1;
-    b->todoAt = -100000, b->healShopAt = -30 * 3600;
+    b->todoAt = -100000, b->healShopAt = -30 * 3600, b->flyTo = -1;
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
@@ -956,6 +956,10 @@ static const struct {
     /* The rods, from the Fishing Guru and his brothers (YES, you like to fish): where the Pokédex plan fishes (dex.h) */
     {STEP_TALK, "Vermilion · the Old Rod", "VermilionCity_House1", {"_EventScript_FishingGuru"}, 0, "OLD ROD"},
     {STEP_GYM, "Celadon Gym · Erika", "CeladonCity_Gym", {"_EventScript_Erika"}, 4, NULL, NULL, {32, 36, 30}},
+    /* Fly, from the girl in Route 16's house (behind a tree to Cut), and someone to know it: from then on a long way goes
+       by air (flyTarget). Errands: on with the story without them if there's no way, or no one to learn it yet. */
+    {STEP_TALK, "Route 16 · HM02 Fly", "Route16_House", {"_EventScript_Woman"}, 0, "HM02"},
+    {STEP_TEACH, "Teach Fly", NULL, {NULL}, 0, "HM02", "FLY"},
     /* the Poké Flute, to wake the Snorlax on the way to Fuchsia: the Game Corner's poster opens the Rocket Hideout; a
        grunt there drops the Lift Key for the elevator down to Giovanni and the Silph Scope; with it, Pokémon Tower's ghosts
        show themselves and Mr. Fuji can be rescued; he gives the Flute at home */
@@ -1067,7 +1071,9 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
 /* A side errand (the rods): the story goes on without it, so one there's no way to from here is left for a while (the
    step's person, in skip) rather than waited on. Run 3 reached the Indigo Plateau before the Old Rod was a step, and with
    no Fly, sat there wanting Vermilion. */
-static bool errand(int step) { return STORY[step].item && strstr(STORY[step].item, " ROD"); }
+static bool errand(int step) {
+    return STORY[step].kind == STEP_TALK && STORY[step].item && (strstr(STORY[step].item, " ROD") || !strcmp(STORY[step].item, "HM02"));
+}
 static uint32_t errandScript(FR *fr, int step) {
     char script[64];
     snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
@@ -1449,7 +1455,9 @@ enum { SWAP_GAP = 5 };
 static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
-    int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[3] = {15, 57, 70}; /* Cut, Surf, Strength */
+    int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[4] = {15, 57, 70, 19}; /* Cut, Surf, Strength, and Fly once
+                                                                                               it has HM02 */
+    int hmCount = frHasItem(fr, frItemId(fr, "HM02")) ? 4 : 3;
     uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym), least = UINT32_MAX;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
     if (key == b->sixKey) return b->sixSwap = b->sixSwap && frFrames(fr) - b->sixAt < 3 * 3600;
@@ -1473,7 +1481,7 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
         for (int sp = have[i].speciesId, d = 0, into; sp && d < 3; d++, sp = frEvolution(fr, sp, &into) ? into : 0)
             if (sp == answer) keep = i, answer = 0;
     int trainers[4], ahead = trainersAhead(fr, gym, trainers);
-    int chosen = teamChoose(fr, have, n, s->partyCount, trainers, ahead, b->cap < 100 ? b->cap : 0, hms, 3, keep, out), fetch = -1, store = -1;
+    int chosen = teamChoose(fr, have, n, s->partyCount, trainers, ahead, b->cap < 100 ? b->cap : 0, hms, hmCount, keep, out), fetch = -1, store = -1;
     bool in[6] = {0};
     for (int c = 0; c < chosen; c++) {
         if (out[c] < s->partyCount) in[out[c]] = true;
@@ -1725,6 +1733,88 @@ static const FrontierItem *nearestTodo(Bot *b, FR *fr, int here, int x, int y, i
     return best;
 }
 
+/* Fly: the towns it can be flown to (the flag each sets on arriving, 0x890-0x89A: Pallet to Saffron and the Plateau), where
+   Fly lands you (in front of their Pokémon Center), and their cell on the fly map. Read from the ROM once. */
+static _Thread_local struct { int map, flag, x, y, cellX, cellY; } towns[16];
+static _Thread_local int townCount = -1;
+static void readTowns(FR *fr) {
+    townCount = 0;
+    for (int g = 0; g < 43; g++)
+        for (int n = 0; n < 128 && townCount < 16; n++) {
+            const char *label = frMapLabel(fr, g, n);
+            if (!label || !label[0]) break;
+            int flag = frWorldMapFlag(fr, g, n), cx, cy;
+            if (flag < 0x890 || flag > 0x89A || !frRegionCell(fr, frMapSection(fr, g, n), &cx, &cy)) continue;
+            FRMap m;
+            if (!frMapAt(fr, g, n, &m)) continue;
+            for (int i = 0; i < m.warpCount; i++) /* its Pokémon Center's door: Fly sets you down just below it */
+                if (strstr(frMapLabel(fr, m.warps[i].group, m.warps[i].num), "_PokemonCenter_1F"))
+                    towns[townCount++] = (typeof(towns[0])){g << 8 | n, flag, m.warps[i].x, m.warps[i].y + 1, cx, cy};
+        }
+}
+
+/* Who in the party knows Fly: its slot, -1 if no one (or no Thunder Badge, which lets it be used outside battle). */
+static int flyer(FR *fr, const FRState *s) {
+    if (!(s->badges >> 2 & 1)) return -1;
+    for (int i = 0; i < s->partyCount; i++)
+        for (int k = 0; k < 4; k++)
+            if (s->party[i].moves[k] == 19 && s->party[i].hp > 0) return i; /* MOVE_FLY */
+    return -1;
+}
+
+/* A town to fly to on the way somewhere (`destination`, or the nearest map ending in `kindOf`), -1 if walking's as good:
+   when the walk crosses 4 doors (or map edges) more than the way from one it can fly to. Worked out every 10 game
+   seconds, outdoors, with someone who knows Fly. */
+static int flyTarget(Bot *b, FR *fr, const FRState *s, int here, int destination, const char *kindOf) {
+    if (frFrames(fr) - b->flyCheck < 600 && b->flyFor == destination) return -1;
+    b->flyCheck = frFrames(fr), b->flyFor = destination;
+    int type = frMapType(fr, here >> 8, here & 255);
+    if (flyer(fr, s) < 0 || (type != 1 && type != 2 && type != 3 && type != 6)) return -1;
+    if (townCount < 0) readTowns(fr);
+    bool (^there)(int, int) = ^bool(int map, int area) { return destination >= 0 ? map == destination : kindOf && labelEndsWith(fr, map, kindOf); };
+    WorldRoute r;
+    if (!worldRoute(fr, here, s->x, s->y, 24, there, &r) || r.doors < 5) return -1; /* (none: flying won't find it either) */
+    int best = -1, fewest = r.doors - 4;
+    for (int i = 0; i < townCount; i++) {
+        WorldRoute t;
+        if (towns[i].map == here || !frFlag(fr, towns[i].flag)) continue;
+        if (worldRoute(fr, towns[i].map, towns[i].x, towns[i].y, 24, there, &t) && t.doors < fewest) fewest = t.doors, best = i;
+    }
+    return best;
+}
+
+bool botFlyTo(Bot *b, FR *fr, const char *label) { /* for tests: fly to that town now */
+    if (townCount < 0) readTowns(fr);
+    for (int i = 0; i < townCount; i++)
+        if (!strcmp(frMapLabel(fr, towns[i].map >> 8, towns[i].map & 255), label)) return b->flyTo = i, b->flyAt = frFrames(fr), true;
+    return false;
+}
+
+/* Flying: START, POKéMON, whoever knows Fly, FLY, the cursor onto the town on the map, A. */
+static int flyMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
+    int t = b->flyTo, x, y, slot = flyer(fr, s);
+    char name[24];
+    frMapSectionName(fr, frMapSection(fr, towns[t].map >> 8, towns[t].map & 255), name);
+    snprintf(b->goal, sizeof b->goal, "Fly to %s", name);
+    b->activity = BOT_TRAVEL;
+    if (frFlyCursor(fr, &x, &y)) {
+        if (x != towns[t].cellX) return press(b, x < towns[t].cellX ? FR_RIGHT : FR_LEFT, 4, 6, x < towns[t].cellX ? "right" : "left");
+        if (y != towns[t].cellY) return press(b, y < towns[t].cellY ? FR_DOWN : FR_UP, 4, 6, y < towns[t].cellY ? "down" : "up");
+        return press(b, FR_A, 4, 30, "A");
+    }
+    if (mu->menu == FR_MENU_START)
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_START_POKEMON) return pickRow(b, mu->cursor, i, "POKéMON");
+    if (mu->menu == FR_MENU_PARTY && slot >= 0)
+        return mu->cursor != slot ? press(b, mu->cursor < slot ? FR_DOWN : FR_UP, 4, 8, mu->cursor < slot ? "down" : "up") : press(b, FR_A, 4, 12, "A");
+    if (mu->menu == FR_MENU_PARTY_ACTIONS)
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_ACTION_FLY) return pickRow(b, mu->cursor, i, "FLY");
+    if (mu->menu) return press(b, FR_B, 4, 12, "B"); /* (somewhere else: back out) */
+    if (s->overworld && !s->locked) return press(b, FR_START, 4, 12, "START");
+    return press(b, 0, 0, 4, "-"); /* the screen changing */
+}
+
 /* A Pokémon someone hands over or trades for (the plan's GET by a gift or an in-game trade), open now and reachable: its
    national number, or 0. A trade only with what they want in the party. Before the Hall of Fame, only one a few doors
    off (not a detour from the story); after it, any. Worked out every 5 game seconds. */
@@ -1889,6 +1979,13 @@ static int decide(Bot *b, FR *fr) {
         if (pocket != want) return press(b, pocket < want ? FR_RIGHT : FR_LEFT, 4, 12, pocket < want ? "right" : "left");
         if (index != slot) return press(b, index < slot ? FR_DOWN : FR_UP, 4, 8, index < slot ? "down" : "up");
         return press(b, FR_A, 4, 16, "A");
+    }
+    /* flying: there (on the town's map, free to walk) ends it; half a minute without, it's given up */
+    if (b->flyTo >= 0) {
+        if (s.overworld && !s.locked && (s.mapGroup << 8 | s.mapNum) == towns[b->flyTo].map) b->flyTo = -1;
+        else if (frFrames(fr) - b->flyAt > 1800) b->flyTo = -1, b->flyCheck = frFrames(fr) + 3 * 3600; /* (and not again for a while) */
+        else if (s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.locked || !s.overworld))
+            return flyMenus(b, fr, &s, &mu); /* (a message up on the field: read on as usual, below) */
     }
     /* an in-game trade's party screen: the one they want */
     if (b->getNational && s.partyCount && frMenu(fr, &mu) && mu.menu == FR_MENU_PARTY && !mu.battle) {
@@ -2573,6 +2670,14 @@ static int decide(Bot *b, FR *fr) {
         if (pc) b->activity = BOT_TEAM;
         if (gymStep) b->activity = BOT_GYM;
         else if (person && destination >= 0 && stage == BOT_BEAT_BROCK && !b->nursing) b->activity = BOT_STORY;
+        if (!hunt && !train && !b->object && (destination >= 0 || kindOf) && s.overworld && !s.locked && b->mission == BOT_PLAY) {
+            int t = flyTarget(b, fr, &s, here, destination, kindOf);
+            if (t >= 0) {
+                b->flyTo = t, b->flyAt = frFrames(fr);
+                because(b, "Flying beats walking there");
+                return press(b, FR_START, 4, 12, "START");
+            }
+        }
         WorldRoute r = toObject;
         bool found = b->object != 0;
         __block int best = 0; /* hunting: the best odds in reach, so a floor where they're 6% beats a nearer 1% one (Clefairy
