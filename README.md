@@ -1,0 +1,115 @@
+# FRLG AI
+
+A bot that plays Pokémon FireRed and LeafGreen by itself, as a fleet of six games at once, with a window to watch them
+in. It runs the games in the mGBA emulator with no screen of its own, reads what's going on straight from the game's
+memory, and decides every button press itself: the story, the gyms, catching for the Pokédex, training a balanced team
+under a level cap, and trading between games over an emulated link cable. When a run loses, it starts a new game and
+remembers who beat it.
+
+The fleet is six runs: FireRed and LeafGreen, each with Bulbasaur, Squirtle and Charmander.
+
+## What you need
+
+- **A Mac.** The viewer is a native macOS app, so the build needs macOS. Apple Silicon is what it's run on. Playing
+  flat out, one game runs at about 50x real time per core.
+- **Xcode's command line tools** (`xcode-select --install`) and **CMake** (`brew install cmake`).
+- **mGBA 0.10.5's source**, the emulator. It isn't in this repo. Get it into `third_party/mgba`:
+
+  ```bash
+  git clone --depth 1 --branch 0.10.5 https://github.com/mgba-emu/mgba third_party/mgba
+  ```
+
+- **The two games, as ROM files, which you supply yourself.** They aren't in this repo and never should be: dump your
+  own cartridges. The bot only works with these exact versions, because it reads the game's memory by address:
+
+  | Game | Version | File name, in the project folder | SHA-1 |
+  |---|---|---|---|
+  | Pokémon FireRed | USA 1.0 | `1636 - Pokemon Fire Red (U)(Squirrels).gba` | `41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc` |
+  | Pokémon LeafGreen | USA 1.1 | `Pokemon - Leaf Green Version (U) (V1.1).gba` | `7862c67bdecbe21d1d69ce082ce34327e1c6ed5e` |
+
+  Check yours with `shasum -a 1 *.gba`. The file names must match exactly.
+
+## Getting it running
+
+```bash
+git clone git@github.com:jsap7/frlg-ai.git
+cd frlg-ai
+git clone --depth 1 --branch 0.10.5 https://github.com/mgba-emu/mgba third_party/mgba
+# copy your two ROM files into this folder, named as above
+mkdir -p states
+./build.sh
+```
+
+`./build.sh` builds mGBA once (a minute or two), then the app, `./fr`. After that it only rebuilds `./fr`.
+
+Then pick one:
+
+- **Watch the fleet on this Mac:** `./fr watch` opens the window and plays all six runs in it. The speed buttons in the
+  window go 1x, 2x, 4x and MAX.
+- **Play with no window,** for a Mac that just runs the fleet: `./fr serve --runs 6 --speed 1`. `--speed 0` is flat out.
+- **Watch another Mac's fleet:** `./fr watch --remote that-mac.local`. It connects over SSH, so set up key-based SSH to
+  that Mac first. The fleet there must be in `~/Development/pokemonfireredai`.
+
+Each new game boots from power-on and plays from the very start, so there's nothing else to set up.
+
+### Running the fleet on a second Mac
+
+`mini.sh` does this for a Mac on the same network, here a Mac mini. That Mac doesn't need CMake: it reuses the mGBA
+built on this one.
+
+```bash
+MINI=that-mac.local ./mini.sh start    # copy the code over, build there, start six runs in the background
+MINI=that-mac.local ./mini.sh watch    # open the window here, watching them
+MINI=that-mac.local ./mini.sh status   # running or not, and the end of its log
+MINI=that-mac.local ./mini.sh restart  # ship new code: stop (each run saves), copy, build, start where they left off
+MINI=that-mac.local ./mini.sh stop
+```
+
+`SPEED=0` before `start` or `restart` plays flat out. Without `MINI=`, it uses `Joshs-Mac-Mini.local`.
+
+## Where things are kept
+
+Nothing below is in git. It all stays on the Mac that plays.
+
+- `states/fleet/`: each run's save (`run-01.state`...), its attempt and seed (`run-01.txt`), and the stats of every
+  game played (`stats/`). Saves from when a run got stuck (`stuck-*.state`) or lost (`blackout-*.state`) go here too.
+- `states/lessons.txt`: what earlier games learned from losing.
+- The log: printed by `./fr serve`. `mini.sh` writes it to `~/Library/Logs/frlg-ai.log` on the other Mac.
+
+To start the whole fleet over from nothing, stop it and move `states/fleet` and `states/lessons.txt` somewhere else.
+
+## For agents working on the code
+
+The code is C, apart from the viewer's Objective-C. It's terse, with comments that say why, and uses the game's own
+names for things. In `src/`:
+
+| File | What it does |
+|---|---|
+| `fr.c` | Wraps mGBA: runs frames, presses buttons, and reads the game's memory (the party, maps, battles, menus, flags) using the symbol files in `data/` |
+| `bot.c` | The bot: each frame, what it's doing and which button to press. The story steps, healing, shopping, catching, battle choices |
+| `team.c` | Battle planning: simulates our team against a trainer's, picks who leads and who trains, and the level cap |
+| `world.c` | The game world as a graph of map areas and the doors between them, for finding routes |
+| `dex.c` | The Pokédex plan: every way to get each species, from the game's data, and what to catch now or later |
+| `frontier.c` | What's left to do within reach: items, trainers, Pokémon to catch |
+| `stats.c` | The stats recorder: reads the game every frame and keeps a record of each game |
+| `fleet.c` | The six runs, each on its own thread: new games, saves, lessons, trades between runs |
+| `link.c`, `trade.c` | Two games joined by an emulated link cable, and a trade through the Cable Club |
+| `serve.c`, `wire.h` | The fleet served over a socket, for a viewer on another Mac |
+| `watch.m` | The viewer window |
+| `main.c` | The `./fr` commands |
+
+Things to know:
+
+- **Test changes by replaying a save, not by deploying.** `tools/mk.sh` builds the tools in `tools/` into
+  `tools/bin/`. The most useful:
+  - `tools/bin/play file.state 100000`: plays a save and prints each goal as it changes. `STARTER=0/1/2` sets the starter
+    (Bulbasaur, Squirtle, Charmander) and `LG=1` makes it LeafGreen. `play new` boots a new game instead (`SEED=n`).
+  - `tools/bin/statsdump states/fleet/stats [id...]`: prints the game records. With ids, every detail.
+  - `tools/bin/exam`: replays fights against each gym leader, rival and the League, for a win rate. It builds them
+    from a late-game save of your own (8 badges, Silph Co done) at `states/exams/base-fr.state`; see the top of
+    `tools/exam.c`.
+- **A stuck or blacked-out run leaves a save** in `states/fleet/` (`stuck-*`, `blackout-*`) and a line in the log.
+  Replay that save with `tools/bin/play` to see what happened.
+- **`WIRE_VERSION` in `wire.h`:** bump it whenever the `Bot`, `RunView` or `StatsSummary` structs change. They go over
+  the wire to the viewer as raw bytes, so the fleet and the viewer must be built from the same code.
+- **Never commit ROMs, saves or mGBA's source.** `.gitignore` already leaves them out.
