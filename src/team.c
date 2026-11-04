@@ -622,6 +622,12 @@ bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, Team
     memset(out, 0, sizeof *out);
     out->partySlot = -1;
     if (!m || !s->partyCount) return false;
+    /* No one trains past their strongest + 6: past that, one carry's being made (run 2's Alakazam, 68 and on for 97 to be
+       "ready" for Lorelei alone, with the rest at 33-37). The closest of the others trains instead, the team comes up
+       together, and once they're all there it goes in: a loss is a lesson. */
+    int top = 0;
+    for (int j = 0; j < m; j++) top = team[j].level > top ? team[j].level : top;
+    if (cap > top + 6) cap = top + 6;
     if (readyAt(fr, s, trainer, theirs, m, -1, 0, tough, &plan)) /* ready as it stands */
         return *out = (TeamPick){true, 0, 0, 0, s->party[0].speciesId, s->party[0].level, s->party[0].level, 0, ""}, memcpy(out->name, s->party[0].species, sizeof out->name), true;
     double best = -1;
