@@ -150,6 +150,8 @@ typedef struct {
     long readyAt;
     int ambush, ambushMap;               /* a trainer whose scene is up ahead (a rival by the road) that the party isn't ready
                                             for, and the map: its trigger tiles are walls until it is */
+    int tookSpecies;                     /* the last one taken out of the PC, and when: the six leave it be a while */
+    long tookAt;
     int sceneFor;                        /* a ready one's scene the way ahead crosses (its fight comes first: its opener leads), */
     long sceneAt;                        /* ...seen when */
     int ambushFor, ambushParty;          /* the same sizing up as ready*, for whoever's waiting */

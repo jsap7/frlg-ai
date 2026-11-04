@@ -852,6 +852,7 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
         if (mu->area == 1) return pickRow(b, mu->cursor, target, store ? "STORE" : "A");
         if (mu->cursor / 6 != target / 6) return press(b, mu->cursor / 6 < target / 6 ? FR_DOWN : FR_UP, 4, 8, mu->cursor / 6 < target / 6 ? "down" : "up");
         if (mu->cursor != target) return press(b, mu->cursor < target ? FR_RIGHT : FR_LEFT, 4, 8, mu->cursor < target ? "right" : "left");
+        if (fetch && !store) b->tookSpecies = p->species, b->tookAt = frFrames(fr);
         return press(b, FR_A, 4, 12, p->name);
     }
     case FR_MENU_BOX_ACTIONS: return fetch ? pickRow(b, mu->cursor, 0, store ? "STORE" : "WITHDRAW") : press(b, FR_B, 4, 12, "CANCEL");
@@ -1536,8 +1537,10 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
         if (out[c] < s->partyCount) in[out[c]] = true;
         else if (fetch < 0 || have[out[c]].level > have[fetch].level) fetch = out[c];
     }
-    for (int i = 0; i < s->partyCount; i++)
-        if (!in[i] && (store < 0 || s->party[i].level < s->party[store].level)) store = i;
+    for (int i = 0; i < s->partyCount; i++) /* (not one just taken out for something else, to teach or evolve or train: the six put
+                                              it back, that took it out again, and on round the PC) */
+        if (!in[i] && !(s->party[i].speciesId == b->tookSpecies && frFrames(fr) - b->tookAt < 20 * 3600) &&
+            (store < 0 || s->party[i].level < s->party[store].level)) store = i;
     b->sixKey = key, b->sixAt = frFrames(fr);
     b->sixSwap = fetch >= 0 && (s->partyCount < 6 || (store >= 0 && s->party[store].level <= have[fetch].level + SWAP_GAP));
     if (b->sixSwap) {
@@ -1615,6 +1618,8 @@ static void teamWants(FR *fr, const FRState *s) {
     uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym) * 131 + cap;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
     for (int i = 1; i <= DEX_KANTO; i++) key = key * 3 + frOwned(fr, i);
+    static const char *HMS[4] = {"HM01", "HM02", "HM03", "HM04"}; /* Cut, Fly, Surf, Strength */
+    for (int h = 0; h < 4; h++) key = key * 2 + frHasItem(fr, frItemId(fr, HMS[h]));
     if (seen.fr == fr && seen.key == key) return;
     seen.fr = fr, seen.key = key;
     bool team[DEX_SPECIES] = {0};
@@ -1634,6 +1639,14 @@ static void teamWants(FR *fr, const FRState *s) {
         for (; i > 0 && odds[i - 1] < p; i--) wild[i] = wild[i - 1], odds[i] = odds[i - 1];
         wild[i] = (FRMon){.speciesId = sp, .level = level}, odds[i] = p, w++;
         teamWildMoves(fr, sp, level, wild[i].moves);
+    }
+    for (int h = 0; h < 4; h++) { /* an HM in the bag that no one we have can learn: every wild one open that can (the nearest
+                                     gets caught), even if another run has it (run 2: a tree outside Lt. Surge's gym, no one for
+                                     Cut, and every Cut learner was the fleet's) */
+        int item = frItemId(fr, HMS[h]), tm = item - frItemId(fr, "TM01");
+        bool can = !frHasItem(fr, item);
+        for (int i = 0; i < n && !can; i++) can = frCanLearnTM(fr, have[i].speciesId, tm);
+        for (int i = 0; i < w && !can; i++) team[wild[i].speciesId] |= frCanLearnTM(fr, wild[i].speciesId, tm);
     }
     int trainers[4], ahead = trainersAhead(fr, gym, trainers);
     for (int k = 0; k < ahead; k++) {
@@ -1868,6 +1881,12 @@ static int flyMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     if (mu->menu) return press(b, FR_B, 4, 12, "B"); /* (somewhere else: back out) */
     if (s->overworld && !s->locked) return press(b, FR_START, 4, 12, "START");
     return press(b, 0, 0, 4, "-"); /* the screen changing */
+}
+
+/* A Mart within a shopping trip's reach (the route's depth for one: 8 maps). */
+static bool martNear(FR *fr, int here, int x, int y) {
+    WorldRoute r;
+    return worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &r);
 }
 
 /* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
@@ -2410,7 +2429,9 @@ static int decide(Bot *b, FR *fr) {
                           !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)) && /* (a fight next: its opener leads... */
                           !(b->openFor > 0 && !frTrainerBeaten(fr, b->openFor) && frFrames(fr) - b->openAt <= 1800); /* ...one whose
                                          scene's on the way too: Mt. Moon's Super Nerd, and the trainee and Metapod swapped places 59 times) */
-            bool swap = !hurt && !b->rush && gym >= 0 && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
+            /* (a stone in the bag for one in the PC goes first: the six would put it back before it's used, and fetch it again) */
+            bool stoneFirst = b->mission == BOT_PLAY && stoneJob(b, fr, &s, &stoneSlot, &stone) && frHasItem(fr, stone);
+            bool swap = !hurt && !b->rush && gym >= 0 && !stoneFirst && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
             } else if (b->trade) { /* a trade lined up: any Pokémon Center's 2F, where the fleet plugs in the cable (trade.c
@@ -2564,8 +2585,9 @@ static int decide(Bot *b, FR *fr) {
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= SHOP_RESERVE + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
-                   frFrames(fr) - b->healShopAt > 30 * 3600) { /* low on healing items, with money: a Mart first (once in a while:
-                                                                  the nearest may not sell them) */
+                   frFrames(fr) - b->healShopAt > 30 * 3600 && martNear(fr, here, s.x, s.y)) { /* low on healing items, with
+                                         money: a Mart first (once in a while: the nearest may not sell them), if there's one in
+                                         reach (run 1 stood in the Rocket Hideout's B2F for an hour, none in reach from there) */
             kindOf = "_Mart", person = "_EventScript_Clerk", shop = true;
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));

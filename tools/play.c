@@ -1,6 +1,6 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party against
 // the level cap every 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
-// where it got to. QUIET=1: only the badges and the end. FLYTO=PalletTown: fly there first. TAKEN=party: as if the
+// where it got to. QUIET=1: only the badges and the end. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. TAKEN=party: as if the
 // fleet's other runs carried this party's every family. In place of in.state, "new": a new game from power-on as the
 // fleet boots one (SEED=n, NAME=RED); stops at a blackout.
 #include "bot.h"
@@ -26,6 +26,11 @@ int main(int argc, char **argv) {
             int fam = dexFamily(fr, frNational(fr, s.party[i].speciesId));
             if (fam > 0 && fam < 387) b.taken[fam >> 3] |= 1 << (fam & 7);
         }
+    }
+    if (getenv("FLEET")) { /* FLEET=all: as if other runs had every species (fleet-aware catching) */
+        static bool owned[DEX_SPECIES];
+        for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;
+        dexFleet(owned);
     }
     if (getenv("FLYTO") && !botFlyTo(&b, fr, getenv("FLYTO"))) return printf("%s isn't a town to fly to\n", getenv("FLYTO")), 1; /* FLYTO=PalletTown */
     long frames = atol(argv[2]);
