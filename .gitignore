@@ -17,3 +17,6 @@
 
 # The exams build their saves here (tools/exam.c)
 /exams/
+
+# Design notes stay on this Mac
+/docs/
