@@ -47,6 +47,9 @@ typedef struct {
     long getAt, getSince;            /* ...worked out then; after since then */
     int fossilGiven;                 /* the Pokémon whose fossil is with Cinnabar's scientist, to collect */
     int flyTo, flyFor;               /* flying: the town (flyTarget's index), -1 if not; the destination it was worked out for */
+    uint8_t taken[49];               /* evolution families (by their first's national number, a bit each) another run of the fleet
+                                        has won the League with or carries now: the League's challenger needs 3 that aren't */
+    bool wantUnique;                 /* ...and short of them with none in the PC: catching new families */
     long flyAt, flyCheck;            /* ...set off then; last worked out then */
     bool healing;                    /* using one from the bag, on the field: */
     int healItem, healTarget, healFrom; /* ...which, on which party slot, and its HP before */

@@ -415,6 +415,8 @@ static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe,
     return pick;
 }
 
+static bool takenFamily(const Bot *b, FR *fr, int national); /* (the League's rule: below) */
+
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
     frBattle(fr, &bt);
@@ -543,8 +545,12 @@ static int battle(Bot *b, FR *fr) {
     bool shiny = !bt.trainer && frEnemyData(fr, 0, &wildData) && wildData.otId == frTrainerIdNumber(fr) && frShiny(wildData.personality, wildData.otId);
     bool stay = bt.once || shiny || (bt.ghost && !unseen);
     /* With the scope, the only ghost battle left is Pokémon Tower's Marowak: it dodges every ball, so it's fought. */
+    /* Not one the fleet has already, before the Hall of Fame (it comes by trade after), unless the plan wants it (the team) */
+    int national = frNational(fr, foeSpecies);
+    bool fleetHas = !frFlag(fr, 0x82C) && dexFleetHas(national) && !dexWanted(dexNow(fr), national);
+    bool unique = b->wantUnique && !frOwned(fr, national) && !takenFamily(b, fr, national); /* (for the League's rule) */
     bool wanted = (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
-                  (!frOwned(fr, frNational(fr, foeSpecies)) || shiny) && ballsHeld(b, fr) && (b->throws < 8 || bt.once || shiny);
+                  ((!frOwned(fr, national) && (!fleetHas || unique)) || shiny) && ballsHeld(b, fr) && (b->throws < 8 || bt.once || shiny);
     if (unseen && !bt.trainer) { /* run: it can't be beaten without the Silph Scope */
         snprintf(b->goal, sizeof b->goal, "Run from the ghost");
         because(b, "Without the Silph Scope it can't be hit or caught");
@@ -1402,8 +1408,9 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         bool fights = false;
         for (int k = 0; k < 4; k++) fights |= moves[k] && teamWorth(fr, species, moves[k]) > 0;
         double share = fights && level + 5 >= wildLevel ? 1 : 0.5;
-        /* too long a job here and now; after the Hall of Fame it's the main one left, so four times as long */
-        if (exp >= best || (!keep && exp > RAISE_BATTLES * perBattle * share * (frFlag(fr, 0x82C) ? 4 : 1))) continue;
+        /* too long a job here and now; after the Hall of Fame it's the main one left, so however long it takes (run 5's Pidgey,
+           Lv 3 to 18 for Pidgeotto, was too long by four times the battles, and its Champion sat in a Pokémon Center) */
+        if (exp >= best || (!keep && !frFlag(fr, 0x82C) && exp > RAISE_BATTLES * perBattle * share)) continue;
         best = exp;
         *out = (TeamPick){true, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, at, exp, ""};
         memcpy(out->name, party ? s->party[i].species : st->species, sizeof out->name);
@@ -1463,7 +1470,27 @@ static int trainersAhead(FR *fr, int gym, int trainers[4]) {
    (a Lv 18 Charmeleon stored for a Lv 3 Pikachu left a team of Lv 3-12 for Mt. Moon, and a blackout). A swap that hasn't
    gone through in 3 game minutes is let be till something changes. */
 enum { SWAP_GAP = 5 };
+/* The League's rule: at least 3 of the six from evolution families no other run has won it with or carries now (taken). */
+static bool takenFamily(const Bot *b, FR *fr, int national) {
+    int fam = dexFamily(fr, national);
+    return fam > 0 && fam < 387 && b->taken[fam >> 3] >> (fam & 7) & 1;
+}
+static int uniqueCount(const Bot *b, FR *fr, const FRState *s, int *weakest) { /* weakest: the lowest-level one that isn't */
+    int fams[6], n = 0;
+    *weakest = -1;
+    for (int i = 0; i < s->partyCount; i++) {
+        int nat = frNational(fr, s->party[i].speciesId), fam = dexFamily(fr, nat);
+        bool again = false;
+        for (int k = 0; k < n; k++) again |= fams[k] == fam;
+        if (nat && !takenFamily(b, fr, nat) && !again) fams[n++] = fam;
+        else if (i > 0 && (*weakest < 0 || s->party[i].level < s->party[*weakest].level)) *weakest = i;
+    }
+    return n;
+}
+
 static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
+    if (STORY[gym].map && !strncmp(STORY[gym].map, "PokemonLeague_", 14)) return false; /* (before the League the six are the
+                                                                                         unique rule's: see decide) */
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
     int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[4] = {15, 57, 70, 19}; /* Cut, Surf, Strength, and Fly once
@@ -2499,6 +2526,7 @@ static int decide(Bot *b, FR *fr) {
                                           the wild once the Hall of Fame's done), not a stop */
                 if (frFrames(fr) < b->huntAfter) { /* waiting at a Pokémon Center (three runs stood in the Safari Zone) */
                     if (labelEndsWith(fr, here, "_PokemonCenter_1F")) {
+                        b->movedAt = b->progressAt = frFrames(fr); /* (waiting on purpose: not stuck) */
                         snprintf(b->goal, sizeof b->goal, "Post-game: everything in reach is caught for now");
                         because(b, "The rest come by trade, evolving or places not built yet (the Sevii Islands)");
                         return press(b, 0, 0, 20, "wait");
@@ -2583,6 +2611,31 @@ static int decide(Bot *b, FR *fr) {
                 bool inLeague = league && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
                 for (int k = step; league && !inLeague && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
                     if (STORY[k].levels[b->starter] > b->trainTo) b->trainTo = STORY[k].levels[b->starter];
+                bool uniqueFetch = false;
+                static _Thread_local char uniqueText[80];
+                b->wantUnique = false;
+                int weakest, unique = league && !inLeague ? uniqueCount(b, fr, &s, &weakest) : 3;
+                if (unique < 3) { /* short of unique families: the strongest of one from the PC, in place of one that isn't */
+                    static _Thread_local FRStored st[420];
+                    int count = frStored(fr, st, 420), pick = -1;
+                    for (int i = 0; i < count; i++) {
+                        int nat = frNational(fr, st[i].speciesId), fam = dexFamily(fr, nat);
+                        bool inParty = false;
+                        for (int k = 0; k < s.partyCount; k++) inParty |= dexFamily(fr, frNational(fr, s.party[k].speciesId)) == fam;
+                        if (!takenFamily(b, fr, nat) && !inParty && (pick < 0 || st[i].level > st[pick].level)) pick = i;
+                    }
+                    if (pick >= 0 && weakest >= 0) {
+                        b->fetch = (TeamPick){true, -1, st[pick].box, st[pick].slot, st[pick].speciesId, st[pick].level, st[pick].level, 0, ""};
+                        memcpy(b->fetch.name, st[pick].species, sizeof b->fetch.name);
+                        b->storeSpecies = s.party[weakest].speciesId, b->storeLevel = s.party[weakest].level;
+                        b->teamOp = TEAM_FETCH, b->swapping = true, uniqueFetch = true;
+                        snprintf(uniqueText, sizeof uniqueText, "Take %s out of the PC: unique for the League", st[pick].species);
+                        because(b, "The League wants 3 families no other run won with or carries: %d so far", unique);
+                    } else { /* none in the PC: catch new families (any met in the grass round here) */
+                        b->wantUnique = true;
+                        because(b, "The League wants 3 families no other run won with or carries: catching new ones (%d so far)", unique);
+                    }
+                }
                 if (inLeague) {
                     b->trainTo = 0;
                     bool worn = false; /* the whole team fights each of them: everyone back up, and over 60% */
@@ -2593,7 +2646,11 @@ static int decide(Bot *b, FR *fr) {
                     }
                 }
                 destination = -1; /* until it's ready */
-                if (b->teamOp == TEAM_FETCH) {
+                if (uniqueFetch) {
+                    kindOf = "_PokemonCenter_1F", pc = true, what = uniqueText;
+                } else if (b->wantUnique) {
+                    hunt = train = true, depth = 4, what = "Catch a family no other run has, for the League";
+                } else if (b->teamOp == TEAM_FETCH) {
                     kindOf = "_PokemonCenter_1F", pc = true;
                     snprintf(text, sizeof text, "Take %s out of the PC", p->name);
                     what = text;

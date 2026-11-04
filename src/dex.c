@@ -577,6 +577,8 @@ static void describe(FR *fr, const DexTable *t, int species, const Way *w, char 
     (void)species;
 }
 
+static _Thread_local bool fleetOwned[DEX_SPECIES]; /* dexFleet's: what the fleet's runs have between them */
+
 void dexPlan(FR *fr, const bool *team, DexPlan *out) {
     memset(out, 0, sizeof *out);
     static _Thread_local Now now;
@@ -609,6 +611,9 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (now.owned[s]) {
             e->action = DEX_OWNED;
             snprintf(e->text, sizeof e->text, "caught");
+        } else if (fleetOwned[s] && !post && !needed[s]) { /* another run has it: by trade after the Hall of Fame, not a hunt now */
+            e->action = DEX_LATER, e->need = DEX_NEED_CHAMPION, e->map = -1;
+            snprintf(e->text, sizeof e->text, "later: from the fleet (another run has it)");
         } else if (open->ok && open->percent > 10) {
             e->action = DEX_CATCH, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, e->text, sizeof e->text);
@@ -681,6 +686,20 @@ void dexTeam(const bool *team) {
     if (!team) team = none;
     if (memcmp(cached.team, team, sizeof cached.team)) memcpy(cached.team, team, sizeof cached.team), cached.teamMoved = true;
 }
+
+void dexFleet(const bool *owned) {
+    bool now[DEX_SPECIES] = {0};
+    for (int n = 1; owned && n < DEX_SPECIES; n++) now[n] = owned[n];
+    if (memcmp(fleetOwned, now, sizeof now)) memcpy(fleetOwned, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
+}
+
+int dexFamily(FR *fr, int national) {
+    const DexTable *t = dexTable(fr);
+    for (int k = 0; k < 4 && national > 0 && national < DEX_SPECIES && t->parent[national]; k++) national = t->parent[national];
+    return national;
+}
+
+bool dexFleetHas(int national) { return national > 0 && national < DEX_SPECIES && fleetOwned[national]; }
 
 void dexForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;

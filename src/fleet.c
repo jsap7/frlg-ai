@@ -410,8 +410,33 @@ static void publish(Fleet *f, Run *r, int index) {
     pthread_mutex_unlock(&f->lock);
 }
 
+/* What the fleet's runs have between them, for this run's Pokédex plan (dexFleet): read from each one's published view. */
+static void shareFleet(Fleet *f, Run *r, int index) {
+    bool owned[387] = {0};
+    uint8_t taken[49] = {0}; /* families the others carry or won with (bot.h) */
+    pthread_mutex_lock(&f->lock);
+    for (int j = 0; j < f->count; j++) {
+        for (int n = 1; n < 387; n++) owned[n] |= f->runs[j].view.owned[n];
+        if (j == index) continue;
+        const RunView *v = &f->runs[j].view;
+        for (int i = 0; i < v->state.partyCount && i < 6; i++) {
+            int fam = dexFamily(r->fr, frNational(r->fr, v->state.party[i].speciesId));
+            if (fam > 0 && fam < 387) taken[fam >> 3] |= 1 << (fam & 7);
+        }
+        const StatsGame *g = &f->runs[j].rec.game; /* (its own thread's: a stale read only lags) */
+        for (int i = 0; i < g->hallOfFameCount && i < 6; i++) {
+            int fam = dexFamily(r->fr, frNational(r->fr, g->hallOfFame[i].species));
+            if (fam > 0 && fam < 387) taken[fam >> 3] |= 1 << (fam & 7);
+        }
+    }
+    pthread_mutex_unlock(&f->lock);
+    dexFleet(owned);
+    memcpy(r->bot.taken, taken, sizeof taken);
+}
+
 static void play(Fleet *f, Run *r, int index, int frames) {
     if (f->newGame[index]) f->newGame[index] = 0, newGame(f, r, index);
+    shareFleet(f, r, index);
     if (r->ended) {
         if (r->bot.blackedOut && now() - r->endedAt > 3) newGame(f, r, index);
         return;

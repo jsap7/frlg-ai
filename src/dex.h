@@ -92,6 +92,10 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out);
 /* This run's current plan, kept per thread and redone as the game moves on (catches, badges, items) or every few seconds. */
 const DexPlan *dexNow(FR *fr);
 void dexTeam(const bool *team); /* what the team wants (`team` as for dexPlan), for this thread's plans from here on */
+void dexFleet(const bool *owned); /* what the fleet's runs have between them (by national number): not hunted before the
+                                     Hall of Fame (it comes by trade after), for this thread's plans from here on */
+bool dexFleetHas(int national);   /* ...one of them */
+int dexFamily(FR *fr, int national); /* the first of its evolution family (Charmander for Charizard) */
 void dexForget(FR *fr); /* a new game: plan afresh */
 static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught now, by looking for it */
     return national > 0 && national <= DEX_KANTO && (p->e[national].action == DEX_CATCH || p->e[national].action == DEX_HUNT || p->e[national].action == DEX_NEED);
