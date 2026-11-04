@@ -1750,7 +1750,12 @@ static int decide(Bot *b, FR *fr) {
         snprintf(b->stuckWhy, sizeof b->stuckWhy, "No progress in 10 minutes: %s", b->goal);
         worldForget(fr);
         memset(b->skipUntil, 0, sizeof b->skipUntil);
-        if (b->object) b->skip[0] = b->object, b->skipUntil[0] = frFrames(fr) + 60 * 3600; /* but not whatever it was after: an
+        /* (not the story's own next step: set aside, there's nothing else to do; run 2 sat an hour by the Secret Key) */
+        const char *name = b->object ? frSymName(fr, b->object) : NULL;
+        bool story = false;
+        for (int k = 0; name && b->storyDone < STORY_COUNT && k < 4 && STORY[b->storyDone].targets[k]; k++)
+            story |= strstr(name, STORY[b->storyDone].targets[k]) != NULL;
+        if (b->object && !story) b->skip[0] = b->object, b->skipUntil[0] = frFrames(fr) + 60 * 3600; /* but not whatever it was after: an
                                                                                     hour on, with everything else tried first */
         memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
         b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000;
