@@ -595,6 +595,7 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (x.best[s].how == DEX_BREED && x.t->ditto) needed[x.t->ditto] = true;
     }
     for (int s = 1; team && s <= DEX_KANTO; s++) needed[s] |= team[s];
+    bool post = frFlag(fr, 0x82C); /* the Hall of Fame: "later" is now, so anything in the wild that's open is hunted, odds or not */
     for (int s = 1; s <= DEX_KANTO; s++) {
         DexEntry *e = &out->e[s];
         const Way *best = &x.best[s], *open = &x.openWild[s], *anywhere = &x.bestWild[s];
@@ -610,11 +611,16 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
             e->action = DEX_NEED, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
             snprintf(e->text, sizeof e->text, "%s %s", team && team[s] ? "for the team:" : "for a trade:", how);
-        } else if (best->ok && (!best->rare || !dexWild(best->how))) { /* (a rare one's family: from the one hunted, or by trade) */
+        } else if (best->ok && (!best->rare || !dexWild(best->how)) && !(post && best->need && open->ok)) { /* (a rare one's family:
+                                       from the one hunted, or by trade; after the Hall of Fame, not waiting on what isn't open) */
             e->action = best->need ? DEX_LATER : DEX_GET, e->how = best->how, e->map = best->map, e->from = best->from, e->percent = best->percent;
             describe(fr, x.t, s, best, how, sizeof how);
             if (best->need) e->need = rank(best->need) - 1, snprintf(e->text, sizeof e->text, "later: %s (%s)", how, dexNeedName(e->need));
             else snprintf(e->text, sizeof e->text, "%s", how);
+        } else if (post && open->ok) { /* after the Hall of Fame: in the wild and open, whatever the odds */
+            e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
+            describe(fr, x.t, s, open, how, sizeof how);
+            snprintf(e->text, sizeof e->text, "post-game: %s", how);
         } else if (!anywhere->ok && !best->ok) {
             e->action = DEX_NONE;
             snprintf(e->text, sizeof e->text, "not in %s's play: an event", x.t->game);

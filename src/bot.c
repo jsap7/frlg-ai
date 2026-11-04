@@ -1646,6 +1646,11 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     bool there = b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level >= b->pick.need;
     if (step == b->pickGym && b->pickParty == s->party[0].speciesId * 8 + s->partyCount && frFrames(fr) - b->pickAt <= 1800 && !there) return;
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
+    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* in the League there's no training: it fights
+                            with what it has (run 4 waited in Lance's room to raise Alakazam), and a loss is a lesson */
+        memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
+        return;
+    }
     teamTrainee(fr, s, leader, b->cap, tough, &b->pick);
     if (!b->pick.found && b->pick.partySlot >= 0 && b->pick.need > b->pick.level && !teamWins(fr, s, leader, tough)) b->pick.found = true;
     /* A balanced team all the way, not one carry: no one that can fight falls more than BAND levels behind the strongest
@@ -1719,6 +1724,8 @@ static const FrontierItem *nearestTodo(Bot *b, FR *fr, int here, int x, int y, i
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
+    /* After the Hall of Fame it must never black out: heal at 70%, and run from the wild at half HP */
+    if (frFlag(fr, 0x82C)) b->healAt = b->healAt < 70 ? 70 : b->healAt, b->runAt = b->runAt < 50 ? 50 : b->runAt;
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
     ghostsHidden = !frHasItem(fr, b->scopeItem);
     if (s.partyCount && b->mission == BOT_PLAY && s.overworld && !s.battle) teamWants(fr, &s);
@@ -1907,6 +1914,12 @@ static int decide(Bot *b, FR *fr) {
     if (s.naming && s.partyCount) { /* a nickname: none (START puts the cursor on OK, A takes it; B would only rub letters out) */
         snprintf(b->goal, sizeof b->goal, "No nickname, thanks");
         return press(b, b->presses++ % 2 ? FR_A : FR_START, 4, 16, b->presses % 2 ? "START" : "OK");
+    }
+    if (!s.overworld && s.partyCount && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame")) { /* the Hall of
+                                       Fame's screens ("LEAGUE CHAMPION! CONGRATULATIONS!") and the credits wait for A, not B */
+        snprintf(b->goal, sizeof b->goal, "The Hall of Fame");
+        because(b, "Champion!");
+        return press(b, FR_A, 4, 30, "A");
     }
     if (!s.overworld && s.partyCount) {
         snprintf(b->goal, sizeof b->goal, "Wait out the screen change");
@@ -2280,11 +2293,17 @@ static int decide(Bot *b, FR *fr) {
                                                                      (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry)))
                 step++;
             if (step < STORY_COUNT && errand(step)) errandStep = step;
-            if (step == STORY_COUNT) {
-                b->done = true;
-                snprintf(b->goal, sizeof b->goal, "%s: done! The story past here isn't built yet", STORY[step - 1].name);
-                return press(b, 0, 0, 1, "-");
-            }
+            if (step == STORY_COUNT) { /* the Champion: the post-game, the rest of the Pokédex (the plan opens everything that's in
+                                          the wild once the Hall of Fame's done), not a stop */
+                if (frFrames(fr) < b->huntAfter) {
+                    snprintf(b->goal, sizeof b->goal, "Post-game: everything in reach is caught for now");
+                    because(b, "The rest come by trade, evolving or places not built yet (the Sevii Islands)");
+                    return press(b, 0, 0, 20, "wait");
+                }
+                snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
+                hunt = true, depth = 24, b->activity = BOT_HUNT;
+                because(b, "Champion: on to the rest of the Pokédex");
+            } else {
             snprintf(b->story, sizeof b->story, "%s", STORY[step].name);
             if (STORY[step].map && frFindMap(fr, STORY[step].map, &g, &n)) destination = g << 8 | n;
             depth = 24; /* the story goes further afield than errands do */
@@ -2421,6 +2440,7 @@ static int decide(Bot *b, FR *fr) {
                     }
                 }
             }
+            } /* (the post-game, above) */
         } else if (stage == BOT_DELIVER_PARCEL) {
             if (!b->parcel) b->parcel = frItemId(fr, "OAK'S PARCEL");
             const char *place = "PalletTown_ProfessorOaksLab";
@@ -2802,7 +2822,9 @@ static int decide(Bot *b, FR *fr) {
             b->facing = -1;
             if (b->shopping) { /* ten, or what the money stretches to */
                 int count = frMoney(fr) / 200; /* ten, or what the money stretches to at a Poké Ball's price */
-                b->shopFor = ballsHeld(b, fr) + (count < 10 ? count : 10);
+                int held = ballsHeld(b, fr); /* ten more on a trip for balls; else only up to five (each word with the clerk on a
+                                                trip for healing items bought ten more: 55 and counting) */
+                b->shopFor = b->wantBalls || held < 5 ? held + (count < 10 ? count : 10) : held;
                 if (b->stockUp > b->shopFor) b->shopFor = b->stockUp;
                 b->healFor = 10, b->healShopAt = frFrames(fr);
                 b->stockUp = 0;
