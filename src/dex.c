@@ -185,7 +185,7 @@ static void build(FR *fr, DexTable *t) {
                 });
                 for (int k = 0; k < statics; k++)
                     put(t, (DexSource){DEX_STATIC, 0, 0, 0, frRead(fr, staticAt[k] + 3, 1), frRead(fr, staticAt[k] + 3, 1), frNational(fr, frRead(fr, staticAt[k] + 1, 2)),
-                                       0, 0, map, need | wants});
+                                       0, 0, map, need | wants, root}); /* (the script: what's walked up to for the battle) */
                 for (int k = 0; giveVar && k < setCount; k++)
                     if (set[k].var == giveVar && set[k].value > 0 && set[k].value < 412 && gifts < 16) {
                         bool prize = strstr(label, "PrizeRoom") != NULL;

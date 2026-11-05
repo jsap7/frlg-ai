@@ -1434,7 +1434,7 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
     }
     uint32_t best = UINT32_MAX;
     memset(out, 0, sizeof *out);
-    if (perBattle <= 0 && !keep) return false;
+    if (perBattle <= 0 && !keep && !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame, grass or not: it goes to some) */
     for (int i = 0; i < s->partyCount + count; i++) {
         bool party = i < s->partyCount;
         const FRStored *st = party ? NULL : &stored[i - s->partyCount];
@@ -1753,7 +1753,11 @@ static void whyTrain(Bot *b, const char *name, int need, const char *leader, con
    raising the whole six to the cap before every gym kept a new game from Brock's badge for 400k frames. */
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     bool there = b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level >= b->pick.need;
-    if (step == b->pickGym && b->pickParty == s->party[0].speciesId * 8 + s->partyCount && frFrames(fr) - b->pickAt <= 1800 && !there) return;
+    uint32_t party = s->partyCount; /* who's in it, in any order: putting the pick first isn't a change (run 5 put Fearow first for
+                                       Lorelei, which made Lapras the pick, which put Fearow back, for an hour) */
+    for (int i = 0; i < s->partyCount; i++) party += (uint32_t)s->party[i].speciesId * 2654435761u;
+    if (step == b->pickGym && b->pickParty == (int)party && frFrames(fr) - b->pickAt <= 20 * 3600 && !there) return; /* (and for 20
+                                       game minutes: worked out again, two as good can trade places) */
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
     if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* in the League there's no training: it fights
                             with what it has (run 4 waited in Lance's room to raise Alakazam), and a loss is a lesson */
@@ -1781,7 +1785,7 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         b->pick = (TeamPick){true, behind, 0, 0, m->speciesId, m->level, floor, 0, "", true};
         memcpy(b->pick.name, m->species, sizeof b->pick.name);
     }
-    b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = s->party[0].speciesId * 8 + s->partyCount;
+    b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = (int)party;
 }
 
 /* A sign-like event with that script on the map: where it is, and the side (FR_SOUTH...) it's used from, 0 for any. */
@@ -1994,10 +1998,12 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
     }
     for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
         const DexEntry *e = &p->e[n];
-        if (e->action != DEX_GET || !e->script || e->map < 0 || (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL) || skipped(b, fr, e->script))
+        bool post = frFlag(fr, 0x82C); /* a one-off battle (the birds, Mewtwo): after the Hall of Fame, with a team for it */
+        if (e->action != DEX_GET || !e->script || e->map < 0 || skipped(b, fr, e->script) ||
+            (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)))
             continue;
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
-        bool has = e->how == DEX_GIFT || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n));
+        bool has = e->how == DEX_GIFT || e->how == DEX_STATIC || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n));
         for (int i = 0; i < s->partyCount && !has && e->how == DEX_TRADE; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
         if (!has && e->how == DEX_TRADE) { /* in the PC: fetched first (see decide) */
             static _Thread_local FRStored st[420];
@@ -2098,6 +2104,9 @@ static int decide(Bot *b, FR *fr) {
                                                        loop through doors): count it, and start its plans over */
         b->stuck++, b->progressAt = b->movedAt = frFrames(fr), b->repairs++;
         snprintf(b->stuckWhy, sizeof b->stuckWhy, "No progress in 10 minutes: %s", b->goal);
+        b->quietUntil = frFrames(fr) + 30 * 3600; /* whatever two jobs were trading places, the side ones (raising, stones,
+                                       gifts and trades, the six, training picks) rest half an hour: the story and the hunt go on */
+        b->raiseUntil = 0, b->getNational = b->getWas = 0;
         worldForget(fr);
         memset(b->skipUntil, 0, sizeof b->skipUntil);
         /* (not the story's own next step: set aside, there's nothing else to do; run 2 sat an hour by the Secret Key) */
@@ -2433,6 +2442,7 @@ static int decide(Bot *b, FR *fr) {
             hurt |= sick;
             hurt |= b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first (to raise, train or open) fainted: no EXP while it's down (run 1's
                                            Nidoran♀ led fainted for an hour, Alakazam fighting in its place) */
+            bool quiet = frFrames(fr) < b->quietUntil; /* the side jobs resting after a stall (see it above) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
                                                                    on with what's left */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
@@ -2454,7 +2464,7 @@ static int decide(Bot *b, FR *fr) {
             /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
                meanwhile; the gym's fighter takes over again once it's evolved. */
             b->raising = false;
-            if (!hurt && !b->rush && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
+            if (!hurt && !b->rush && !quiet && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
                 WorldRoute near; /* the grass it'd train in: here, or the nearest */
                 int wild = trainingGround(fr, here) ? here : worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
                     return worldGrass(fr, map, area) && trainingGround(fr, map);
@@ -2465,13 +2475,13 @@ static int decide(Bot *b, FR *fr) {
                 if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, b->cap, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
                 b->raising |= keep;
             }
-            bool lineup = gym >= 0 && !hurt && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
+            bool lineup = gym >= 0 && !hurt && !quiet && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
                           !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)) && /* (a fight next: its opener leads... */
                           !(b->openFor > 0 && !frTrainerBeaten(fr, b->openFor) && frFrames(fr) - b->openAt <= 1800); /* ...one whose
                                          scene's on the way too: Mt. Moon's Super Nerd, and the trainee and Metapod swapped places 59 times) */
             /* (a stone in the bag for one in the PC goes first: the six would put it back before it's used, and fetch it again) */
-            bool stoneFirst = b->mission == BOT_PLAY && stoneJob(b, fr, &s, &stoneSlot, &stone) && frHasItem(fr, stone);
-            bool swap = !hurt && !b->rush && gym >= 0 && !stoneFirst && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
+            bool stoneFirst = b->mission == BOT_PLAY && !quiet && stoneJob(b, fr, &s, &stoneSlot, &stone) && frHasItem(fr, stone);
+            bool swap = !hurt && !b->rush && gym >= 0 && !stoneFirst && !quiet && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
             } else if (b->trade) { /* a trade lined up: any Pokémon Center's 2F, where the fleet plugs in the cable (trade.c
@@ -2637,8 +2647,8 @@ static int decide(Bot *b, FR *fr) {
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
-                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, 12, ^bool(int map, int area) { return map == storeMap; }, &stoneRoute))) {
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
+                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) { return map == storeMap; }, &stoneRoute))) {
             char item[16];
             frItemName(fr, stone, item);
             static _Thread_local char stoneText[64];
@@ -2659,10 +2669,11 @@ static int decide(Bot *b, FR *fr) {
                 return press(b, FR_START, 4, 12, "START");
             } else {
                 snprintf(stoneText, sizeof stoneText, "Buy a %s in Celadon", item);
-                destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = 12, what = stoneText;
+                destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = frFlag(fr, 0x82C) ? 48 : 12, what = stoneText;
                 because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
             }
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && getErrand(b, fr, &s, here)) { /* a gift or an in-game trade */
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && getErrand(b, fr, &s, here)) { /* a gift,
+                                       an in-game trade, a fossil; after the Hall of Fame, a one-off battle */
             DexEntry errand = errandEntry(b, fr);
         const DexEntry *e = &errand;
             b->object = 0; /* (not an item or a trainer: their route isn't worked out here, and a stale one read garbage) */
@@ -2674,11 +2685,18 @@ static int decide(Bot *b, FR *fr) {
             if (e->from) frSpeciesName(fr, e->from, want);
             if (e->how == DEX_TRADE) snprintf(getText, sizeof getText, "Trade a %s for %s", want, sp);
             else if (e->how == DEX_FOSSIL) snprintf(getText, sizeof getText, b->fossilGiven == b->getNational ? "Collect %s, revived" : "Revive %s from its fossil", sp);
+            else if (e->how == DEX_STATIC) snprintf(getText, sizeof getText, "Catch %s: a one-off battle", sp);
             else snprintf(getText, sizeof getText, "Get %s: a gift", sp);
             destination = e->map, person = getPerson, depth = 24, what = getText;
             destArea = targetArea(fr, destination, label, person);
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
+            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 20 && frMoney(fr) >= 6000) { /* one chance: balls to spare first (Ultra
+                                                                                             Balls, the best the money buys ten of) */
+                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 25, b->wantBalls = true, depth = 24, destination = -1;
+                destArea.count = 0;
+                snprintf(getText, sizeof getText, "Buy balls for %s", sp);
+            }
             bool inParty = e->how != DEX_TRADE;
             for (int i = 0; i < s.partyCount && !inParty; i++) inParty = frNational(fr, s.party[i].speciesId) == e->from;
             if (!inParty) { /* what they want is in the PC: out of it first, at a Pokémon Center */
