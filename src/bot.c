@@ -1059,6 +1059,16 @@ static const struct {
     {STEP_GYM, "Elite Four · Agatha", "PokemonLeague_AgathasRoom", {"_EventScript_Agatha"}, 0, NULL, NULL, {59, 59, 59}, 0x4BA},
     {STEP_GYM, "Elite Four · Lance", "PokemonLeague_LancesRoom", {"_EventScript_Lance"}, 0, NULL, NULL, {62, 62, 60}, 0x4BB},
     {STEP_GO, "The Champion", "PokemonLeague_ChampionsRoom", {NULL}, 0, NULL, NULL, {64, 64, 64}, 0x82C},
+    /* After the Hall of Fame: Seafoam Islands' boulders, two down each floor's holes, which on B3F stop its current and on B4F
+       Articuno's (done once Articuno's caught). Each boulder's flag is set as it falls. */
+    {STEP_BOULDER, "Seafoam Islands 1F · a boulder down a hole", "SeafoamIslands_1F", {NULL}, 0, NULL, NULL, {0}, 0x40, 1, 21, 8},
+    {STEP_BOULDER, "Seafoam Islands 1F · the other boulder down", "SeafoamIslands_1F", {NULL}, 0, NULL, NULL, {0}, 0x41, 2, 30, 8},
+    {STEP_BOULDER, "Seafoam Islands B1F · a boulder down a hole", "SeafoamIslands_B1F", {NULL}, 0, NULL, NULL, {0}, 0x42, 1, 23, 8},
+    {STEP_BOULDER, "Seafoam Islands B1F · the other boulder down", "SeafoamIslands_B1F", {NULL}, 0, NULL, NULL, {0}, 0x43, 2, 28, 8},
+    {STEP_BOULDER, "Seafoam Islands B2F · a boulder down a hole", "SeafoamIslands_B2F", {NULL}, 0, NULL, NULL, {0}, 0x44, 1, 24, 8},
+    {STEP_BOULDER, "Seafoam Islands B2F · the other boulder down", "SeafoamIslands_B2F", {NULL}, 0, NULL, NULL, {0}, 0x45, 2, 27, 8},
+    {STEP_BOULDER, "Seafoam Islands B3F · a boulder down a hole", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x49, 5, 9, 18},
+    {STEP_BOULDER, "Seafoam Islands B3F · the other boulder down", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x48, 6, 6, 18},
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1095,8 +1105,13 @@ static bool pastVictoryRoad(FR *fr, const FRState *s) {
     return worldRoute(fr, s->mapGroup << 8 | s->mapNum, s->x, s->y, 3, ^bool(int map, int area) { return map == (g << 8 | n); }, &r);
 }
 
+static _Thread_local bool rematching; /* a legendary knocked out: the League again, which brings it back (see decide) */
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
+    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
+    if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
+                                       the Hall of Fame; the Champion till the Hall of Fame again */
+        return STORY[step].flag != 0x82C && frFlag(fr, STORY[step].flag);
     /* The Champion: the League and the way to it are done (the Elite Four's flags come back for rematches after the Hall of
        Fame, and a Champion went back to train for Lorelei) */
     if (frFlag(fr, 0x82C) && STORY[step].map && (!strncmp(STORY[step].map, "PokemonLeague_", 14) || !strncmp(STORY[step].map, "VictoryRoad_", 12) ||
@@ -1774,7 +1789,8 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         return;
     }
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
-    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* in the League there's no training: it fights
+    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14) || rematching) { /* (a rematch: the team that won it
+                                       goes as it is; run 6 set out to raise a Lv 25 Victreebel to 64 first) */ /* in the League there's no training: it fights
                             with what it has (run 4 waited in Lance's room to raise Alakazam), and a loss is a lesson */
         memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
         return;
@@ -1881,16 +1897,23 @@ static int flyer(FR *fr, const FRState *s) {
 /* A town to fly to on the way somewhere (`destination`, or the nearest map ending in `kindOf`), -1 if walking's as good:
    when the walk crosses 4 doors (or map edges) more than the way from one it can fly to. Worked out every 10 game
    seconds, outdoors, with someone who knows Fly. */
-static int flyTarget(Bot *b, FR *fr, const FRState *s, int here, int destination, const char *kindOf) {
+static int flyTarget(Bot *b, FR *fr, const FRState *s, int here, int destination, const char *kindOf, const Areas *areas) {
     if (frFrames(fr) - b->flyCheck < 600 && b->flyFor == destination) return -1;
     b->flyCheck = frFrames(fr), b->flyFor = destination;
     int type = frMapType(fr, here >> 8, here & 255);
     if (flyer(fr, s) < 0 || (type != 1 && type != 2 && type != 3 && type != 6)) return -1;
     if (townCount < 0) readTowns(fr);
-    bool (^there)(int, int) = ^bool(int map, int area) { return destination >= 0 ? map == destination : kindOf && labelEndsWith(fr, map, kindOf); };
+    Areas want = *areas; /* the part of the map it's going to, if it's known (Seafoam 1F: Cinnabar's side isn't the boulder's) */
+    bool (^there)(int, int) = ^bool(int map, int area) {
+        bool near = !want.count;
+        for (int k = 0; k < want.count; k++) near |= area == want.area[k];
+        return destination >= 0 ? map == destination && near : kindOf && labelEndsWith(fr, map, kindOf);
+    };
     WorldRoute r;
-    if (!worldRoute(fr, here, s->x, s->y, 24, there, &r) || r.doors < 5) return -1; /* (none: flying won't find it either) */
-    int best = -1, fewest = r.doors - 4;
+    bool walk = worldRoute(fr, here, s->x, s->y, 24, there, &r);
+    if (walk && r.doors < 5) return -1;
+    int best = -1, fewest = walk ? r.doors - 4 : 1000; /* (no walking there: any town it's flown to from; run 6 couldn't walk to the
+                                       Indigo Plateau from the Power Plant, and never flew) */
     for (int i = 0; i < townCount; i++) {
         WorldRoute t;
         if (towns[i].map == here || !frFlag(fr, towns[i].flag)) continue;
@@ -1982,6 +2005,17 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
     return b->stoneItem != 0;
 }
 
+/* The Old Amber, not yet in the bag: Pewter's museum, where a scientist at the back gives it (-1 for any other fossil). */
+static int amberMap(FR *fr, int item) {
+    char name[16];
+    int g, n;
+    frItemName(fr, item, name);
+    if (strcmp(name, "OLD AMBER") || !frSym(fr, "PewterCity_Museum_1F_EventScript_OldAmberScientist") || !frFindMap(fr, "PewterCity_Museum_1F", &g, &n)) return -1;
+    return -1; /* off for now: he's in the back room, by its own door from outside, and the planner can't find the way there
+                  (run 6 stood in the front room an hour) */
+    return g << 8 | n;
+}
+
 /* A one-off battle's Pokémon no longer on its map: its person's flag set, and not cleared again on the map's loading (the
    Power Plant hides Zapdos while you're away and shows it on arrival, unless the flag its script checks first is set:
    fought). checkflag 0x2B, clearflag 0x2A. */
@@ -1992,11 +2026,9 @@ static bool staticGone(FR *fr, int map, uint32_t script, int here) {
     for (int i = 0; i < at.templateCount && flag < 0; i++)
         if (at.templates[i].script == script) flag = at.templates[i].flag, id = at.templates[i].localId;
     if (flag < 0) return true;
-    if (here == map && frMap(fr, &at)) { /* there: it's on the map now or it isn't (the script reading below can get it wrong) */
-        for (int i = 0; i < at.liveCount; i++)
-            if (at.live[i].localId == id) return false;
-        return true;
-    }
+    (void)id;
+    if (here == map) return flag && frFlag(fr, flag); /* there: the map's loading has shown it or not (the script reading below can
+                                       get it wrong; and it's only among the live objects when it's on screen) */
     if (!flag || !frFlag(fr, flag)) return false;
     uint32_t roots[64];
     int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
@@ -2038,6 +2070,13 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         int map = g->map;
         if (here == map || worldRoute(fr, here, s->x, s->y, 8, ^bool(int m, int area) { return m == map; }, &r)) b->getNational = g->species, b->getGift = i;
     }
+    for (int n = 1; n <= DEX_KANTO && frFlag(fr, 0x82C); n++) /* on a legendary's map: knocked out (see rematching), whatever the
+                                       errand (run 6 went for the Old Amber, and never saw Zapdos was gone) */
+        if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && staticGone(fr, here, p->e[n].script, here)) {
+            bool known = false;
+            for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
+            if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
+        }
     for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
         const DexEntry *e = &p->e[n];
         bool post = frFlag(fr, 0x82C); /* a one-off battle (the birds, Mewtwo): after the Hall of Fame, with a team for it */
@@ -2045,15 +2084,22 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
             (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)))
             continue;
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
-        if (e->how == DEX_STATIC && staticGone(fr, e->map, e->script, here)) { /* (and it stays gone: not looked for again for a
+        bool fought = false;
+        for (int k = 0; k < b->goneCount; k++) fought |= b->gone[k] == n;
+        if (e->how == DEX_STATIC && (fought || staticGone(fr, e->map, e->script, here))) { /* (and it stays gone: not looked for again for a
                                        long while) */
             int slot = 1;
             for (int k = 1; k < 8; k++) slot = b->skipUntil[k] < b->skipUntil[slot] ? k : slot;
-            if (here == e->map) b->skip[slot] = e->script, b->skipUntil[slot] = frFrames(fr) + 600 * 3600;
+            if (here == e->map) {
+                b->skip[slot] = e->script, b->skipUntil[slot] = frFrames(fr) + 600 * 3600;
+                bool known = false; /* knocked out: it's back after the League's beaten again (see rematching) */
+                for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
+                if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
+            }
             continue;
         } /* (knocked out: gone till the League's beaten again;
                                        run 6 stood where Zapdos had been) */
-        bool has = e->how == DEX_GIFT || e->how == DEX_STATIC || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n));
+        bool has = e->how == DEX_GIFT || e->how == DEX_STATIC || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n || amberMap(fr, e->param) >= 0));
         for (int i = 0; i < s->partyCount && !has && e->how == DEX_TRADE; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
         if (!has && e->how == DEX_TRADE) { /* in the PC: fetched first (see decide) */
             static _Thread_local FRStored st[420];
@@ -2061,13 +2107,14 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
             for (int i = 0; i < count && !has; i++) has = frNational(fr, st[i].speciesId) == e->from;
         }
         WorldRoute r;
-        int map = e->map, reach = depth + (n == b->getWas ? 8 : 0); /* (further for the one it's on: run 4 went into Cinnabar's Center for
+        int map = e->how == DEX_FOSSIL && !frHasItem(fr, e->param) && b->fossilGiven != n && amberMap(fr, e->param) >= 0 ? amberMap(fr, e->param) : e->map,
+            reach = depth + (n == b->getWas ? 8 : 0); /* (further for the one it's on: run 4 went into Cinnabar's Center for
                                        Slowbro, one door further from the trade, gave it up, went out, and took it up again, for an hour) */
         if (has && (here == map || worldRoute(fr, here, s->x, s->y, reach, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
     }
     DexEntry gotEntry = b->getNational ? errandEntry(b, fr) : (DexEntry){0};
     const DexEntry *got = b->getNational ? &gotEntry : NULL;
-    if (got && got->how == DEX_FOSSIL && !frHasItem(fr, got->param) && b->fossilGiven != b->getNational) { /* handed over: it's revived
+    if (got && got->how == DEX_FOSSIL && !frHasItem(fr, got->param) && b->fossilGiven != b->getNational && here == got->map) { /* handed over: it's revived
                                        once you've been away, so off for a minute, then back to the scientist for it */
         b->fossilGiven = b->getNational;
         int slot = 1;
@@ -2091,6 +2138,10 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
+    rematching = false;
+    for (int i = 0; i < b->goneCount; i++) rematching |= !frOwned(fr, b->gone[i]);
+    if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
+        b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
     /* After the Hall of Fame it must never black out: heal at 70%, and run from the wild at half HP */
     if (frFlag(fr, 0x82C)) b->healAt = b->healAt < 70 ? 70 : b->healAt, b->runAt = b->runAt < 50 ? 50 : b->runAt;
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
@@ -2739,6 +2790,12 @@ static int decide(Bot *b, FR *fr) {
             else if (e->how == DEX_STATIC) snprintf(getText, sizeof getText, "Catch %s: a one-off battle", sp);
             else snprintf(getText, sizeof getText, "Get %s: a gift", sp);
             destination = e->map, person = getPerson, depth = 24, what = getText;
+            if (e->how == DEX_FOSSIL && !frHasItem(fr, e->param) && b->fossilGiven != b->getNational && amberMap(fr, e->param) >= 0) { /* the
+                                       Old Amber first: the scientist at the back of Pewter's museum */
+                destination = amberMap(fr, e->param), person = "_EventScript_OldAmberScientist";
+                destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person); /* (the back room's) */
+                snprintf(getText, sizeof getText, "Get the OLD AMBER from Pewter's museum");
+            }
             destArea = targetArea(fr, destination, label, person);
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
@@ -2878,10 +2935,11 @@ static int decide(Bot *b, FR *fr) {
                 bool inLeague = league && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
                 for (int k = step; league && !inLeague && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
                     if (STORY[k].levels[b->starter] > b->trainTo) b->trainTo = STORY[k].levels[b->starter];
+                if (rematching) b->trainTo = 0;
                 bool uniqueFetch = false;
                 static _Thread_local char uniqueText[80];
                 b->wantUnique = false;
-                int weakest, unique = league && !inLeague ? uniqueCount(b, fr, &s, &weakest) : 3;
+                int weakest, unique = league && !inLeague && !frFlag(fr, 0x82C) ? uniqueCount(b, fr, &s, &weakest) : 3; /* (not for a rematch) */
                 if (unique < 3) { /* short of unique families: the strongest of one from the PC, in place of one that isn't */
                     static _Thread_local FRStored st[420];
                     int count = frStored(fr, st, 420), pick = -1;
@@ -3006,7 +3064,7 @@ static int decide(Bot *b, FR *fr) {
         if (gymStep) b->activity = BOT_GYM;
         else if (person && destination >= 0 && stage == BOT_BEAT_BROCK && !b->nursing) b->activity = BOT_STORY;
         if (!hunt && !train && !b->object && (destination >= 0 || kindOf) && s.overworld && !s.locked && b->mission == BOT_PLAY) {
-            int t = flyTarget(b, fr, &s, here, destination, kindOf);
+            int t = flyTarget(b, fr, &s, here, destination, kindOf, &destArea);
             if (t >= 0) {
                 b->flyTo = t, b->flyAt = frFrames(fr);
                 because(b, "Flying beats walking there");
