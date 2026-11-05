@@ -1985,13 +1985,18 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
 /* A one-off battle's Pokémon no longer on its map: its person's flag set, and not cleared again on the map's loading (the
    Power Plant hides Zapdos while you're away and shows it on arrival, unless the flag its script checks first is set:
    fought). checkflag 0x2B, clearflag 0x2A. */
-static bool staticGone(FR *fr, int map, uint32_t script) {
+static bool staticGone(FR *fr, int map, uint32_t script, int here) {
     static _Thread_local FRMap at;
-    int flag = -1;
+    int flag = -1, id = -1;
     if (!frMapAt(fr, map >> 8, map & 255, &at)) return true;
     for (int i = 0; i < at.templateCount && flag < 0; i++)
-        if (at.templates[i].script == script) flag = at.templates[i].flag;
+        if (at.templates[i].script == script) flag = at.templates[i].flag, id = at.templates[i].localId;
     if (flag < 0) return true;
+    if (here == map && frMap(fr, &at)) { /* there: it's on the map now or it isn't (the script reading below can get it wrong) */
+        for (int i = 0; i < at.liveCount; i++)
+            if (at.live[i].localId == id) return false;
+        return true;
+    }
     if (!flag || !frFlag(fr, flag)) return false;
     uint32_t roots[64];
     int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
@@ -2040,7 +2045,13 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
             (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)))
             continue;
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
-        if (e->how == DEX_STATIC && staticGone(fr, e->map, e->script)) continue; /* (knocked out: gone till the League's beaten again;
+        if (e->how == DEX_STATIC && staticGone(fr, e->map, e->script, here)) { /* (and it stays gone: not looked for again for a
+                                       long while) */
+            int slot = 1;
+            for (int k = 1; k < 8; k++) slot = b->skipUntil[k] < b->skipUntil[slot] ? k : slot;
+            if (here == e->map) b->skip[slot] = e->script, b->skipUntil[slot] = frFrames(fr) + 600 * 3600;
+            continue;
+        } /* (knocked out: gone till the League's beaten again;
                                        run 6 stood where Zapdos had been) */
         bool has = e->how == DEX_GIFT || e->how == DEX_STATIC || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n));
         for (int i = 0; i < s->partyCount && !has && e->how == DEX_TRADE; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
