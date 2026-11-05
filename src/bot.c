@@ -2138,8 +2138,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
-    rematching = false;
-    for (int i = 0; i < b->goneCount; i++) rematching |= !frOwned(fr, b->gone[i]);
+    rematching = false; /* off: a run that blacks out is over, and in replays run 6's rematch lost to Bruno, then to the
+                           Champion, as the team stood (a post-game run must never black out) */
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
     /* After the Hall of Fame it must never black out: heal at 70%, and run from the wild at half HP */
