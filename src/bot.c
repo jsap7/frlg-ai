@@ -1756,8 +1756,16 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     uint32_t party = s->partyCount; /* who's in it, in any order: putting the pick first isn't a change (run 5 put Fearow first for
                                        Lorelei, which made Lapras the pick, which put Fearow back, for an hour) */
     for (int i = 0; i < s->partyCount; i++) party += (uint32_t)s->party[i].speciesId * 2654435761u;
-    if (step == b->pickGym && b->pickParty == (int)party && frFrames(fr) - b->pickAt <= 20 * 3600 && !there) return; /* (and for 20
+    if (step == b->pickGym && b->pickParty == (int)party && frFrames(fr) - b->pickAt <= 20 * 3600 && !there) { /* (and for 20
                                        game minutes: worked out again, two as good can trade places) */
+        for (int i = 0; b->pick.found && b->pick.partySlot >= 0 && i < s->partyCount; i++) /* where it is now (it was put first:
+                                       run 5 kept putting Lapras first, already first, by where it had been) */
+            if (s->party[i].speciesId == b->pick.species && s->party[i].level >= b->pick.level) {
+                b->pick.partySlot = i;
+                break;
+            }
+        return;
+    }
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
     if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* in the League there's no training: it fights
                             with what it has (run 4 waited in Lance's room to raise Alakazam), and a loss is a lesson */
