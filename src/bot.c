@@ -1108,7 +1108,9 @@ static bool pastVictoryRoad(FR *fr, const FRState *s) {
 static _Thread_local bool rematching; /* a legendary knocked out: the League again, which brings it back (see decide) */
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
-    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
+    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15)) return true; /* off for now: B1F's second boulder had no
+                                       way to the side it's pushed from, and four runs lost hours in there (was: done once Articuno's
+                                       caught) */
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */
         return STORY[step].flag != 0x82C && frFlag(fr, STORY[step].flag);
@@ -2086,6 +2088,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
         bool fought = false;
         for (int k = 0; k < b->goneCount; k++) fought |= b->gone[k] == n;
+        if (e->how == DEX_STATIC && !strcmp(frMapLabel(fr, e->map >> 8, e->map & 255), "SeafoamIslands_B4F") && !frFlag(fr, 0x2D3))
+            continue; /* Articuno: past B4F's current, stopped only by the boulders (0x2D3) */
         if (e->how == DEX_STATIC && (fought || staticGone(fr, e->map, e->script, here))) { /* (and it stays gone: not looked for again for a
                                        long while) */
             int slot = 1;

@@ -172,9 +172,15 @@ static Place *load(FR *fr, int map) {
     memcpy(p->level, m.elevation, n);
     const char *label = frMapLabel(fr, map >> 8, map & 255);
     if (!strncmp(label, "SeafoamIslands_B", 16)) { /* Seafoam's floors below: currents sweep you along until a chain of boulders
-                                                      stops them (the last, flag 0x2D3); until then Route 21 is the way south */
-        keyFlag(0x2D3);
-        if (!frFlag(fr, 0x2D3)) return p;
+                                                      stops them (B3F's, flag 0x2D2; B4F's, the last, 0x2D3); until then Route 21
+                                                      is the way south. After the Hall of Fame, B1F to B3F for the boulders
+                                                      (see STORY), B4F once its current's stopped. */
+        keyFlag(0x2D3), keyFlag(0x2D2), keyFlag(0x82C);
+        bool post = frFlag(fr, 0x82C), b3 = !strcmp(label, "SeafoamIslands_B3F"), b4 = !strcmp(label, "SeafoamIslands_B4F");
+        bool open = frFlag(fr, 0x2D3) || post; /* (B3F's and B4F's ground too: their currents' tiles, 0x50-0x53, aren't surfed;
+                                       the ladders down from B2F's pockets land there, and lead on) */
+        (void)b3, (void)b4;
+        if (!open) return p;
     }
 
     /* Water's a way of its own with Surf (not where it pushes you along): the two only join where you can get on (onto water
