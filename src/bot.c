@@ -566,22 +566,26 @@ static int battle(Bot *b, FR *fr) {
     if (wanted && (bt.once || me->hp * 100 >= me->maxHp * b->runAt)) { /* (hurt, in a once-only battle: straight to the balls) */
         /* Weaken it with the strongest move whose best roll (the average is 0.925 of that) still leaves it standing;
            throw once it's down to a third (the ball's odds climb as its HP drops), or if any hit might knock it out. */
-        int weaken = -1;
+        int weaken = -1, tick = foe->status & 0x98 ? foe->maxHp / 8 + 1 : 0; /* poisoned or burned, it loses an eighth a turn: kept above
+                                       that (Nidoqueen's Poison Point poisoned Zapdos, and the poison took it from 11%, a ball unthrown) */
         for (int i = 0; i < 4; i++)
-            if (b->moveScore[i] > 0 && b->moveScore[i] / 0.925 < foe->hp && (weaken < 0 || b->moveScore[i] > b->moveScore[weaken])) weaken = i;
+            if (b->moveScore[i] > 0 && b->moveScore[i] / 0.925 < foe->hp - tick && (weaken < 0 || b->moveScore[i] > b->moveScore[weaken])) weaken = i;
         /* One that only knows Teleport (Abra) leaves on its first turn: a ball goes before any move, so it's now or never. */
         bool flees = true;
         for (int i = 0; i < 4; i++)
             if (foe->moves[i] && strcmp(foe->moveNames[i], "TELEPORT")) flees = false;
         b->activity = BOT_CATCHING;
-        bool ready = weaken < 0 || foe->hp * 3 <= foe->maxHp; /* weakened as far as it goes */
-        int calm = ready && !flees && me->hp * 100 >= me->maxHp * b->runAt ? statusMove(b, fr, me, foe, bestScore, true) : -1;
+        /* A one-off (a legendary: 3 in 255 at full HP): down to an eighth, asleep or paralyzed, and only a lead about to faint
+           throws early (Zapdos took 13 balls at 87%, thrown as soon as Electrode was hurt) */
+        int hurtAt = bt.once ? 20 : b->runAt;
+        bool ready = weaken < 0 || foe->hp * (bt.once && !tick ? 8 : 3) <= foe->maxHp; /* weakened as far as it goes */
+        int calm = ready && !flees && me->hp * 100 >= me->maxHp * hurtAt ? statusMove(b, fr, me, foe, bestScore, true) : -1;
         if (calm >= 0) { /* asleep the ball's odds double, paralyzed half again */
             b->bestMove = calm;
             snprintf(b->goal, sizeof b->goal, "Catch %s: %s first", foe->name, me->moveNames[calm]);
             because(b, "A ball's odds are better on one that's asleep or can't move");
             if (bt.phase == FR_CHOOSE_MOVE && bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
-        } else if (ready || flees || me->hp * 100 < me->maxHp * b->runAt) {
+        } else if (ready || flees || me->hp * 100 < me->maxHp * hurtAt) {
             b->throwing = true;
             if (shiny) because(b, "It's shiny (1 in 8,192): every ball it takes; it's at %d%% HP", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             else because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
@@ -600,9 +604,11 @@ static int battle(Bot *b, FR *fr) {
        Route 1's Pidgey that way) and it'd win in two turns with HP to spare: then it's safer fought, and the EXP's free. */
     double taken = 0, hit = me->hp > 0 && foe->hp > 0 ? teamHit(fr, me->species, me->level, me->moves, foe, &taken) : 0;
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
-    if (!bt.trainer && !wanted && !stay && b->passing && !fight && !b->cantRun && me->hp > 0 && foe->hp > 0) {
+    bool spent = bt.once && foeSpecies && !frOwned(fr, national) && !ballsHeld(b, fr); /* a one-off out of balls: away, and back with
+                                       more (run 6 fought on, and knocked out Zapdos at 11%) */
+    if (!bt.trainer && !wanted && !stay && (b->passing || spent) && !fight && !b->cantRun && me->hp > 0 && foe->hp > 0) {
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
-        because(b, "On the way somewhere: wild battles just cost HP and PP");
+        because(b, spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
         if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
     }
@@ -697,7 +703,8 @@ static int battle(Bot *b, FR *fr) {
     }
     if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 0, "FIGHT");
     if (bt.phase == FR_CHOOSE_MOVE) {
-        if (hinder >= 0 && b->bestMove == bestPick) { /* fighting on: a status move first, if one's worth the turn */
+        if (hinder >= 0 && b->bestMove == bestPick && !wanted) { /* fighting on: a status move first, if one's worth the turn (not
+                                       on one being caught: Leech Seed drained Zapdos from 3%) */
             b->bestMove = hinder;
             because(b, "%s first: the fight will go on, and it turns it", me->moveNames[hinder]);
             if (bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
@@ -1975,6 +1982,28 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
     return b->stoneItem != 0;
 }
 
+/* A one-off battle's Pokémon no longer on its map: its person's flag set, and not cleared again on the map's loading (the
+   Power Plant hides Zapdos while you're away and shows it on arrival, unless the flag its script checks first is set:
+   fought). checkflag 0x2B, clearflag 0x2A. */
+static bool staticGone(FR *fr, int map, uint32_t script) {
+    static _Thread_local FRMap at;
+    int flag = -1;
+    if (!frMapAt(fr, map >> 8, map & 255, &at)) return true;
+    for (int i = 0; i < at.templateCount && flag < 0; i++)
+        if (at.templates[i].script == script) flag = at.templates[i].flag;
+    if (flag < 0) return true;
+    if (!flag || !frFlag(fr, flag)) return false;
+    uint32_t roots[64];
+    int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
+    __block int last = 0, guard = -1;
+    for (int i = 0; i < r; i++)
+        frScriptEach(fr, roots[i], ^(uint32_t a, int op) {
+            if (op == 0x2B) last = frRead(fr, a + 1, 2);
+            if (op == 0x2A && frRead(fr, a + 1, 2) == flag && guard < 0) guard = last;
+        });
+    return guard < 0 || (guard && frFlag(fr, guard));
+}
+
 /* The errand getErrand picked, as a plan entry: the plan's own, or one made for a gift for the team. */
 static DexEntry errandEntry(const Bot *b, FR *fr) {
     if (b->getGift < 0) return dexNow(fr)->e[b->getNational];
@@ -2011,6 +2040,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
             (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)))
             continue;
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
+        if (e->how == DEX_STATIC && staticGone(fr, e->map, e->script)) continue; /* (knocked out: gone till the League's beaten again;
+                                       run 6 stood where Zapdos had been) */
         bool has = e->how == DEX_GIFT || e->how == DEX_STATIC || (e->how == DEX_FOSSIL && (frHasItem(fr, e->param) || b->fossilGiven == n));
         for (int i = 0; i < s->partyCount && !has && e->how == DEX_TRADE; i++) has = frNational(fr, s->party[i].speciesId) == e->from;
         if (!has && e->how == DEX_TRADE) { /* in the PC: fetched first (see decide) */
@@ -2035,7 +2066,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
     }
     if (b->getNational != b->getWas || (b->getNational && here != got->map))
         b->getWas = b->getNational, b->getSince = frFrames(fr); /* (the clock runs from getting there, not the walk) */
-    if (b->getNational && frFrames(fr) - b->getSince > 5 * 3600) { /* five game minutes and still not got: set aside for half an hour
+    if (b->getNational && frFrames(fr) - b->getSince > (got->how == DEX_STATIC ? 60 : 5) * 3600) { /* five game minutes and still not
+                                       got (an hour for a one-off battle: balls run out, it goes for more): set aside for half an hour
                                        (the Dojo's two before its master's beaten, a trade that wants something else) */
         int slot = 1;
         for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
@@ -2699,6 +2731,24 @@ static int decide(Bot *b, FR *fr) {
             destArea = targetArea(fr, destination, label, person);
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
+            if (e->how == DEX_STATIC && here == e->map && !s.locked) { /* there: who leads into it, a strong one that can put it to
+                                       sleep or paralyze it (run 6 led with a Lv 30 Electrode, down before Zapdos was) */
+                static const char *CALM[9] = {"SPORE", "SLEEP POWDER", "HYPNOSIS", "SING", "LOVELY KISS", "GRASSWHISTLE", "STUN SPORE", "THUNDER WAVE", "GLARE"};
+                int lead = -1, leadScore = -1;
+                for (int i = 0; i < s.partyCount; i++) {
+                    if (s.party[i].hp * 2 < s.party[i].maxHp) continue;
+                    int ab = s.party[i].ability; /* not one that poisons, burns or hurts what touches it: Static 9, Rough Skin 24,
+                                       Effect Spore 27, Poison Point 38, Flame Body 49 (Nidoqueen's poisoned Zapdos, which then fainted of it) */
+                    int score = s.party[i].level - (ab == 9 || ab == 24 || ab == 27 || ab == 38 || ab == 49 ? 1000 : 0);
+                    for (int k = 0; k < 4; k++) {
+                        FRMove mv;
+                        for (int c = 0; c < 9 && s.party[i].level >= 40 && s.party[i].moves[k] && s.party[i].pp[k] && frMoveInfo(fr, s.party[i].moves[k], &mv); c++)
+                            if (!strcmp(mv.name, CALM[c])) score += 100;
+                    }
+                    if (score > leadScore) leadScore = score, lead = i;
+                }
+                if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
+            }
             if (e->how == DEX_STATIC && ballsHeld(b, fr) < 20 && frMoney(fr) >= 6000) { /* one chance: balls to spare first (Ultra
                                                                                              Balls, the best the money buys ten of) */
                 kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 25, b->wantBalls = true, depth = 24, destination = -1;

@@ -811,7 +811,7 @@ bool frBattle(FR *fr, FRBattle *b) {
     b->active = (frRead(fr, fr->main + 4, 4) & ~1u) == fr->battle;
     b->doubles = frRead(fr, fr->battleType, 4) & 1; /* BATTLE_TYPE_DOUBLE: yours are battlers 0 and 2, theirs 1 and 3 */
     b->ghost = frRead(fr, fr->battleType, 4) >> 15 & 1; /* BATTLE_TYPE_GHOST */
-    b->once = !b->ghost && frRead(fr, fr->battleType, 4) & (1 << 13 | 1 << 17); /* BATTLE_TYPE_LEGENDARY, _WILD_SCRIPTED */
+    b->once = !b->ghost && frRead(fr, fr->battleType, 4) & (1 << 13 | 1 << 17 | 1 << 18); /* BATTLE_TYPE_LEGENDARY, _WILD_SCRIPTED, _LEGENDARY_FRLG (the birds, Mewtwo) */
     if ((b->safari = frRead(fr, fr->battleType, 4) & 0x80)) { /* BATTLE_TYPE_SAFARI: gBattleStruct's eating counter at 0x7A;
                                                                  the wild one's choice (3: flee, 4: stay) sits in its buffer */
         uint32_t st = frRead(fr, frSym(fr, "gBattleStruct"), 4);
