@@ -159,7 +159,10 @@ typedef struct {
     long rematchAfter;
     int hiddenMap, hiddenX, hiddenY;
     long pcOpens[4], pcSeenAt, pcBlockUntil; /* the PC watchdog: its last four openings, last seen, and no PC till then */
-    int pcOpenIx, pcLoops;               /* ...openings counted, and loops caught */     /* a hidden item being gone for (a Moon Stone), -1 for none */                   /* not ready for that rematch, and no one to train for it: not till then */
+    int pcOpenIx, pcLoops;
+    uint32_t goalHash, loopHash[8];      /* the loop watchdog by goals (see botStep): the goal now, the last 8 team jobs taken up */
+    long loopAt[8];
+    int loopIx;               /* ...openings counted, and loops caught */     /* a hidden item being gone for (a Moon Stone), -1 for none */                   /* not ready for that rematch, and no one to train for it: not till then */
     long quietUntil;                     /* after a stall: the side jobs rest till then */
     bool healCure;                       /* the item being used cures poison: done once it's cured */
     long walledAt;                       /* the Mansion: when the live map last had no way the world saw */

@@ -1113,6 +1113,11 @@ static const struct {
     {STEP_TALK, "Sevii · Bill sails to One Island", "CinnabarIsland_PokemonCenter_1F", {"_EventScript_Bill"}, 0, "TRI-PASS"},
     {STEP_TALK, "Kindle Road · HM06 at the spa", "OneIsland_KindleRoad_EmberSpa", {"_EventScript_RockSmashMan"}, 0, "HM06"},
     {STEP_TEACH, "Teach Rock Smash", NULL, {NULL}, 0, "HM06", "ROCK SMASH"},
+    /* Mt. Ember: its grass (Magmar) and the way up (Moltres) are past two boulders at its foot, (22,45) left three into the
+       pocket behind, then (17,46) left one. They're back where they were each time it's left: done when there, or once
+       it's past them (see stepDone), or once both are caught. */
+    {STEP_BOULDER, "Sevii · Mt. Ember, a boulder aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 9, 19, 45, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember, the other aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 10, 16, 46, 0, 1},
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1170,7 +1175,16 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
     if (STORY[step].kind == STEP_BOULDER && !STORY[step].var && STORY[step].value == 1) { /* one put out of the way: there now, or the
                                        hole it was for done */
         static _Thread_local FRMap at;
-        if (frFlag(fr, STORY[step].flag)) return true;
+        if (STORY[step].flag && frFlag(fr, STORY[step].flag)) return true;
+        if (!strcmp(STORY[step].map, "MtEmber_Exterior")) { /* Mt. Ember's foot: past them (up the mountain), or nothing left there */
+            const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
+            int g, n;
+            bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
+            if (frOwned(fr, 146) && (frOwned(fr, 126) || !leafGreen)) return true;
+            if (!strncmp(here, "MtEmber_Summit", 14)) return true;
+            if (!strcmp(here, "MtEmber_Exterior") && frFindMap(fr, "MtEmber_Exterior", &g, &n) &&
+                worldArea(fr, g << 8 | n, s->x, s->y, true) == worldArea(fr, g << 8 | n, 14, 25, true)) return true;
+        }
         if (strcmp(frMapLabel(fr, s->mapGroup, s->mapNum), STORY[step].map) || !frMap(fr, &at)) return false;
         for (int i = 0; i < at.liveCount; i++)
             if (at.live[i].localId == STORY[step].boulder) return at.live[i].x == STORY[step].toX && at.live[i].y == STORY[step].toY;
@@ -1424,8 +1438,13 @@ static Areas targetArea(FR *fr, int map, const char *label, const char *target) 
    it pushes it a tile (the player stays put) if the tile past it is open floor on its level with nothing on it, or a
    hole; everything else placed on the map is a wall, and so are doors. Returns the direction, -1 if there's no way. */
 static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int bx, int by, int tx, int ty, bool *push) {
-    int w = m->width, n = w * m->height, found = -1;
-    if (n > 2048) return -1;
+    /* (over a window round the player, the boulder and where it goes, 10 tiles on every side: a whole big map's every pair of
+       places is too many, and Mt. Ember's 57x54 outside was refused outright) */
+    int w = m->width, found = -1;
+    int x0 = fmax(0, fmin(px, fmin(bx, tx)) - 10), x1 = fmin(w - 1, fmax(px, fmax(bx, tx)) + 10);
+    int y0 = fmax(0, fmin(py, fmin(by, ty)) - 10), y1 = fmin(m->height - 1, fmax(py, fmax(by, ty)) + 10);
+    int ww = x1 - x0 + 1, wh = y1 - y0 + 1, n = ww * wh;
+    if (n > 2048 || px < x0 || py < y0) return -1;
     /* An arrow mat (0x62-0x65: east, west, north, south) only sends you off when you press its way while on it: the
        player can cross one. Other doors, never. */
     int (^arrow)(int) = ^int(int i) { int v = m->behavior[i]; return v == 0x62 ? 3 : v == 0x63 ? 2 : v == 0x64 ? 1 : v == 0x65 ? 0 : -1; };
@@ -1440,27 +1459,31 @@ static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int
         return avoided(b, x, y);
     };
     bool (^floor)(int, int, bool) = ^bool(int x, int y, bool walking) {
-        return x >= 0 && y >= 0 && x < w && y < m->height && !m->wall[y * w + x] && !m->water[y * w + x] && !other(x, y, walking);
+        return x >= x0 && y >= y0 && x <= x1 && y <= y1 && !m->wall[y * w + x] && !m->water[y * w + x] && !other(x, y, walking);
     };
+    int (^cell)(int, int) = ^int(int x, int y) { return (y - y0) * ww + x - x0; }; /* window cell; its map tile is gx/gy below */
     uint8_t *first = calloc((size_t)n * n, 1); /* 1 + the first move's direction, + 4 if it pushed */
-    int *queue = malloc(sizeof(int) * (size_t)n * n), head = 0, tail = 0, start = (py * w + px) * n + by * w + bx;
+    int *queue = malloc(sizeof(int) * (size_t)n * n), head = 0, tail = 0, start = cell(px, py) * n + cell(bx, by);
     first[start] = 0xFF, queue[tail++] = start;
     while (head < tail && found < 0) {
-        int c = queue[head++], p = c / n, q = c % n;
+        int c = queue[head++], p = c / n, q = c % n, ppx = x0 + p % ww, ppy = y0 + p / ww, qx0 = x0 + q % ww, qy0 = y0 + q / ww;
+        int gp = ppy * w + ppx, gq = qy0 * w + qx0;
         for (int d = 0; d < 4; d++) {
-            int x = p % w + DX[d], y = p / w + DY[d], np = y * w + x, nq = q;
-            if (x < 0 || y < 0 || x >= w || y >= m->height) continue;
+            int x = ppx + DX[d], y = ppy + DY[d], nq = q, np;
+            if (x < x0 || y < y0 || x > x1 || y > y1) continue;
+            np = cell(x, y);
             if (np == q) { /* a push */
                 int qx = x + DX[d], qy = y + DY[d], t = qy * w + qx;
-                bool hole = qx >= 0 && qy >= 0 && qx < w && qy < m->height && m->behavior[t] == 0x66;
-                if (!hole && (!floor(qx, qy, false) || !frLevels(m->elevation[q], m->elevation[t]))) continue;
-                nq = t, np = p;
-            } else if (!floor(x, y, true) || arrow(p) == d || !frCanStep(m->behavior[p], m->behavior[np], d) || !frLevels(m->elevation[p], m->elevation[np]))
+                bool hole = qx >= x0 && qy >= y0 && qx <= x1 && qy <= y1 && m->behavior[t] == 0x66;
+                if (!hole && (!floor(qx, qy, false) || !frLevels(m->elevation[gq], m->elevation[t]))) continue;
+                nq = cell(qx, qy), np = p;
+            } else if (!floor(x, y, true) || arrow(gp) == d || !frCanStep(m->behavior[gp], m->behavior[y * w + x], d) ||
+                       !frLevels(m->elevation[gp], m->elevation[y * w + x]))
                 continue;
             int next = np * n + nq;
             if (first[next]) continue;
             first[next] = first[c] == 0xFF ? 1 + d + 4 * (nq != q) : first[c];
-            if (nq == ty * w + tx) { found = next; break; }
+            if (nq == cell(tx, ty)) { found = next; break; }
             queue[tail++] = next;
         }
     }
@@ -3733,6 +3756,22 @@ uint32_t botStep(Bot *b, FR *fr) {
     if (b->hold > 0) return b->hold--, b->keys;
     if (b->rest > 0) return b->rest--, 0;
     decide(b, fr);
+    /* A loop watchdog by goals, whatever's behind it: a team job (out of the PC, into it, to the front) taken up again 4 times
+       in 10 game minutes, and every job that goes to the PC or sorts the team rests half an hour (run 4 walked up to its PC,
+       read its first line and went round again, for hours; a watch on the PC's menus never saw it) */
+    uint32_t h = 2166136261u;
+    for (const char *c = b->goal; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+    if (h != b->goalHash && (strstr(b->goal, "out of the PC") || strstr(b->goal, "first in the party") || strstr(b->goal, "store a Pok"))) {
+        int same = 0;
+        for (int i = 0; i < 8; i++) same += b->loopHash[i] == h && frFrames(fr) - b->loopAt[i] < 10 * 3600;
+        b->loopHash[b->loopIx % 8] = h, b->loopAt[b->loopIx++ % 8] = frFrames(fr);
+        if (same >= 3 && frFrames(fr) >= b->pcBlockUntil) {
+            b->pcBlockUntil = b->quietUntil = b->teachRetry = frFrames(fr) + 30 * 3600, b->pcLoops++;
+            b->raiseUntil = 0, b->getNational = b->getWas = 0;
+            snprintf(b->goal, sizeof b->goal, "A loop at the PC: its jobs rest half an hour");
+        }
+    }
+    b->goalHash = h;
     if (b->hold > 0) return b->blank = 0, b->hold--, b->keys;
     if (b->rest > 0) return b->blank = 0, b->rest--, 0;
     /* Nothing decided for 10 seconds, a game going: a screen it doesn't know (a save made with the field's party screen
