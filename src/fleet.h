@@ -71,7 +71,8 @@ const char *fleetHost(Fleet *f);                         /* the Mac it plays on 
 int fleetLessons(Fleet *f, char *out, int size);       /* the lessons file's text */
 bool fleetConnected(Fleet *f);
 int fleetCount(Fleet *f);
-void fleetSpeed(Fleet *f, int speed); /* 1, 2 or 4 times the game's speed; 0: as fast as it goes */
+void fleetSpeed(Fleet *f, int speed); /* 1, 2 or 4 times the game's speed; 0: as fast as it goes (kept in the saves folder) */
+int fleetSpeedSaved(const char *saves, int otherwise); /* the speed last set, kept there; otherwise that */
 int fleetSpeedNow(Fleet *f, bool *paused);
 void fleetPause(Fleet *f, bool paused);
 void fleetNewGame(Fleet *f, int run);

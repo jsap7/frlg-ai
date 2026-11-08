@@ -46,7 +46,7 @@ Then pick one:
 
 - **Watch the fleet on this Mac:** `./fr watch` opens the window and plays all six runs in it. The speed buttons in the
   window go 1x, 2x, 4x and MAX.
-- **Play with no window,** for a Mac that just runs the fleet: `./fr serve --runs 6 --speed 1`. `--speed 0` is flat out.
+- **Play with no window,** for a Mac that just runs the fleet: `./fr serve --runs 6`. It plays at the speed last picked in a viewer (kept in `states/fleet/speed.txt`), flat out if none; `--speed 1` (2, 4, or 0 for flat out) sets it.
 - **Watch another Mac's fleet:** `./fr watch --remote that-mac.local`. It connects over SSH, so set up key-based SSH to
   that Mac first. The fleet there must be in `~/Development/pokemonfireredai`.
 
@@ -65,7 +65,7 @@ MINI=that-mac.local ./mini.sh restart  # ship new code: stop (each run saves), c
 MINI=that-mac.local ./mini.sh stop
 ```
 
-`SPEED=0` before `start` or `restart` plays flat out. Without `MINI=`, it uses `Joshs-Mac-Mini.local`.
+`SPEED=1` (2, 4, 0) before `start` or `restart` sets the speed; without it, the fleet keeps the one last picked in the viewer. Without `MINI=`, it uses `Joshs-Mac-Mini.local`.
 
 ## Where things are kept
 

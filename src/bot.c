@@ -1741,22 +1741,26 @@ static bool sceneFirst(const Bot *b, FR *fr, int trainer) {
    out first still wins with no one down: its EXP. Worked out again when the party changes, and now and then. True if
    that's someone else: it's put first (b->opener, TEAM_LEAD). */
 static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name) {
-    uint32_t party = 0;
-    for (int i = 0; i < s->partyCount; i++) party = party * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level) * 2 + (s->party[i].hp > 0);
+    uint32_t party = s->partyCount; /* who's in it, in any order (putting the opener first isn't a change: run 5's plan against Lance
+                                       opened with Lapras with Exeggutor first, and with Exeggutor with Lapras first, for hours) */
+    for (int i = 0; i < s->partyCount; i++) party += ((uint32_t)(s->party[i].speciesId * 128 + s->party[i].level) * 2 + (s->party[i].hp > 0)) * 2654435761u;
     if (trainer <= 0) return false;
     if (b->openFor != trainer || b->openParty != party || frFrames(fr) - b->openAt > 1800) {
         TeamPlan plan;
         bool must = mustWin(fr, trainer);
         teamPlan(fr, s, trainer, must ? 101 : b->cap, -1, &plan);
-        b->openFor = trainer, b->openParty = party, b->openAt = frFrames(fr), b->openSlot = plan.lead;
+        b->openFor = trainer, b->openParty = party, b->openAt = frFrames(fr); /* openSlot: the opener's species (it's found by that) */
+        b->openSlot = plan.lead >= 0 && plan.lead < s->partyCount ? s->party[plan.lead].speciesId : 0;
         int t = training(b, s) ? b->pick.partySlot : roadLead(s, b->cap);
         if (!must && t >= 0 && t < s->partyCount && s->party[t].hp > 0 && s->party[t].level < b->cap) {
             teamPlan(fr, s, trainer, b->cap, t, &plan);
-            if (plan.win && !plan.fainted) b->openSlot = t;
+            if (plan.win && !plan.fainted) b->openSlot = s->party[t].speciesId;
         }
     }
-    int i = b->openSlot;
-    if (i <= 0 || i >= s->partyCount || s->party[i].hp <= 0) return false;
+    int i = -1;
+    for (int k = 0; k < s->partyCount && i < 0; k++)
+        if (b->openSlot && s->party[k].speciesId == b->openSlot && s->party[k].hp > 0) i = k;
+    if (i <= 0) return false;
     lead_(b, s, i, name);
     because(b, "The plan against %s opens with %s", name, s->party[i].species);
     return true;

@@ -246,7 +246,7 @@ int fleetServe(int runs, int speed, const char *roms[2], const char *socketPath,
         fprintf(stderr, "Couldn't start the runs\n");
         return 1;
     }
-    fleetSpeed(f, speed);
+    fleetSpeed(f, speed >= 0 ? speed : fleetSpeedSaved("states/fleet", 0));
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     snprintf(address.sun_path, sizeof address.sun_path, "%s", socketPath);

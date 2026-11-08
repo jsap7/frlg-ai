@@ -918,6 +918,21 @@ static void command(Fleet *f, char type, int32_t value) {
 void fleetSpeed(Fleet *f, int speed) {
     if (f->remote) f->remote->speed = speed, command(f, 'S', speed);
     else f->speed = speed;
+    char path[600];
+    FILE *file;
+    snprintf(path, sizeof path, "%s/speed.txt", f->saves); /* kept: a restart (every deploy) plays on at it, not at 1x (the
+                                                              fleet crawled for days with the viewer shut) */
+    if (!f->remote && f->saves[0] && (file = fopen(path, "w"))) fprintf(file, "%d\n", speed), fclose(file);
+}
+
+int fleetSpeedSaved(const char *saves, int otherwise) {
+    char path[600];
+    int speed = otherwise;
+    snprintf(path, sizeof path, "%s/speed.txt", saves);
+    FILE *file = fopen(path, "r");
+    if (file && fscanf(file, "%d", &speed) != 1) speed = otherwise;
+    if (file) fclose(file);
+    return speed;
 }
 
 void fleetPause(Fleet *f, bool paused) {

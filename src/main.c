@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
     const char *command = argc > 1 ? argv[1] : "", *from = NULL, *named = NULL;
     const char *remote = NULL;
     const FleetGame *game = &GAMES[0];
-    int limit = 0, runs = 6, speed = 1;
+    int limit = 0, runs = 6, speed = -1; /* (serve: the speed last set, else flat out) */
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--from") && i + 1 < argc) from = argv[++i];
         else if (!strcmp(argv[i], "--game") && i + 1 < argc) game = !strcasecmp(argv[++i], "leafgreen") ? &GAMES[1] : &GAMES[0];

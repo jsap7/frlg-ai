@@ -14,7 +14,7 @@ MINI=${MINI:-Joshs-Mac-Mini.local}
 DIR=Development/pokemonfireredai
 LOG=Library/Logs/frlg-ai.log
 RUNS=${RUNS:-6}
-SPEED=${SPEED:-1}
+SPEED=${SPEED:-} # (unset: the speed last picked in the viewer, else flat out)
 
 running() { ssh "$MINI" "pgrep -f '^./fr serve' >/dev/null"; }
 
@@ -30,7 +30,7 @@ start() {
         --exclude /build/mgba/CMakeFiles --include '/third_party/mgba/include/***' --exclude '/third_party/mgba/*' ./ "$MINI:$DIR/"
     ssh "$MINI" "cd $DIR && ./build.sh"
     # caffeinate keeps the mini awake while the runs play; nohup lets them outlive this SSH session.
-    ssh "$MINI" "cd $DIR && nohup caffeinate -is ./fr serve --runs $RUNS --speed $SPEED >> \$HOME/$LOG 2>&1 < /dev/null &"
+    ssh "$MINI" "cd $DIR && nohup caffeinate -is ./fr serve --runs $RUNS ${SPEED:+--speed $SPEED} >> \$HOME/$LOG 2>&1 < /dev/null &"
     sleep 4
     if running; then
         echo "Playing $RUNS runs on $MINI. Watch them with ./mini.sh watch"
