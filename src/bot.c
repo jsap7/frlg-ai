@@ -846,6 +846,24 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     else if (lead) snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
     else if (pair) snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s->party[partner].species);
     else snprintf(b->goal, sizeof b->goal, "Close the menus");
+    /* A watchdog for PC loops, whatever's behind them (two jobs putting one in and taking it out, a fetch that can't): the PC
+       opened 4 times in 10 game minutes and it backs out, and every job that goes to it rests half an hour (three runs went
+       round their PCs for hours, each loop a new cause). */
+    if (mu->menu == FR_MENU_CHOICE || mu->menu == FR_MENU_PC) {
+        if (frFrames(fr) - b->pcSeenAt > 600) { /* (a new time at it) */
+            b->pcOpens[b->pcOpenIx++ % 4] = frFrames(fr);
+            long oldest = b->pcOpens[0];
+            for (int i = 1; i < 4; i++) oldest = b->pcOpens[i] < oldest ? b->pcOpens[i] : oldest;
+            if (b->pcOpenIx >= 4 && frFrames(fr) - oldest < 10 * 3600 && frFrames(fr) >= b->pcBlockUntil)
+                b->pcBlockUntil = b->quietUntil = b->teachRetry = frFrames(fr) + 30 * 3600, b->pcLoops++;
+        }
+        b->pcSeenAt = frFrames(fr);
+    }
+    if (frFrames(fr) < b->pcBlockUntil && mu->menu >= FR_MENU_CHOICE && mu->menu <= FR_MENU_BOX_EXIT) {
+        snprintf(b->goal, sizeof b->goal, "A PC loop: out of it, and the jobs at it rest");
+        because(b, "It opened the PC 4 times in 10 game minutes");
+        return press(b, FR_B, 4, 12, "B");
+    }
     switch (mu->menu) {
     case FR_MENU_CHOICE: /* "Which PC should be accessed?": someone's (later Bill's) PC is first; B logs off */
         return fetch ? pickRow(b, mu->cursor, 0, "SOMEONE'S PC") : press(b, FR_B, 4, 12, "LOG OFF");
@@ -3204,6 +3222,10 @@ static int decide(Bot *b, FR *fr) {
         if (b->nursing) b->activity = BOT_HEAL;
         if (shop) b->activity = BOT_SHOP;
         if (pc) b->activity = BOT_TEAM;
+        if (pc && frFrames(fr) < b->pcBlockUntil) { /* (see the PC watchdog in organize: not to it till then) */
+            pc = false, kindOf = NULL, b->teamOp = TEAM_NONE, b->swapping = false;
+            if (destination < 0) what = "A PC loop: the jobs at it rest";
+        }
         if (gymStep) b->activity = BOT_GYM;
         else if (person && destination >= 0 && stage == BOT_BEAT_BROCK && !b->nursing) b->activity = BOT_STORY;
         if (!hunt && !train && !b->object && (destination >= 0 || kindOf) && s.overworld && !s.locked && b->mission == BOT_PLAY) {
