@@ -121,7 +121,9 @@ struct Fleet {
         int run[2], slot[2];     /* the leader (the lower index) and the other, and the party slot each lends */
         uint32_t personality[2]; /* ...who that is (a bot may reorder its party on the way) */
         int species[2];
-        int pc[2];               /* a lend from the PC: its index in that side's card (stored), till it's taken out (personality 0) */
+        bool fromPc[2];          /* a lend from the PC, till it's taken out (personality 0): which, and where (as its card had it:
+                                    by index, a card made after it's out lists another there, and run 1 lent Magneton for Scyther) */
+        struct { int species, id, box, slot, level; } lend[2];
         bool ready[2];           /* each at its Cable Club (its bot waiting there, its game still running) */
         bool parked;             /* both are, and the other's thread keeps off its game: the leader's to run */
     } trade;
@@ -641,7 +643,8 @@ static void match(Fleet *f) {
         f->trade.run[0] = pick[0], f->trade.run[1] = pick[1];
         for (int side = 0; side < 2; side++) {
             const Card *c = side ? y : x;
-            f->trade.pc[side] = side == pcSide ? pcIndex : -1;
+            f->trade.fromPc[side] = side == pcSide;
+            if (side == pcSide) memcpy(&f->trade.lend[side], &c->stored[pcIndex], sizeof f->trade.lend[side]);
             f->trade.slot[side] = side == pcSide ? -1 : pick[2 + side];
             f->trade.personality[side] = side == pcSide ? 0 : c->party[pick[2 + side]].personality;
             species[side] = side == pcSide ? c->stored[pcIndex].species : c->party[pick[2 + side]].species;
@@ -784,10 +787,10 @@ static bool tradeTurn(Fleet *f, Run *r, int index) {
     int side = f->trade.state == SWAP_OFF ? -1 : f->trade.run[0] == index ? 0 : f->trade.run[1] == index ? 1 : -1;
     uint32_t who = side >= 0 ? f->trade.personality[side] : 0;
     int other = side >= 0 ? f->trade.run[!side] : 0, mine = side >= 0 ? f->trade.species[side] : 0, theirs = side >= 0 ? f->trade.species[!side] : 0;
-    int pc = side >= 0 && !who ? f->trade.pc[side] : -1;
-    typeof(r->card.stored[0]) lend = pc >= 0 ? r->card.stored[pc] : (typeof(r->card.stored[0])){0};
+    bool pc = side >= 0 && !who && f->trade.fromPc[side];
+    typeof(f->trade.lend[0]) lend = pc ? f->trade.lend[side] : (typeof(f->trade.lend[0])){0};
     pthread_mutex_unlock(&f->lock);
-    if (pc >= 0) { /* lent from the PC: once it's in the party, it's who's lent; till then the bot takes it out (botTrade's fetch) */
+    if (pc) { /* lent from the PC: once it's in the party, it's who's lent; till then the bot takes it out (botTrade's fetch) */
         FRState s;
         frState(r->fr, &s);
         for (int i = 0; i < s.partyCount && !who; i++) {
@@ -795,7 +798,7 @@ static bool tradeTurn(Fleet *f, Run *r, int index) {
             if (s.party[i].speciesId == lend.id && s.party[i].level == lend.level && frPartyData(r->fr, i, &d)) who = d.personality;
         }
         pthread_mutex_lock(&f->lock);
-        if (who && f->trade.state != SWAP_OFF && f->trade.run[side] == index) f->trade.personality[side] = who, f->trade.pc[side] = -1;
+        if (who && f->trade.state != SWAP_OFF && f->trade.run[side] == index) f->trade.personality[side] = who, f->trade.fromPc[side] = false;
         pthread_mutex_unlock(&f->lock);
         r->bot.tradeBox = lend.box, r->bot.tradeSlot = lend.slot, r->bot.tradeSpecies = who ? 0 : lend.id, r->bot.tradeLevel = lend.level;
     }

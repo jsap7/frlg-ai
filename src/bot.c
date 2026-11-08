@@ -2870,12 +2870,21 @@ static int decide(Bot *b, FR *fr) {
                 if (frFrames(fr) < b->huntAfter) { /* waiting at a Pokémon Center (three runs stood in the Safari Zone) */
                     if (labelEndsWith(fr, here, "_PokemonCenter_1F")) {
                         b->movedAt = b->progressAt = frFrames(fr); /* (waiting on purpose: not stuck) */
-                        snprintf(b->goal, sizeof b->goal, "Post-game: everything in reach is caught for now");
-                        because(b, "The rest come by trade, evolving or places not built yet (the Sevii Islands)");
+                        const DexPlan *left = dexNow(fr); /* what's missing, and why: not "everything's caught" (it never is) */
+                        int byTrade = 0, other = 0;
+                        for (int n = 1; n <= DEX_KANTO; n++) {
+                            const DexEntry *e = &left->e[n];
+                            if (e->action == DEX_OWNED || e->action == DEX_NONE) continue;
+                            if (e->action == DEX_GET && (e->how == DEX_VERSION || e->how == DEX_RUN)) byTrade++;
+                            else other++;
+                        }
+                        snprintf(b->goal, sizeof b->goal, "Post-game: %d left, none it can get itself now", byTrade + other);
+                        because(b, "%d by trade from other runs, %d need what isn't built yet", byTrade, other); /* (Sevii, the
+                                       legendaries past puzzles, the Old Amber, a Moon Stone, in-game trades' bait) */
                         return press(b, 0, 0, 20, "wait");
                     }
                     kindOf = "_PokemonCenter_1F", what = "Post-game: to a Pokémon Center to wait", depth = 24;
-                    because(b, "Everything in reach is caught for now");
+                    because(b, "Nothing left it can get itself now: trades come there");
                 } else {
                 snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
                 hunt = true, depth = 24, b->activity = BOT_HUNT;
