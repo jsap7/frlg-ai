@@ -2112,6 +2112,36 @@ static bool hiddenItem(FR *fr, int item, int *map, int *x, int *y) {
     return false;
 }
 
+/* Porygon, which no run has: the Game Corner's prize (9999 coins in FireRed, 6500 in LeafGreen). The Coin Case from the man
+   in Celadon's restaurant, coins from the clerk 500 at a time (¥10,000), then the Prize Room. Only with the money for all of
+   it, and the fleet without one (it's lent from there). Sets where it's going and the row to choose. */
+static bool porygonJob(Bot *b, FR *fr, const FRState *s, int here) {
+    if (frOwned(fr, 137) || dexFleetHas(137) || !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame) */
+    const DexTable *t = dexTable(fr);
+    int price = 0, g, n;
+    for (int k = 0; k < t->count && !price; k++)
+        if (t->sources[k].how == DEX_PRIZE && t->sources[k].species == 137) price = t->sources[k].param;
+    int coins = frCoins(fr), packs = coins >= price ? 0 : (price - coins + 499) / 500;
+    if (!price || (packs && frMoney(fr) < 13000)) return false; /* (coins kept: a pack at a time, as the money comes) */
+    b->cornerPrice = price, b->choiceRow = -1;
+    if (!frHasItem(fr, frItemId(fr, "COIN CASE"))) {
+        if (!frFindMap(fr, "CeladonCity_Restaurant", &g, &n)) return false;
+        b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinCaseMan", b->cornerWhat = "Get the Coin Case in Celadon";
+    } else if (packs) {
+        if (!frFindMap(fr, "CeladonCity_GameCorner", &g, &n)) return false;
+        b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinsClerk", b->cornerWhat = "Buy 500 coins at the Game Corner";
+        b->choiceRow = 1; /* (the clerk's list: 50 coins, 500 coins, no) */
+    } else {
+        if (!frFindMap(fr, "CeladonCity_GameCorner_PrizeRoom", &g, &n)) return false;
+        b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_PrizeClerkMons", b->cornerWhat = "Trade coins for PORYGON";
+        b->choiceRow = 4; /* (Abra, Clefairy, then two by game, Porygon) */
+    }
+    WorldRoute r; /* (a way there, walked or flown: from the Plateau with no flyer, none) */
+    int to = b->cornerMap;
+    if (here != to && !worldRoute(fr, here, s->x, s->y, 48, ^bool(int map, int area) { return map == to; }, &r)) return b->choiceRow = -1, false;
+    return true;
+}
+
 /* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
    Water, Thunder, Leaf). Eevee becomes what the team lacks most (Water, Electric or Fire, the order by trainer ID, so
    runs differ). slot and stone: who and which; worked out every 5 game seconds. */
@@ -2444,6 +2474,12 @@ static int decide(Bot *b, FR *fr) {
             return mu.cursor != slot ? press(b, mu.cursor < slot ? FR_DOWN : FR_UP, 4, 8, mu.cursor < slot ? "down" : "up") : press(b, FR_A, 4, 16, "A");
         }
     }
+    /* a script's list of choices, with one wanted (b->choiceRow: the Game Corner's coins and prizes): that row, once */
+    if (s.partyCount && b->choiceRow >= 0 && b->teamOp != TEAM_FETCH && frMenu(fr, &mu) && mu.menu == FR_MENU_CHOICE && !mu.battle) {
+        snprintf(b->goal, sizeof b->goal, "Choose row %d", b->choiceRow + 1);
+        if (mu.cursor == b->choiceRow) b->choiceRow = -1;
+        return pickRow(b, mu.cursor, mu.cursor == -1 ? 0 : b->choiceRow < 0 ? mu.cursor : b->choiceRow, "this one");
+    }
     /* the field's menus: START, the party screen, the PC, while sorting the team out (B out of them otherwise) */
     if (s.partyCount && frMenu(fr, &mu) && !mu.battle && mu.menu <= FR_MENU_BOX_EXIT && (mu.menu != FR_MENU_CHOICE || b->teamOp == TEAM_FETCH))
         return organize(b, fr, &s, &mu);
@@ -2686,7 +2722,7 @@ static int decide(Bot *b, FR *fr) {
         b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
-        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1;
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1, b->choiceRow = -1;
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
@@ -2926,6 +2962,12 @@ static int decide(Bot *b, FR *fr) {
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && porygonJob(b, fr, &s, here)) {
+            /* (see porygonJob: its destination, person and choice are set) */
+            destination = b->cornerMap, person = b->cornerPerson, depth = 48, what = b->cornerWhat;
+            destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person);
+            b->activity = BOT_STORY;
+            because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
                    (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) {
                        int hm, hx, hy; /* (the store, or where one's hidden) */

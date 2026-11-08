@@ -160,6 +160,9 @@ typedef struct {
     int hiddenMap, hiddenX, hiddenY;
     long pcOpens[4], pcSeenAt, pcBlockUntil; /* the PC watchdog: its last four openings, last seen, and no PC till then */
     int pcOpenIx, pcLoops;
+    int choiceRow;                       /* a script's choice list's row wanted (-1: none, then A or B as usual) */
+    int cornerMap, cornerPrice;          /* the Game Corner errand (Porygon): where, which person, what for, the price */
+    const char *cornerPerson, *cornerWhat;
     uint32_t goalHash, loopHash[8];      /* the loop watchdog by goals (see botStep): the goal now, the last 8 team jobs taken up */
     long loopAt[8];
     int loopIx;               /* ...openings counted, and loops caught */     /* a hidden item being gone for (a Moon Stone), -1 for none */                   /* not ready for that rematch, and no one to train for it: not till then */

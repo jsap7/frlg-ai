@@ -152,6 +152,7 @@ int frVar(FR *fr, int var);            /* a story variable, 0x4000 and up */
 enum { FR_FLAG_GOT_POKEMON = 0x828, FR_FLAG_GOT_POKEDEX = 0x829 };
 int frItemCount(FR *fr, int item);     /* how many, over every bag pocket (quantities are stored encrypted) */
 int frMoney(FR *fr);
+int frCoins(FR *fr);  /* the Game Corner's coins */
 bool frBagCursor(FR *fr, int *pocket, int *index); /* while the bag screen is open: the pocket (0 items, 1 key items,
                                                        2 Poké Balls) and the highlighted slot in it */
 int frBagSlot(FR *fr, int pocket, int item);       /* where an item sits in a pocket, or -1 */

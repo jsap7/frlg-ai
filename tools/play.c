@@ -31,6 +31,7 @@ int main(int argc, char **argv) {
     if (getenv("FLEET")) { /* FLEET=all: as if other runs had every species (fleet-aware catching) */
         static bool owned[DEX_SPECIES];
         for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;
+        if (getenv("FLEETNOT")) owned[atoi(getenv("FLEETNOT")) % DEX_SPECIES] = false; /* FLEETNOT=137: but that one */
         dexFleet(owned);
     }
     if (getenv("FLYTO") && !botFlyTo(&b, fr, getenv("FLYTO"))) return printf("%s isn't a town to fly to\n", getenv("FLYTO")), 1; /* FLYTO=PalletTown */

@@ -701,6 +701,11 @@ int frMoney(FR *fr) {
     return inRAM(sb1) ? (int)(frRead(fr, sb1 + 0x290, 4) ^ encryptionKey(fr)) : 0;
 }
 
+int frCoins(FR *fr) { /* the Game Corner's: after the money, a u16 under the key's low half */
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    return inRAM(sb1) ? (int)((frRead(fr, sb1 + 0x294, 2) ^ encryptionKey(fr)) & 0xFFFF) : 0;
+}
+
 /* gBagMenuState: callback, location, open flag, then the pocket (u16 at 6), each pocket's scroll (u16[3] at 8)
    and cursor (u16[3] at 0xE). */
 bool frBagCursor(FR *fr, int *pocket, int *index) {

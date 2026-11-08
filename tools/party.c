@@ -14,6 +14,7 @@ int main(int argc, char **argv) {
         static FRStored st[420];
         for (int i = 0, n = frStored(fr, st, 420); i < n; i++) printf("  box %d slot %d: %s Lv %d\n", st[i].box, st[i].slot, st[i].species, st[i].level);
     }
+    printf("money %d, coins %d\n", frMoney(fr), frCoins(fr));
     FRMenu mu;
     bool menu = frMenu(fr, &mu);
     printf("menu %d (%d), overworld %d, locked %d, bag %d, battle %d\n", menu, menu ? mu.menu : -1, s.overworld, s.locked, s.bag, s.battle);
