@@ -558,7 +558,8 @@ static int battle(Bot *b, FR *fr) {
     bool fleetHas = !frFlag(fr, 0x82C) && dexFleetHas(national) && !dexWanted(dexNow(fr), national);
     bool unique = b->wantUnique && !frOwned(fr, national) && !takenFamily(b, fr, national); /* (for the League's rule) */
     bool wanted = (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
-                  ((!frOwned(fr, national) && (!fleetHas || unique)) || shiny) && ballsHeld(b, fr) && (b->throws < 8 || bt.once || shiny);
+                  (((!frOwned(fr, national) || dexWanted(dexNow(fr), national)) && (!fleetHas || unique)) || shiny) && ballsHeld(b, fr) &&
+                  (b->throws < 8 || bt.once || shiny); /* (one caught before, wanted again: an in-game trade's bait, see dex.c) */
     if (unseen && !bt.trainer) { /* run: it can't be beaten without the Silph Scope */
         snprintf(b->goal, sizeof b->goal, "Run from the ghost");
         because(b, "Without the Silph Scope it can't be hit or caught");

@@ -602,13 +602,31 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (x.best[s].how == DEX_BREED && x.t->ditto) needed[x.t->ditto] = true;
     }
     for (int s = 1; team && s <= DEX_KANTO; s++) needed[s] |= team[s];
+    /* An in-game trade's bait already in the Pokédex but not in hand (the Abra evolved, the Spearow let go): another, caught
+       again. Mr. Mime, Jynx and Farfetch'd waited on what no run would look for. */
+    bool bait[DEX_SPECIES] = {0}, held[DEX_SPECIES] = {0};
+    {
+        FRState st;
+        frState(fr, &st);
+        static _Thread_local FRStored pc[420];
+        for (int i = 0; i < st.partyCount; i++) held[frNational(fr, st.party[i].speciesId) % DEX_SPECIES] = true;
+        for (int i = 0, n = frStored(fr, pc, 420); i < n; i++) held[frNational(fr, pc[i].speciesId) % DEX_SPECIES] = true;
+        for (int s = 1; s <= DEX_KANTO; s++)
+            if (!now.owned[s] && x.best[s].how == DEX_TRADE && x.best[s].from > 0 && x.best[s].from <= DEX_KANTO && now.owned[x.best[s].from] &&
+                !held[x.best[s].from])
+                bait[x.best[s].from] = true;
+    }
     bool post = frFlag(fr, 0x82C); /* the Hall of Fame: "later" is now, so anything in the wild that's open is hunted, odds or not */
     for (int s = 1; s <= DEX_KANTO; s++) {
         DexEntry *e = &out->e[s];
         const Way *best = &x.best[s], *open = &x.openWild[s], *anywhere = &x.bestWild[s];
         char how[56];
         e->need = DEX_NEEDS, e->map = -1;
-        if (now.owned[s]) {
+        if (now.owned[s] && bait[s] && open->ok) { /* (caught before, wanted again: see bait) */
+            e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
+            describe(fr, x.t, s, open, how, sizeof how);
+            snprintf(e->text, sizeof e->text, "again, for a trade: %s", how);
+        } else if (now.owned[s]) {
             e->action = DEX_OWNED;
             snprintf(e->text, sizeof e->text, "caught");
         } else if (fleetOwned[s] && !post && !needed[s]) { /* another run has it: by trade after the Hall of Fame, not a hunt now */
