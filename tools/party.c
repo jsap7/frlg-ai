@@ -1,4 +1,4 @@
-// party: prints a save's party, with HP. tools/bin/party file.state (LG=1 for LeafGreen)
+// party: prints a save's party, with HP, and the money. tools/bin/party file.state (LG=1 for LeafGreen; PC=1 the boxes too, BAG=1 the bag)
 #include "fr.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +15,14 @@ int main(int argc, char **argv) {
         for (int i = 0, n = frStored(fr, st, 420); i < n; i++) printf("  box %d slot %d: %s Lv %d\n", st[i].box, st[i].slot, st[i].species, st[i].level);
     }
     printf("money %d, coins %d\n", frMoney(fr), frCoins(fr));
+    if (getenv("BAG")) { /* BAG=1: what's in the bag, by item */
+        uint16_t counts[400];
+        frBagCounts(fr, counts);
+        for (int i = 1; i < 400; i++) {
+            char name[16];
+            if (counts[i]) frItemName(fr, i, name), printf("  %s x%d (pocket %d)\n", name, counts[i], frItemPocket(fr, i));
+        }
+    }
     FRMenu mu;
     bool menu = frMenu(fr, &mu);
     printf("menu %d (%d), overworld %d, locked %d, bag %d, battle %d\n", menu, menu ? mu.menu : -1, s.overworld, s.locked, s.bag, s.battle);

@@ -297,6 +297,7 @@ bool botExplodes(FR *fr, int move) {
 
 /* One step of a 2 x 2 menu cursor toward a target (0 1 / 2 3), or A once it's there. */
 static int pickInGrid(Bot *b, int cursor, int target, const char *what);
+static int pickRow(Bot *b, int cursor, int target, const char *what);
 
 /* Who'd do better out there against the foe: the standing Pokémon (not the one out, bt->partySlot) whose strongest hit
    knocks it out in the fewest turns. Forced (the one out fainted): whoever's best. Otherwise only someone else who'd take
@@ -365,6 +366,38 @@ static int planFromHere(Bot *b, FR *fr, const FRState *s, const FRBattle *bt, in
 enum { SHOP_RESERVE = 3000 }; /* money kept back when buying them (a Safari trip, balls later) */
 static int shopReserve(FR *fr) { return frFlag(fr, 0x820) ? SHOP_RESERVE : 500; } /* before the first badge, a few Potions come
                                        first (a new game has ¥3000: it went into Viridian Forest with none, and poison did the rest) */
+
+/* After the Hall of Fame no money comes in (every trainer's beaten), and it goes fast: 50 balls a legendary, coins for
+   Porygon. What the bag holds only to be sold goes to a Mart once money's short (never healing items, balls, stones, TMs,
+   or what a Pokémon could hold), the dearest first. */
+static const char *VALUABLES[7] = {"NUGGET", "STAR PIECE", "BIG PEARL", "BIG MUSHROOM", "STARDUST", "PEARL", "TINYMUSHROOM"};
+enum { SELL_BELOW = 30000 };
+
+static int valuableId(FR *fr, int k) { /* (looked up once: FireRed's and LeafGreen's are the same) */
+    static _Thread_local int ids[7];
+    return ids[k] ? ids[k] : (ids[k] = frItemId(fr, VALUABLES[k]));
+}
+
+static bool isValuable(FR *fr, int item) {
+    for (int k = 0; k < 7; k++)
+        if (item > 0 && item == valuableId(fr, k)) return true;
+    return false;
+}
+
+/* What they'd fetch, all of them (half the price, as a Mart pays), and the first to sell (0: none). */
+static int valuables(FR *fr, int *first) {
+    uint16_t counts[400];
+    int worth = 0;
+    if (first) *first = 0;
+    frBagCounts(fr, counts);
+    for (int k = 0; k < 7; k++) {
+        int item = valuableId(fr, k);
+        if (item <= 0 || !counts[item]) continue;
+        worth += counts[item] * (frItemPrice(fr, item) / 2);
+        if (first && !*first) *first = item;
+    }
+    return worth;
+}
 
 static int healsHeld(FR *fr) {
     int held = 0;
@@ -730,11 +763,55 @@ static int pickInGrid(Bot *b, int cursor, int target, const char *what) {
     return press(b, key, 4, 8, key == FR_DOWN ? "down" : key == FR_UP ? "up" : key == FR_RIGHT ? "right" : "left");
 }
 
+/* Selling (sellNow: see the talk to the clerk): SELL, the bag's Items pocket, a valuable, all of them, YES; then the next,
+   and B out of the bag once they're gone. Only a valuable gets a YES: a press landing on the list as it came back (a
+   Potion picked) gets B, and nothing's pressed while the bag's between screens. Picked six times with none sold, or 20 game
+   minutes since it set off to sell, it's left two hours. */
+static int sell(Bot *b, FR *fr, const FRShop *sh) {
+    int item = 0, worth = valuables(fr, &item);
+    if (worth < b->sellWorth) b->sellWorth = worth, b->sellTries = 0; /* one sold */
+    if (b->sellNow && item && (b->sellTries >= 6 || frFrames(fr) - b->sellSince > 20 * 3600)) b->sellNow = false, b->sellAfter = frFrames(fr) + 120 * 3600;
+    if (!b->sellNow) item = 0;
+    if (!item) b->sellNow = false, b->sellSince = 0;
+    char name[16];
+    frItemName(fr, item, name);
+    if (item) snprintf(b->goal, sizeof b->goal, "Sell the %s", name);
+    else snprintf(b->goal, sizeof b->goal, "Done selling: ₽%d", frMoney(fr));
+    if (item) because(b, "No trainers left to pay out after the Hall of Fame: valuables are its money (₽%d of them)", worth);
+    switch (sh->phase) {
+    case FR_SHOP_MENU: /* BUY, SELL, SEE YA */
+        if (!item) break;
+        if (sh->row != 1) return press(b, sh->row < 1 ? FR_DOWN : FR_UP, 4, 8, sh->row < 1 ? "down" : "up");
+        b->sellTries++;
+        return press(b, FR_A, 4, 12, "SELL");
+    case FR_SHOP_SELL: {
+        int pocket, index, slot = item ? frBagSlot(fr, 0, item) : -1;
+        if (slot < 0 || !frBagCursor(fr, &pocket, &index)) return press(b, FR_B, 4, 12, "B");
+        if (pocket != 0) return press(b, FR_LEFT, 4, 12, "left");
+        if (index == slot) b->sellTries++;
+        return pickRow(b, index, slot, name);
+    }
+    case FR_SHOP_SELL_QUANTITY: /* all of them (right: ten more, up to the most) */
+        if (!item || !isValuable(fr, sh->item)) return press(b, FR_B, 4, 12, "B");
+        return sh->quantity < sh->most ? press(b, FR_RIGHT, 4, 6, "right") : press(b, FR_A, 4, 12, "A");
+    case FR_SHOP_SELL_YES_NO:
+        if (!item || !isValuable(fr, sh->item)) return press(b, FR_B, 4, 12, "NO");
+        return sh->row ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
+    case FR_SHOP_SOLD: return press(b, FR_A, 4, 12, "A");
+    }
+    return press(b, 0, 0, 4, "wait");
+}
+
 /* At a Poké Mart's counter: BUY, balls (the best kind it sells that the money buys ten of, else the cheapest), as many
    as wanted, YES, and out again, by what's on screen. A press the game wasn't ready for (the list fades in) just gets
-   made again. A says YES and reads on; B only leaves. */
+   made again. A says YES and reads on; B only leaves. Valuables are sold first, when they're to be (see sell). */
 static int shop(Bot *b, FR *fr, const FRShop *sh) {
     b->activity = BOT_SHOP;
+    if (sh->phase >= FR_SHOP_SELL) return sell(b, fr, sh);
+    if (b->sellNow && (sh->phase == FR_SHOP_MENU || sh->phase == FR_SHOP_NONE)) { /* (none left to sell: on to buying) */
+        int pressed = sell(b, fr, sh); /* between the menu and the bag: A for the clerk's words, nothing while the screen changes */
+        if (b->sellNow) return sh->phase == FR_SHOP_MENU ? pressed : frScreen(fr) == FR_SCREEN_FIELD ? press(b, FR_A, 4, 12, "A") : press(b, 0, 0, 4, "wait");
+    }
     int balls = ballsHeld(b, fr), heals = healsHeld(fr), row = -1, item = 0, want = 0, keep = 0;
     if (b->buyItem && frHasItem(fr, b->buyItem)) b->buyItem = 0; /* (got it) */
     for (int i = 0; b->buyItem && i < sh->itemCount; i++) /* one thing asked for (a stone): just that */
@@ -776,7 +853,7 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         frItemName(fr, item, name);
         snprintf(b->goal, sizeof b->goal, "Buy a %s", name);
     } else snprintf(b->goal, sizeof b->goal, "Buy %d %s", want, item == b->ball ? "balls" : "healing items");
-    if (sh->phase == FR_SHOP_MENU) return enough ? press(b, FR_B, 4, 12, "SEE YA") : press(b, FR_A, 4, 12, "BUY");
+    if (sh->phase == FR_SHOP_MENU) return enough ? press(b, FR_B, 4, 12, "SEE YA") : sh->row > 0 ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "BUY");
     if (sh->phase == FR_SHOP_LIST) {
         if (enough || row < 0) return press(b, FR_B, 4, 12, "B");
         if (sh->row != row) return press(b, sh->row < row ? FR_DOWN : FR_UP, 4, 8, sh->row < row ? "down" : "up");
@@ -2089,6 +2166,14 @@ static bool nearby(FR *fr, int here, int x, int y, const char *kind) {
     return worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, kind); }, &r);
 }
 
+/* ...a Mart for a trip that can fly (24 maps), the Plateau's counter counting as one (as the route to it does). */
+static bool martNear(FR *fr, int here, int x, int y) {
+    WorldRoute r;
+    return worldRoute(fr, here, x, y, 24, ^bool(int map, int area) {
+        return labelEndsWith(fr, map, "_Mart") || !strcmp(frMapLabel(fr, map >> 8, map & 255), "IndigoPlateau_PokemonCenter_1F");
+    }, &r);
+}
+
 /* A hidden item not yet found (a bg event of kind 7: item and flag, 0x3E8 on), by item: where. The game's own, read once. A
    Moon Stone's not sold (Wigglytuff waited on one): Mt. Moon's B2F and the Mansion hide them. */
 static _Thread_local struct { int map, x, y, item, flag; } hiddens[200];
@@ -2443,6 +2528,8 @@ static int decide(Bot *b, FR *fr) {
     }
     if (b->fishing && frFrames(fr) - b->fishingAt > 600) b->fishing = false; /* the menus never got there: from the field again */
     if (b->fishing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return rodMenus(b, fr, &mu);
+    FRShop mart;
+    if (s.bag && b->shopping && b->talking && frShop(fr, &mart) >= FR_SHOP_SELL) return shop(b, fr, &mart); /* the bag a Mart's SELL opened */
     if (s.bag) { /* the bag, opened from a battle to throw a ball (Poké Balls pocket, 2) or heal (Items, 0): the pocket, the
                     item's slot, A to pick, A to use. Out of one, B: healItem outlives a field heal or a Repel, and on the
                     field's bag (a rod's, given up on) it once pressed left at a message for good. */
@@ -2613,6 +2700,8 @@ static int decide(Bot *b, FR *fr) {
         return press(b, a ? FR_A : FR_B, 4, 8, a ? "A" : "B");
     }
     b->justPicked = b->talking = false;
+    if (b->sellNow) b->sellNow = false, b->sellSince = frMoney(fr) >= SELL_BELOW ? 0 : b->sellSince; /* (free to walk: the Mart's
+                                       words are over; short still, the trip goes on, on the same clock: see sell) */
     if (s.forced) return press(b, 0, 0, 4, "wait"); /* carried along (the spinning floor): nothing to press till it stops */
     FRMap m;
     if (!frMap(fr, &m)) return press(b, 0, 0, 10, "wait");
@@ -2952,6 +3041,18 @@ static int decide(Bot *b, FR *fr) {
                 hunt = true, depth = 8, b->wantBalls = false;
         }
         if (stage == BOT_CATCH) {
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && frFlag(fr, 0x82C) && frMoney(fr) < SELL_BELOW && frFrames(fr) >= b->sellAfter &&
+                   frFrames(fr) >= b->quietUntil && strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && valuables(fr, NULL) &&
+                   martNear(fr, here, s.x, s.y)) { /* short of money after the Hall of Fame: the valuables to a Mart (see sell) */
+            if (!b->sellSince) b->sellSince = frFrames(fr);
+            if (frFrames(fr) - b->sellSince > 20 * 3600) { /* 20 game minutes and none sold (no way to the clerk, or no talking
+                                       to them): left two hours */
+                b->sellAfter = frFrames(fr) + 120 * 3600, b->sellSince = 0;
+                return press(b, 0, 0, 1, "-");
+            }
+            kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, depth = 24;
+            what = "Sell valuables at the nearest Mart";
+            because(b, "₽%d, and no trainers left to pay out: the bag's valuables fetch ₽%d", frMoney(fr), valuables(fr, NULL));
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
@@ -3722,7 +3823,10 @@ static int decide(Bot *b, FR *fr) {
             }
             b->facing = -1;
             if (b->shopping) { /* ten, or what the money stretches to */
-                int count = frMoney(fr) / 200; /* ten, or what the money stretches to at a Poké Ball's price */
+                int worth = frFlag(fr, 0x82C) && frMoney(fr) < SELL_BELOW && frFrames(fr) >= b->sellAfter ? valuables(fr, NULL) : 0;
+                if ((b->sellNow = worth > 0)) /* valuables first (see sell) */
+                    b->sellWorth = worth, b->sellTries = 0, b->sellSince = b->sellSince ? b->sellSince : frFrames(fr);
+                int count = (frMoney(fr) + worth) / 200; /* ten, or what the money stretches to at a Poké Ball's price */
                 int held = ballsHeld(b, fr); /* ten more on a trip for balls; else only up to five (each word with the clerk on a
                                                 trip for healing items bought ten more: 55 and counting) */
                 b->shopFor = b->wantBalls || held < 5 ? held + (count < 10 ? count : 10) : held;

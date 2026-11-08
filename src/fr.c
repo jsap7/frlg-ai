@@ -37,6 +37,7 @@ struct FR {
     int *byAddress;        /* symbol indices sorted by address, for frSymName */
     uint32_t mapGroups, bagPockets, items, bagMenu, bagCallback, nationalTable, wildHeaders, saveBlock2Key;
     uint32_t tasks, shopData, shopTasks[3]; /* the shop's menu, list and quantity box */
+    uint32_t sellTasks[4], itemId;            /* selling, in the bag: the list, how many, YES / NO, sold; gSpecialVar_ItemId */
     uint32_t iconTable, iconPaletteIndices, iconPalettes;
     uint32_t partyMenuCallback, partyMenuInit, partyMenu, evolutionCallback, scriptInstr, whiteoutCallback, namingCallback;
     uint32_t enemyParty, trainers, trainerClassNames, opponent, rng;
@@ -249,6 +250,11 @@ FR *frOpen(const char *rom, const char *symbols) {
     fr->shopTasks[0] = frSym(fr, "Task_ShopMenu");
     fr->shopTasks[1] = frSym(fr, "Task_BuyMenu");
     fr->shopTasks[2] = frSym(fr, "Task_BuyHowManyDialogueHandleInput");
+    fr->sellTasks[0] = frSym(fr, "Task_BagMenu_HandleInput");
+    fr->sellTasks[1] = frSym(fr, "Task_SelectQuantityToSell");
+    fr->sellTasks[2] = frSym(fr, "Task_CallYesOrNoCallback");
+    fr->sellTasks[3] = frSym(fr, "Task_WaitPressAB_AfterSell");
+    fr->itemId = frSym(fr, "gSpecialVar_ItemId");
     fr->nationalTable = frSym(fr, "sSpeciesToNationalPokedexNum");
     fr->wildHeaders = frSym(fr, "gWildMonHeaders");
     fr->speciesInfo = frSym(fr, "gSpeciesInfo");
@@ -640,6 +646,18 @@ int frShop(FR *fr, FRShop *s) {
     if (findTask(fr, fr->shopTasks[0]) >= 0) s->phase = FR_SHOP_MENU;
     else if (findTask(fr, fr->shopTasks[1]) >= 0) s->phase = FR_SHOP_LIST;
     else if (quantity >= 0) s->phase = FR_SHOP_QUANTITY, s->quantity = (int16_t)frRead(fr, fr->tasks + 0x28 * quantity + 8 + 2, 2);
+    uint32_t callback2 = frRead(fr, fr->main + 4, 4) & ~1u;
+    if (!s->phase && callback2 == fr->bagCallback && frRead(fr, fr->bagMenu + 4, 1) == 2) { /* the bag, opened by SELL
+                                       (gBagMenuState.location: ITEMMENULOCATION_SHOP): the one task runs it all, each step a function */
+        int many = findTask(fr, fr->sellTasks[1]);
+        s->phase = findTask(fr, fr->sellTasks[0]) >= 0 ? FR_SHOP_SELL : many >= 0 ? FR_SHOP_SELL_QUANTITY : findTask(fr, fr->sellTasks[2]) >= 0 ? FR_SHOP_SELL_YES_NO
+                 : findTask(fr, fr->sellTasks[3]) >= 0 ? FR_SHOP_SOLD : FR_SHOP_SELLING;
+        s->item = frRead(fr, fr->itemId, 2);
+        if (many >= 0) /* its data[8] the count shown, data[2] the bag's (up to 99) */
+            s->quantity = (int16_t)frRead(fr, fr->tasks + 0x28 * many + 8 + 16, 2), s->most = (int16_t)frRead(fr, fr->tasks + 0x28 * many + 8 + 4, 2);
+        if (s->phase == FR_SHOP_SELL_YES_NO) s->row = (int8_t)frRead(fr, fr->menu + 2, 1);
+        return s->phase;
+    }
     if (s->phase && fr->shopData) {
         uint32_t list = frRead(fr, fr->shopData + 4, 4);
         s->row = frRead(fr, fr->shopData + 0xC, 2) + frRead(fr, fr->shopData + 0xE, 2);
@@ -647,6 +665,7 @@ int frShop(FR *fr, FRShop *s) {
         if (s->itemCount > 16) s->itemCount = 16;
         for (int i = 0; i < s->itemCount && inROM(list); i++) s->items[i] = frRead(fr, list + 2 * i, 2);
     }
+    if (s->phase == FR_SHOP_MENU) s->row = (int8_t)frRead(fr, fr->menu + 2, 1); /* BUY, SELL, SEE YA: sMenu's cursor */
     return s->phase;
 }
 

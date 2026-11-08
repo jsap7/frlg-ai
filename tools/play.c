@@ -1,6 +1,6 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party against
 // the level cap every 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
-// where it got to. QUIET=1: only the badges and the end. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. TAKEN=party: as if the
+// where it got to. QUIET=1: only the badges and the end. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. TAKEN=party: as if the
 // fleet's other runs carried this party's every family. In place of in.state, "new": a new game from power-on as the
 // fleet boots one (SEED=n, NAME=RED); stops at a blackout.
 #include "bot.h"
@@ -45,6 +45,8 @@ int main(int argc, char **argv) {
         char line[200];
         snprintf(line, sizeof line, "%s · %s", b.goal, b.why);
         if (!quiet && strncmp(line, last, 40) && !strstr(line, "Wait out") && !strstr(line, "Read on")) printf("%8ld %s\n", f, line), strcpy(last, line);
+        static int money = -1; /* MONEY=1: each change of it */
+        if (getenv("MONEY") && f % 30 == 0 && frMoney(fr) != money) printf("%8ld money %d\n", f, money = frMoney(fr));
         if (f % 1000 == 0) {
             FRState s;
             frState(fr, &s);

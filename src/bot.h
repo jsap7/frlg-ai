@@ -49,6 +49,10 @@ typedef struct {
     long stoneAt;                    /* ...worked out then */
     TeamPick stonePick;              /* ...one in the PC (stoneSlot -1): fetched once the stone's bought */
     int buyItem;                     /* one thing to buy at the shop it's going to (a stone), 0 if none */
+    bool sellNow;                    /* at a Mart's counter after the Hall of Fame, short of money: the bag's valuables go first */
+    int sellTries, sellWorth;        /* ...SELL or one of them picked with nothing sold since they were worth sellWorth (6: it gives up) */
+    long sellAfter, sellSince;       /* no selling till then (a sale that didn't happen); the trip to sell taken up, or the sale
+                                        begun, then (0: neither) */
     long getAt, getSince;            /* ...worked out then; after since then */
     int fossilGiven;                 /* the Pokémon whose fossil is with Cinnabar's scientist, to collect */
     int flyTo, flyFor;               /* flying: the town (flyTarget's index), -1 if not; the destination it was worked out for */
