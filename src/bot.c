@@ -1107,6 +1107,12 @@ static const struct {
     {STEP_BOULDER, "Seafoam Islands B3F · the other boulder down", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x4A, 3, 9, 18},
     {STEP_GO, "Seafoam Islands B4F · the current stopped", "SeafoamIslands_B4F", {NULL}, 0, NULL, NULL, {0}, 0x2D3}, /* (it's only seen
                                        to be on arriving: its map's script sets 0x2D3, and then Articuno's in reach) */
+    /* The Sevii Islands, after the Hall of Fame: Bill in Cinnabar's Center sails to One Island (YES: a talk it started), Celio
+       gives the Tri-Pass; Kindle Road's spa gives HM06, Rock Smash, for Mt. Ember (Moltres, LeafGreen's Magmar). Bill only
+       sails back once the Lostelle errand's done on Two and Three Islands (see below). */
+    {STEP_TALK, "Sevii · Bill sails to One Island", "CinnabarIsland_PokemonCenter_1F", {"_EventScript_Bill"}, 0, "TRI-PASS"},
+    {STEP_TALK, "Kindle Road · HM06 at the spa", "OneIsland_KindleRoad_EmberSpa", {"_EventScript_RockSmashMan"}, 0, "HM06"},
+    {STEP_TEACH, "Teach Rock Smash", NULL, {NULL}, 0, "HM06", "ROCK SMASH"},
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1147,6 +1153,12 @@ static _Thread_local bool rematching; /* a legendary knocked out: the League aga
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
     if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
+    if (!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
+        (STORY[step].item && !strcmp(STORY[step].item, "HM06"))) {
+        static int on = -1; /* the Sevii steps: off in the fleet till Bill can bring a run home again (FR_SEVII=1 for tests) */
+        if (on < 0) on = getenv("FR_SEVII") != NULL;
+        if (!on) return true;
+    }
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */
         return STORY[step].flag != 0x82C && frFlag(fr, STORY[step].flag);
@@ -1612,9 +1624,11 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
                                                                      are the unique rule's: see decide; a rematch, the strongest) */
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
-    int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[4] = {15, 57, 70, 19}; /* Cut, Surf, Strength, and Fly once
-                                                                                               it has HM02 */
-    int hmCount = frHasItem(fr, frItemId(fr, "HM02")) ? 4 : 3;
+    int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[5] = {15, 57, 70}; /* Cut, Surf, Strength, and Fly once it has
+                                                                                         HM02, Rock Smash once HM06 */
+    int hmCount = 3;
+    if (frHasItem(fr, frItemId(fr, "HM02"))) hms[hmCount++] = 19;
+    if (frHasItem(fr, frItemId(fr, "HM06"))) hms[hmCount++] = 249;
     uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym), least = UINT32_MAX;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
     if (key == b->sixKey) return b->sixSwap = b->sixSwap && frFrames(fr) - b->sixAt < 3 * 3600;

@@ -34,6 +34,7 @@ bool worldObstacle(FR *fr, uint32_t script); /* an object that takes an HM (a Cu
                                                 story to clear (a sleeping Snorlax) */
 bool worldCanCut(FR *fr);                     /* the badge for Cut, and someone who knows it */
 bool worldCanSurf(FR *fr);                    /* ...and for Surf */
+bool worldCanSmash(FR *fr);                   /* the badge for Rock Smash, and someone who knows it */
 bool worldCuttable(FR *fr, uint32_t script);  /* a Cut tree, and Cut to clear it: not in the way */
 void worldPretty(const char *label, char *out, size_t size); /* "PalletTown_ProfessorOaksLab" as "Pallet Town · Professor Oaks Lab" */
 bool worldElevator(FR *fr, int map); /* a map whose door goes to the floor picked on its panel (the Rocket Hideout's lift) */

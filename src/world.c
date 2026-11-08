@@ -52,6 +52,7 @@ static void keyFlag(int flag) {
 static uint32_t storyOf(FR *fr) { /* FNV-1a over the badge flags, the story variables past the temporary ones, and Cut */
     uint32_t h = 2166136261u;
     h = (h ^ worldCanCut(fr)) * 16777619u;
+    h = (h ^ worldCanSmash(fr)) * 16777619u;
     h = (h ^ worldCanSurf(fr)) * 16777619u;
     for (int i = 0; i < 8; i++) h = (h ^ frFlag(fr, 0x820 + i)) * 16777619u;
     for (int v = 0x4010; v < 0x4100; v++) h = (h ^ frVar(fr, v)) * 16777619u;
@@ -138,10 +139,12 @@ static bool partyKnows(FR *fr, int move) {
 bool worldCanCut(FR *fr) { return frFlag(fr, 0x821) && partyKnows(fr, 15); } /* the Cascade Badge, and Cut in the party */
 bool worldCanSurf(FR *fr) { return frFlag(fr, 0x824) && partyKnows(fr, 57); } /* the Soul Badge, and Surf */
 
-bool worldCuttable(FR *fr, uint32_t script) {
-    static _Thread_local uint32_t tree;
-    if (!tree) tree = frSym(fr, "EventScript_CutTree");
-    return script && script == tree && worldCanCut(fr);
+bool worldCanSmash(FR *fr) { return frFlag(fr, 0x825) && partyKnows(fr, 249); } /* the Marsh Badge, and Rock Smash */
+
+bool worldCuttable(FR *fr, uint32_t script) { /* (a Rock Smash rock too, with Rock Smash: faced, A, YES, the same way) */
+    static _Thread_local uint32_t tree, rock;
+    if (!tree) tree = frSym(fr, "EventScript_CutTree"), rock = frSym(fr, "EventScript_RockSmash");
+    return script && ((script == tree && worldCanCut(fr)) || (script == rock && worldCanSmash(fr)));
 }
 
 bool worldObstacle(FR *fr, uint32_t script) {
