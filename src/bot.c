@@ -246,6 +246,9 @@ static int route(Bot *b, const FRMap *m, int sx, int sy, const uint8_t *goal, bo
    recharge, Fly) counts half, one that hits 2-5 times its average of 3; Snore only works asleep and Dream Eater only on
    one asleep. An ability can take it all (Levitate, Flash Fire, Water Absorb) or half (Thick Fat). */
 
+static _Thread_local bool maxHit; /* botExpectedDamage: the most one hit does instead (a sure hit, the top roll, a multi-hit's
+                                     five), for "won't knock it out" (an average weighed by accuracy let Egg Bomb's 75% pass
+                                     for safe on Articuno at 52 HP, and it did 70) */
 double botExpectedDamage(FR *fr, const FRBattler *me, const FRBattler *foe, int i) {
     /* The odds it lands: the move's accuracy, by the user's accuracy stage less the target's evasion (Double Team,
        Sand-Attack), as the game's table has it; 0 accuracy never misses (Swift, Shock Wave). */
@@ -253,7 +256,7 @@ double botExpectedDamage(FR *fr, const FRBattler *me, const FRBattler *foe, int 
     FRMove m;
     if (!me->moves[i] || !me->pp[i] || !frMoveInfo(fr, me->moves[i], &m)) return 0;
     int type = me->moveType[i], at = me->stages[6] + 6 - foe->stages[7], a = foe->ability;
-    double hit = me->accuracy[i] ? fmin(1, me->accuracy[i] / 100.0 * ratio[at < 0 ? 0 : at > 12 ? 12 : at]) : 1;
+    double hit = maxHit ? 1 : me->accuracy[i] ? fmin(1, me->accuracy[i] / 100.0 * ratio[at < 0 ? 0 : at > 12 ? 12 : at]) : 1;
     double effect = frTypeEffect(fr, type, foe->types[0], foe->types[1]);
     if ((a == FR_LEVITATE && type == TYPE_GROUND) || (a == FR_FLASH_FIRE && type == TYPE_FIRE) || (a == FR_WATER_ABSORB && type == TYPE_WATER) ||
         (a == FR_VOLT_ABSORB && type == TYPE_ELECTRIC) || (a == FR_WONDER_GUARD && effect <= 1 && me->power[i] > 1))
@@ -277,13 +280,13 @@ double botExpectedDamage(FR *fr, const FRBattler *me, const FRBattler *foe, int 
     double defense = special ? foe->spDefense * stage(foe->stages[5]) : foe->defense * stage(foe->stages[2]);
     double damage = (2.0 * me->level / 5 + 2) * power * attack / fmax(defense, 1) / 50 + 2;
     double sameType = type == me->types[0] || type == me->types[1] ? 1.5 : 1;
-    double per = damage * sameType * effect * 0.925 * hit * (a == FR_THICK_FAT && (type == TYPE_FIRE || type == TYPE_ICE) ? 0.5 : 1);
-    if (m.effect == EFFECT_MULTI_HIT) per *= 3;
+    double per = damage * sameType * effect * (maxHit ? 1 : 0.925) * hit * (a == FR_THICK_FAT && (type == TYPE_FIRE || type == TYPE_ICE) ? 0.5 : 1);
+    if (m.effect == EFFECT_MULTI_HIT) per *= maxHit ? 5 : 3;
     if (m.effect == EFFECT_DOUBLE_HIT || m.effect == EFFECT_TWINEEDLE) per *= 2;
     bool slow = m.effect == EFFECT_RAZOR_WIND || m.effect == EFFECT_SKY_ATTACK || m.effect == EFFECT_SKULL_BASH || m.effect == EFFECT_SOLAR_BEAM ||
                 m.effect == EFFECT_SEMI_INVULNERABLE || m.effect == EFFECT_FUTURE_SIGHT || (m.effect == EFFECT_RECHARGE && per < foe->hp);
-    if (m.effect == EFFECT_FOCUS_PUNCH) per *= 0.3; /* lost if it's hit first */
-    return slow ? per / 2 : per;
+    if (m.effect == EFFECT_FOCUS_PUNCH && !maxHit) per *= 0.3; /* lost if it's hit first */
+    return slow && !maxHit ? per / 2 : per;
 }
 
 /* Selfdestruct and Explosion: the user faints too. */
@@ -568,8 +571,12 @@ static int battle(Bot *b, FR *fr) {
            throw once it's down to a third (the ball's odds climb as its HP drops), or if any hit might knock it out. */
         int weaken = -1, tick = foe->status & 0x98 ? foe->maxHp / 8 + 1 : 0; /* poisoned or burned, it loses an eighth a turn: kept above
                                        that (Nidoqueen's Poison Point poisoned Zapdos, and the poison took it from 11%, a ball unthrown) */
+        double most[4];
+        maxHit = true; /* by the most a hit does (not a critical hit's: one in 16, and counting it, Articuno was thrown at from 61%) */
+        for (int i = 0; i < 4; i++) most[i] = b->moveScore[i] > 0 ? botExpectedDamage(fr, me, foe, i) : 0;
+        maxHit = false;
         for (int i = 0; i < 4; i++)
-            if (b->moveScore[i] > 0 && b->moveScore[i] / 0.925 < foe->hp - tick && (weaken < 0 || b->moveScore[i] > b->moveScore[weaken])) weaken = i;
+            if (most[i] > 0 && most[i] < foe->hp - tick && (weaken < 0 || most[i] > most[weaken])) weaken = i;
         /* One that only knows Teleport (Abra) leaves on its first turn: a ball goes before any move, so it's now or never. */
         bool flees = true;
         for (int i = 0; i < 4; i++)
@@ -606,7 +613,8 @@ static int battle(Bot *b, FR *fr) {
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
     bool spent = bt.once && foeSpecies && !frOwned(fr, national) && !ballsHeld(b, fr); /* a one-off out of balls: away, and back with
                                        more (run 6 fought on, and knocked out Zapdos at 11%) */
-    if (!bt.trainer && !wanted && !stay && (b->passing || spent) && !fight && !b->cantRun && me->hp > 0 && foe->hp > 0) {
+    if (!bt.trainer && !wanted && !stay && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0) { /* (a
+                                       one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
         because(b, spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
@@ -1067,8 +1075,15 @@ static const struct {
     {STEP_BOULDER, "Seafoam Islands B1F · the other boulder down", "SeafoamIslands_B1F", {NULL}, 0, NULL, NULL, {0}, 0x43, 2, 28, 8},
     {STEP_BOULDER, "Seafoam Islands B2F · a boulder down a hole", "SeafoamIslands_B2F", {NULL}, 0, NULL, NULL, {0}, 0x44, 1, 24, 8},
     {STEP_BOULDER, "Seafoam Islands B2F · the other boulder down", "SeafoamIslands_B2F", {NULL}, 0, NULL, NULL, {0}, 0x45, 2, 27, 8},
-    {STEP_BOULDER, "Seafoam Islands B3F · a boulder down a hole", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x49, 5, 9, 18},
-    {STEP_BOULDER, "Seafoam Islands B3F · the other boulder down", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x48, 6, 6, 18},
+    /* B3F's: (6,17)'s; then (12,16)'s down its hole, by (10,17), once (9,16)'s is out of its way to the left and (13,16)'s up
+       two (so the tile above (12,16) can be reached), all in one visit (see seafoamPuzzle). The first two are done when there, or once that hole's done (0x4A);
+       the boulders go back if it leaves, so they're redone (value 1: a boulder put out of the way). */
+    {STEP_BOULDER, "Seafoam Islands B3F · a boulder down a hole", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x48, 6, 6, 18},
+    {STEP_BOULDER, "Seafoam Islands B3F · a boulder out of the way", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x4A, 5, 7, 16, 0, 1},
+    {STEP_BOULDER, "Seafoam Islands B3F · another out of the way", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x4A, 4, 13, 14, 0, 1},
+    {STEP_BOULDER, "Seafoam Islands B3F · the other boulder down", "SeafoamIslands_B3F", {NULL}, 0, NULL, NULL, {0}, 0x4A, 3, 9, 18},
+    {STEP_GO, "Seafoam Islands B4F · the current stopped", "SeafoamIslands_B4F", {NULL}, 0, NULL, NULL, {0}, 0x2D3}, /* (it's only seen
+                                       to be on arriving: its map's script sets 0x2D3, and then Articuno's in reach) */
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1108,9 +1123,7 @@ static bool pastVictoryRoad(FR *fr, const FRState *s) {
 static _Thread_local bool rematching; /* a legendary knocked out: the League again, which brings it back (see decide) */
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
-    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15)) return true; /* off for now: B1F's second boulder had no
-                                       way to the side it's pushed from, and four runs lost hours in there (was: done once Articuno's
-                                       caught) */
+    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */
         return STORY[step].flag != 0x82C && frFlag(fr, STORY[step].flag);
@@ -1119,11 +1132,26 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
     if (frFlag(fr, 0x82C) && STORY[step].map && (!strncmp(STORY[step].map, "PokemonLeague_", 14) || !strncmp(STORY[step].map, "VictoryRoad_", 12) ||
                                                  !strncmp(STORY[step].map, "IndigoPlateau", 13))) return true;
     if (STORY[step].kind == STEP_BOULDER && !strncmp(STORY[step].map, "VictoryRoad_", 12) && pastVictoryRoad(fr, s)) return true;
+    if (STORY[step].kind == STEP_BOULDER && !STORY[step].var && STORY[step].value == 1) { /* one put out of the way: there now, or the
+                                       hole it was for done */
+        static _Thread_local FRMap at;
+        if (frFlag(fr, STORY[step].flag)) return true;
+        if (strcmp(frMapLabel(fr, s->mapGroup, s->mapNum), STORY[step].map) || !frMap(fr, &at)) return false;
+        for (int i = 0; i < at.liveCount; i++)
+            if (at.live[i].localId == STORY[step].boulder) return at.live[i].x == STORY[step].toX && at.live[i].y == STORY[step].toY;
+        return false;
+    }
     if (STORY[step].badge) return s->badges >> (STORY[step].badge - 1) & 1;
     if (STORY[step].var) return frVar(fr, STORY[step].var) == STORY[step].value;
     if (STORY[step].flag) return frFlag(fr, STORY[step].flag);
     if (STORY[step].move) return knows(fr, s, STORY[step].move);
     return frHasItem(fr, frItemId(fr, STORY[step].item));
+}
+
+/* In Seafoam with its boulders still to do (after the Hall of Fame, Articuno not caught): nothing else till they're down, since
+   leaving puts B3F's back (run 6 went for Zapdos between two, and did B3F's three times over). */
+static bool seafoamPuzzle(FR *fr, const FRState *s) {
+    return frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "SeafoamIslands_", 15);
 }
 
 /* A side errand (the rods): the story goes on without it, so one there's no way to from here is left for a while (the
@@ -1369,8 +1397,11 @@ static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int
     bool (^other)(int, int, bool) = ^bool(int x, int y, bool walking) { /* someone or something else there, or a door */
         for (int i = 0; i < m->liveCount; i++)
             if (m->live[i].x == x && m->live[i].y == y && m->live[i].localId != id) return true;
-        for (int i = 0; i < m->warpCount; i++)
-            if (m->warps[i].x == x && m->warps[i].y == y && !(walking && arrow(y * w + x) >= 0)) return true;
+        for (int i = 0; i < m->warpCount; i++) { /* (a warp on plain floor is only where a hole drops you: Seafoam B2F's (29,8),
+                                                   on the second boulder's way to its hole) */
+            int v = m->behavior[y * w + x];
+            if (m->warps[i].x == x && m->warps[i].y == y && ((v >= 0x60 && v <= 0x6F) || v == 0x71) && !(walking && arrow(y * w + x) >= 0)) return true;
+        }
         return avoided(b, x, y);
     };
     bool (^floor)(int, int, bool) = ^bool(int x, int y, bool walking) {
@@ -2724,7 +2755,7 @@ static int decide(Bot *b, FR *fr) {
                                                      came back to push it again); the Plateau's Mart is on the way */
                 bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
-                stage = armed && seen && frFrames(fr) >= b->huntAfter && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
+                stage = armed && seen && frFrames(fr) >= b->huntAfter && !seafoamPuzzle(fr, &s) && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
                     return huntOdds(fr, map, area, NULL) >= 1; /* rare ones too (those the plan hunts) */
                 }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
             }
@@ -2768,7 +2799,7 @@ static int decide(Bot *b, FR *fr) {
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
                    (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) { return map == storeMap; }, &stoneRoute))) {
             char item[16];
             frItemName(fr, stone, item);
@@ -2793,7 +2824,7 @@ static int decide(Bot *b, FR *fr) {
                 destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = frFlag(fr, 0x82C) ? 48 : 12, what = stoneText;
                 because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
             }
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && getErrand(b, fr, &s, here)) { /* a gift,
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && getErrand(b, fr, &s, here)) { /* a gift,
                                        an in-game trade, a fossil; after the Hall of Fame, a one-off battle */
             DexEntry errand = errandEntry(b, fr);
         const DexEntry *e = &errand;
@@ -2836,9 +2867,9 @@ static int decide(Bot *b, FR *fr) {
                 }
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
-            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 20 && frMoney(fr) >= 6000) { /* one chance: balls to spare first (Ultra
+            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && frMoney(fr) >= 1200) { /* (whatever balls the money buys) */ /* one chance: balls to spare first (Ultra
                                                                                              Balls, the best the money buys ten of) */
-                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 25, b->wantBalls = true, depth = 24, destination = -1;
+                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
                 destArea.count = 0;
                 snprintf(getText, sizeof getText, "Buy balls for %s", sp);
             }
@@ -2913,8 +2944,8 @@ static int decide(Bot *b, FR *fr) {
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
                 what = text;
                 because(b, "Strength: a boulder on the switch brings a barrier down");
-                if (here == destination) boulder = step;
-                else { /* the way there: beside where it starts */
+                { /* the way there: beside where it starts (on its map too: Seafoam B1F's second boulder is in a part reached only
+                     by 1F's ladder, and run 1 stood in the other part with no way through) */
                     static _Thread_local FRMap at;
                     if (frMapAt(fr, destination >> 8, destination & 255, &at))
                         for (int i = 0; i < at.templateCount; i++)
@@ -2923,6 +2954,9 @@ static int decide(Bot *b, FR *fr) {
                                 while (k < destArea.count && destArea.area[k] != a) k++;
                                 if (a && k == destArea.count && k < 4) destArea.area[destArea.count++] = a;
                             }
+                    int mine = worldArea(fr, here, s.x, s.y, true), k = 0;
+                    while (k < destArea.count && destArea.area[k] != mine) k++;
+                    if (here == destination && (!destArea.count || k < destArea.count)) boulder = step;
                 }
             } else if (STORY[step].kind == STEP_TALK) { /* whoever of its targets is there, once it's on their map */
                 person = STORY[step].targets[0];

@@ -187,8 +187,11 @@ static Place *load(FR *fr, int map) {
        you can start surfing on, from ground at the usual level, 3) and off (onto ground at level 3). */
     static _Thread_local uint8_t open[128 * 128], sea[128 * 128];
     bool surf = worldCanSurf(fr);
+    bool calm = (!strcmp(label, "SeafoamIslands_B3F") && frFlag(fr, 0x2D2)) || (!strcmp(label, "SeafoamIslands_B4F") && frFlag(fr, 0x2D3)); /* the
+                                       current stopped: its layout's swapped for one with still water (the ROM's still has the
+                                       current's tiles), and Articuno's across it */
     for (int i = 0; i < n; i++) {
-        sea[i] = surf && !m.wall[i] && m.water[i] && !frRough(m.behavior[i]);
+        sea[i] = surf && !m.wall[i] && m.water[i] && (!frRough(m.behavior[i]) || calm);
         open[i] = sea[i] || (!m.wall[i] && !m.water[i] && ledgeWay(m.behavior[i]) < 0 && frSpinWay(m.behavior[i]) < 0);
     }
     for (int i = 0; i < n; i++) /* a warp pad sends you off as you step on: never a way across */

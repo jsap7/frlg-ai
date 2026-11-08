@@ -37,8 +37,10 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]);
     int had = -1, stop = getenv("BADGES") ? atoi(getenv("BADGES")) : 9;
     bool quiet = getenv("QUIET");
+    const char *saveOn = getenv("SAVEON"); /* SAVEON=text: save to play-saved.state the first time the goal has that in it */
     for (long f = 0; f < frames && !b.done && !b.blackedOut; f++) {
         frRun(fr, botStep(&b, fr), 1);
+        if (saveOn && strstr(b.goal, saveOn)) frSaveState(fr, "play-saved.state"), printf("saved at %ld\n", f), saveOn = NULL;
         char line[200];
         snprintf(line, sizeof line, "%s · %s", b.goal, b.why);
         if (!quiet && strncmp(line, last, 40) && !strstr(line, "Wait out") && !strstr(line, "Read on")) printf("%8ld %s\n", f, line), strcpy(last, line);
