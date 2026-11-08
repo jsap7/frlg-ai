@@ -3805,7 +3805,9 @@ static int decide(Bot *b, FR *fr) {
     }
     b->lastDir = d;
     b->facing = -1;
-    return press(b, KEY[d], 16, 0, DIR[d]);
+    /* A step's 16 frames walking; surfing goes twice as fast, so held as long it went two, past a turn in the way (run 4
+       surfed past the corner at Vermilion's pond onto the Fan Club's back step, ground a surfer can sit on but no way on) */
+    return press(b, KEY[d], s.surfing ? 8 : 16, 0, DIR[d]);
 }
 
 uint32_t botStep(Bot *b, FR *fr) {
