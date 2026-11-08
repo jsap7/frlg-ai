@@ -974,6 +974,8 @@ static _Thread_local bool ghostsHidden; /* no Silph Scope: Pokémon Tower's ghos
    and how. A rare one that can be got later some other way isn't wanted, so it isn't hunted. */
 static int huntOdds(FR *fr, int map, int area, int *how) {
     int best = 0, way = DEX_GRASS;
+    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))
+        return how ? *how = way, 0 : 0; /* (Seafoam's puzzle first: a hunt there went in and out between its boulders, see seafoamPuzzle) */
     for (int h = DEX_GRASS; h <= DEX_SUPER_ROD; h++) {
         if (!(h == DEX_GRASS ? worldGrass(fr, map, area) : h == DEX_SURF ? worldWet(fr, map, area) : worldShore(fr, map, area))) continue;
         int odds = dexWantedThere(fr, map, h, NULL, 0);
@@ -1586,8 +1588,8 @@ static int uniqueCount(const Bot *b, FR *fr, const FRState *s, int *weakest) { /
 }
 
 static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
-    if (STORY[gym].map && !strncmp(STORY[gym].map, "PokemonLeague_", 14)) return false; /* (before the League the six are the
-                                                                                         unique rule's: see decide) */
+    if (STORY[gym].map && !strncmp(STORY[gym].map, "PokemonLeague_", 14) && !rematching) return false; /* (before the League the six
+                                                                     are the unique rule's: see decide; a rematch, the strongest) */
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
     int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[4] = {15, 57, 70, 19}; /* Cut, Surf, Strength, and Fly once
@@ -1811,6 +1813,23 @@ static void whyTrain(Bot *b, const char *name, int need, const char *leader, con
    Forest team is weak to Rock). No one once it's ready as it stands. It leads while it trains; once it's there, the
    plan's opener leads into the fight (see open). The rest of the team's EXP comes from the road (roadLead), not a grind:
    raising the whole six to the cap before every gym kept a new game from Brock's badge for 400k frames. */
+/* A rematch with the League (after the Hall of Fame: it brings back a legendary knocked out) goes ahead only when the plan
+   beats each of the Elite Four with no one down, and everyone's within 4 levels of the Champion's (who has no plan of its
+   own here): a loss would end the run (run 6's replays, without, lost to Bruno and to the Champion). failing: the first it
+   doesn't beat; low: else, the lowest under that level (need). */
+static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, int *low, int *need) {
+    *failing = 0, *low = -1, *need = 0;
+    for (int k = 0; k < STORY_COUNT; k++) {
+        if (STORY[k].flag == 0x82C) *need = STORY[k].levels[b->starter] - 4;
+        if (STORY[k].kind != STEP_GYM || !STORY[k].map || strncmp(STORY[k].map, "PokemonLeague_", 14)) continue;
+        int t = storyTrainer(fr, k);
+        if (t > 0 && !*failing && !teamWins(fr, s, t, lostTo(b, t, NULL))) *failing = t;
+    }
+    for (int i = 0; i < s->partyCount; i++) /* (and the lowest even when one's failing: who to train if the plan has no one) */
+        if (s->party[i].speciesId && s->party[i].level < *need && (*low < 0 || s->party[i].level < s->party[*low].level)) *low = i;
+    return !*failing && *low < 0;
+}
+
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     bool there = b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level >= b->pick.need;
     uint32_t party = s->partyCount; /* who's in it, in any order: putting the pick first isn't a change (run 5 put Fearow first for
@@ -1827,8 +1846,23 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         return;
     }
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
-    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14) || rematching) { /* (a rematch: the team that won it
-                                       goes as it is; run 6 set out to raise a Lv 25 Victreebel to 64 first) */ /* in the League there's no training: it fights
+    if (rematching && strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* a rematch: ready for all of them first
+                                       (a loss would end the run): see leagueReady */
+        int failing, low, need;
+        memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
+        if (!leagueReady(b, fr, s, &failing, &low, &need)) {
+            if (failing > 0) teamTrainee(fr, s, failing, 101, lostTo(b, failing, NULL), &b->pick), b->pick.found = b->pick.partySlot >= 0;
+            if (!b->pick.found && low >= 0) {
+                const FRMon *m = &s->party[low];
+                b->pick = (TeamPick){true, low, 0, 0, m->speciesId, m->level, need, 0, "", true};
+                memcpy(b->pick.name, m->species, sizeof b->pick.name);
+            }
+            if (!b->pick.found) b->rematchAfter = frFrames(fr) + 30 * 3600, rematching = false; /* no one to train for it: not yet */
+        }
+        b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = (int)party;
+        return;
+    }
+    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* in the League there's no training: it fights
                             with what it has (run 4 waited in Lance's room to raise Alakazam), and a loss is a lesson */
         memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
         return;
@@ -2108,13 +2142,6 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         int map = g->map;
         if (here == map || worldRoute(fr, here, s->x, s->y, 8, ^bool(int m, int area) { return m == map; }, &r)) b->getNational = g->species, b->getGift = i;
     }
-    for (int n = 1; n <= DEX_KANTO && frFlag(fr, 0x82C); n++) /* on a legendary's map: knocked out (see rematching), whatever the
-                                       errand (run 6 went for the Old Amber, and never saw Zapdos was gone) */
-        if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && staticGone(fr, here, p->e[n].script, here)) {
-            bool known = false;
-            for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
-            if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
-        }
     for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
         const DexEntry *e = &p->e[n];
         bool post = frFlag(fr, 0x82C); /* a one-off battle (the birds, Mewtwo): after the Hall of Fame, with a team for it */
@@ -2178,8 +2205,19 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
-    rematching = false; /* off: a run that blacks out is over, and in replays run 6's rematch lost to Bruno, then to the
-                           Champion, as the team stood (a post-game run must never black out) */
+    if (frFlag(fr, 0x82C) && frFrames(fr) % 60 == 0) { /* on a legendary's map, now and then: knocked out? (see rematching; looked at
+                                       here, not by an errand: run 6 was off for the Old Amber, and walked out never seeing Zapdos gone) */
+        const DexPlan *p = dexNow(fr);
+        int here = s.mapGroup << 8 | s.mapNum;
+        for (int n = 1; n <= DEX_KANTO; n++)
+            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && staticGone(fr, here, p->e[n].script, here)) {
+                bool known = false;
+                for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
+                if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
+            }
+    }
+    rematching = false; /* (only once it's ready for all of them: see leagueReady) */
+    for (int i = 0; i < b->goneCount && frFlag(fr, 0x82C) && frFrames(fr) >= b->rematchAfter; i++) rematching |= !frOwned(fr, b->gone[i]);
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
     /* After the Hall of Fame it must never black out: heal at 70%, and run from the wild at half HP */
@@ -2788,8 +2826,12 @@ static int decide(Bot *b, FR *fr) {
                 b->done = true;
                 snprintf(b->goal, sizeof b->goal, "Out of Poké Balls and money");
                 return press(b, 0, 0, 1, "-");
+            } else if (seafoamPuzzle(fr, &s)) { /* (healed enough: on with the boulders, not a hunt there; see seafoamPuzzle) */
+                stage = BOT_BEAT_BROCK;
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
+        }
+        if (stage == BOT_CATCH) {
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
@@ -2998,7 +3040,7 @@ static int decide(Bot *b, FR *fr) {
                 bool inLeague = league && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
                 for (int k = step; league && !inLeague && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
                     if (STORY[k].levels[b->starter] > b->trainTo) b->trainTo = STORY[k].levels[b->starter];
-                if (rematching) b->trainTo = 0;
+
                 bool uniqueFetch = false;
                 static _Thread_local char uniqueText[80];
                 b->wantUnique = false;
