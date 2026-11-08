@@ -117,7 +117,7 @@ void botInit(Bot *b, int starter, int mission) {
     memset(b, 0, sizeof *b);
     b->starter = starter;
     b->mission = mission;
-    b->startOwned = b->huntMap = -1;
+    b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
     b->todoAt = -100000, b->healShopAt = -30 * 3600, b->flyTo = -1;
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
@@ -841,6 +841,7 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     int partner = b->teamOp == TEAM_PARTNER ? partnerFor(s) : -1;
     bool pair = partner > 1 && s->party[partner].level > s->party[1].level; /* (a tie: it's as good where it is) */
     b->activity = BOT_TEAM;
+    b->pcRound = true; /* (see botStep's loop watchdog) */
     if (store) snprintf(b->goal, sizeof b->goal, "Make room: store a Pokémon in the PC");
     else if (fetch) snprintf(b->goal, sizeof b->goal, "Take %s out of the PC", p->name);
     else if (lead) snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
@@ -848,9 +849,10 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     else snprintf(b->goal, sizeof b->goal, "Close the menus");
     /* A watchdog for PC loops, whatever's behind them (two jobs putting one in and taking it out, a fetch that can't): the PC
        opened 4 times in 10 game minutes and it backs out, and every job that goes to it rests half an hour (three runs went
-       round their PCs for hours, each loop a new cause). */
-    if (mu->menu == FR_MENU_CHOICE || mu->menu == FR_MENU_PC) {
-        if (frFrames(fr) - b->pcSeenAt > 600) { /* (a new time at it) */
+       round their PCs for hours, each loop a new cause). Last seen at any of its screens: a long while in the boxes and back
+       to its menu is the same time at it. */
+    if (mu->menu >= FR_MENU_CHOICE && mu->menu <= FR_MENU_BOX_EXIT) {
+        if ((mu->menu == FR_MENU_CHOICE || mu->menu == FR_MENU_PC) && frFrames(fr) - b->pcSeenAt > 600) { /* (a new time at it) */
             b->pcOpens[b->pcOpenIx++ % 4] = frFrames(fr);
             long oldest = b->pcOpens[0];
             for (int i = 1; i < 4; i++) oldest = b->pcOpens[i] < oldest ? b->pcOpens[i] : oldest;
@@ -988,6 +990,8 @@ static bool labelEndsWith(FR *fr, int map, const char *suffix) {
 }
 
 static _Thread_local bool ghostsHidden; /* no Silph Scope: Pokémon Tower's ghosts can't be caught (set as each decision starts) */
+static _Thread_local int planned;       /* this decision picked a goal on the field (not a menu, a battle, a message): 1, or 2
+                                           back from the PC or the field's menus (see botStep's loop watchdog) */
 
 /* What the Pokédex plan wants caught now (dex.h) that an area of a map can get at, as their summed odds: in its grass (or
    a cave's floor), on its water (an area of water: with Surf), or from its shore with a rod it has; the best of those,
@@ -2657,6 +2661,7 @@ static int decide(Bot *b, FR *fr) {
     b->lastX = s.x, b->lastY = s.y;
 
     /* Pick the goal tiles. */
+    planned = b->pcRound ? 2 : 1, b->pcRound = false;
     b->huntMap = -1;
     static _Thread_local uint8_t goal[128 * 128];
     memset(goal, 0, sizeof goal);
@@ -3732,6 +3737,8 @@ static int decide(Bot *b, FR *fr) {
             }
             if (!s.partyCount) b->justPicked = true;
             else b->talking = true;
+            if (talkX >= 0 && talkY >= 0 && talkX < w && talkY < m.height && frIsPC(fr, m.behavior[talkY * w + talkX]))
+                b->pcRound = true; /* (see botStep's loop watchdog: the PC's first line and away again is another go too) */
             if (b->nursing) b->lowPP = b->healFirst = false; /* she refills PP too */
             return press(b, FR_A, 4, 12, "A");
         }
@@ -3804,13 +3811,17 @@ static int decide(Bot *b, FR *fr) {
 uint32_t botStep(Bot *b, FR *fr) {
     if (b->hold > 0) return b->hold--, b->keys;
     if (b->rest > 0) return b->rest--, 0;
+    planned = 0;
     decide(b, fr);
-    /* A loop watchdog by goals, whatever's behind it: a team job (out of the PC, into it, to the front) taken up again 4 times
-       in 10 game minutes, and every job that goes to the PC or sorts the team rests half an hour (run 4 walked up to its PC,
-       read its first line and went round again, for hours; a watch on the PC's menus never saw it) */
-    uint32_t h = 2166136261u;
-    for (const char *c = b->goal; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-    if (h != b->goalHash && (strstr(b->goal, "out of the PC") || strstr(b->goal, "first in the party") || strstr(b->goal, "store a Pok"))) {
+    /* A loop watchdog by goals, whatever's behind it: a team job (out of the PC, to the front) taken up again 4 times in 10
+       game minutes, and every job that goes to the PC or sorts the team rests half an hour (run 4 walked up to its PC, read
+       its first line and went round again, for hours; a watch on the PC's menus never saw it). Taken up again: planned on
+       the field after its menus or A at the PC (pcRound). Not each new goal: one trip to the PC is the walk, a word, its
+       first menu, its second, the boxes, each a goal of its own, and counting those tripped it at the boxes of every trip
+       (run 4 never got Spearow out for Farfetch'd, run 2 never Fearow); nor a battle or a door on the way. */
+    if (planned == 2 && (strstr(b->goal, "out of the PC") || strstr(b->goal, "first in the party"))) {
+        uint32_t h = 2166136261u;
+        for (const char *c = b->goal; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
         int same = 0;
         for (int i = 0; i < 8; i++) same += b->loopHash[i] == h && frFrames(fr) - b->loopAt[i] < 10 * 3600;
         b->loopHash[b->loopIx % 8] = h, b->loopAt[b->loopIx++ % 8] = frFrames(fr);
@@ -3820,7 +3831,6 @@ uint32_t botStep(Bot *b, FR *fr) {
             snprintf(b->goal, sizeof b->goal, "A loop at the PC: its jobs rest half an hour");
         }
     }
-    b->goalHash = h;
     if (b->hold > 0) return b->blank = 0, b->hold--, b->keys;
     if (b->rest > 0) return b->blank = 0, b->rest--, 0;
     /* Nothing decided for 10 seconds, a game going: a screen it doesn't know (a save made with the field's party screen
