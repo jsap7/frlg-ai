@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]);
     int had = -1, stop = getenv("BADGES") ? atoi(getenv("BADGES")) : 9;
     bool quiet = getenv("QUIET");
-    const char *saveOn = getenv("SAVEON"); /* SAVEON=text: save to play-saved.state the first time the goal has that in it */
+    const char *saveOn = getenv("SAVEON"); /* (and play file.state frames out.state saves the end) */ /* SAVEON=text: save to play-saved.state the first time the goal has that in it */
     for (long f = 0; f < frames && !b.done && !b.blackedOut; f++) {
         frRun(fr, botStep(&b, fr), 1);
         if (saveOn && strstr(b.goal, saveOn)) frSaveState(fr, "play-saved.state"), printf("saved at %ld\n", f), saveOn = NULL;
@@ -69,3 +69,4 @@ int main(int argc, char **argv) {
     printf("END %s badges %x done %d blacked %d: %s\n", frMapLabel(fr, s.mapGroup, s.mapNum), s.badges, b.done, b.blackedOut, b.goal);
     if (argc > 3) frSaveState(fr, argv[3]);
 }
+    

@@ -2048,10 +2048,10 @@ static int amberMap(FR *fr, int item) {
     char name[16];
     int g, n;
     frItemName(fr, item, name);
-    if (strcmp(name, "OLD AMBER") || !frSym(fr, "PewterCity_Museum_1F_EventScript_OldAmberScientist") || !frFindMap(fr, "PewterCity_Museum_1F", &g, &n)) return -1;
-    return -1; /* off for now: he's in the back room, by its own door from outside, and the planner can't find the way there
-                  (run 6 stood in the front room an hour) */
-    return g << 8 | n;
+    if (strcmp(name, "OLD AMBER") || frFlag(fr, 0x25E) || !frSym(fr, "PewterCity_Museum_1F_EventScript_OldAmberScientist") || /* (0x25E:
+                                       he's given it; it's with Cinnabar's lab now, or revived) */
+        !frFindMap(fr, "PewterCity_Museum_1F", &g, &n)) return -1;
+    return g << 8 | n; /* (he's in the back room, by its own door from outside: see the errand's destArea) */
 }
 
 /* A one-off battle's Pokémon no longer on its map: its person's flag set, and not cleared again on the map's loading (the
@@ -2844,10 +2844,10 @@ static int decide(Bot *b, FR *fr) {
             if (e->how == DEX_FOSSIL && !frHasItem(fr, e->param) && b->fossilGiven != b->getNational && amberMap(fr, e->param) >= 0) { /* the
                                        Old Amber first: the scientist at the back of Pewter's museum */
                 destination = amberMap(fr, e->param), person = "_EventScript_OldAmberScientist";
-                destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person); /* (the back room's) */
                 snprintf(getText, sizeof getText, "Get the OLD AMBER from Pewter's museum");
             }
-            destArea = targetArea(fr, destination, label, person);
+            destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person); /* (where they stand:
+                                       the museum's back room for the Old Amber, by its own door) */
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
             if (e->how == DEX_STATIC && here == e->map && !s.locked) { /* there: who leads into it, a strong one that can put it to
