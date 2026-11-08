@@ -223,7 +223,7 @@ static void readSnapshot(StatsWork *w, FR *fr, Snapshot *s) {
         int badge, var, value, flag;
         const char *move, *item;
         botStoryMark(k, &badge, &var, &value, &flag, &move, &item);
-        bool done = badge ? s->badges >> (badge - 1) & 1 : var ? frVar(fr, var) == value : flag ? frFlag(fr, flag) : move ? knowsMove(w, w->storyMove[k])
+        bool done = badge ? s->badges >> (badge - 1) & 1 : var ? frVar(fr, var) >= value : flag ? frFlag(fr, flag) : move ? knowsMove(w, w->storyMove[k])
                   : w->storyItem[k] > 0 && w->storyItem[k] < 400 && s->bag[w->storyItem[k]];
         s->story |= (uint64_t)done << k;
     }

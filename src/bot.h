@@ -161,6 +161,10 @@ typedef struct {
     long pcOpens[4], pcSeenAt, pcBlockUntil; /* the PC watchdog: its last four openings, last seen, and no PC till then */
     int pcOpenIx, pcLoops;
     int choiceRow;                       /* a script's choice list's row wanted (-1: none, then A or B as usual) */
+    int sailRows, sailTo;                /* ...the Seagallop's (see seagallop): its rows, as worked out (another count: EXIT), and
+                                            the port it's for */
+    long sailAt[4], ferryRest;           /* the last four sailings: four in 10 game minutes is a loop, and the ferry rests till then */
+    int sailIx;
     int cornerMap, cornerPrice;          /* the Game Corner errand (Porygon): where, which person, what for, the price */
     const char *cornerPerson, *cornerWhat;
     uint32_t goalHash, loopHash[8];      /* the loop watchdog by goals (see botStep): the goal now, the last 8 team jobs taken up */
