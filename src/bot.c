@@ -2078,6 +2078,8 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
         for (int k = 0; k < t->count; k++) {
             const DexSource *e = &t->sources[k];
             if (e->how != DEX_EVOLVE || e->method != 7 || e->from != from || (party && s->party[i].hp <= 0)) continue;
+            if (frFlag(fr, 0x82C) && frOwned(fr, e->species)) continue; /* (after the Hall of Fame, for the Pokédex: run 1 spent a Moon
+                                                                           Stone on a Clefairy, Clefable caught already) */
             char item[16];
             frItemName(fr, e->param, item);
             bool sold = false;
