@@ -3260,8 +3260,15 @@ static int decide(Bot *b, FR *fr) {
         if (shop) b->activity = BOT_SHOP;
         if (pc) b->activity = BOT_TEAM;
         if (pc && frFrames(fr) < b->pcBlockUntil) { /* (see the PC watchdog in organize: not to it till then) */
-            pc = false, kindOf = NULL, b->teamOp = TEAM_NONE, b->swapping = false;
-            if (destination < 0) what = "A PC loop: the jobs at it rest";
+            pc = false, b->teamOp = TEAM_NONE, b->swapping = false;
+            if (labelEndsWith(fr, here, "_PokemonCenter_1F")) { /* nothing else to do: waiting it out where it is, on purpose (run 2
+                                       stood outside the Plateau's Center with nowhere to go, and was counted stuck) */
+                b->movedAt = b->progressAt = frFrames(fr);
+                snprintf(b->goal, sizeof b->goal, "A PC loop: its jobs rest a while");
+                because(b, "It went back to the PC for the same thing too often");
+                return press(b, 0, 0, 20, "wait");
+            }
+            kindOf = "_PokemonCenter_1F", what = "A PC loop: to a Pokémon Center to wait"; /* (a Center's, not its PC) */
         }
         if (gymStep) b->activity = BOT_GYM;
         else if (person && destination >= 0 && stage == BOT_BEAT_BROCK && !b->nursing) b->activity = BOT_STORY;
