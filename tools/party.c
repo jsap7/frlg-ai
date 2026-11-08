@@ -10,6 +10,10 @@ int main(int argc, char **argv) {
     FRState s;
     frState(fr, &s);
     for (int i = 0; i < s.partyCount; i++) printf("%s Lv %d, HP %d/%d, status %x\n", s.party[i].species, s.party[i].level, s.party[i].hp, s.party[i].maxHp, s.party[i].status);
+    if (getenv("PC")) { /* PC=1: the boxes too */
+        static FRStored st[420];
+        for (int i = 0, n = frStored(fr, st, 420); i < n; i++) printf("  box %d slot %d: %s Lv %d\n", st[i].box, st[i].slot, st[i].species, st[i].level);
+    }
     FRMenu mu;
     bool menu = frMenu(fr, &mu);
     printf("menu %d (%d), overworld %d, locked %d, bag %d, battle %d\n", menu, menu ? mu.menu : -1, s.overworld, s.locked, s.bag, s.battle);

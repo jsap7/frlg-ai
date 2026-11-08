@@ -2032,6 +2032,29 @@ static bool nearby(FR *fr, int here, int x, int y, const char *kind) {
     return worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, kind); }, &r);
 }
 
+/* A hidden item not yet found (a bg event of kind 7: item and flag, 0x3E8 on), by item: where. The game's own, read once. A
+   Moon Stone's not sold (Wigglytuff waited on one): Mt. Moon's B2F and the Mansion hide them. */
+static _Thread_local struct { int map, x, y, item, flag; } hiddens[200];
+static _Thread_local int hiddenCount = -1;
+static bool hiddenItem(FR *fr, int item, int *map, int *x, int *y) {
+    if (hiddenCount < 0) {
+        static _Thread_local FRMap m;
+        hiddenCount = 0;
+        for (int g = 0; g < 43; g++)
+            for (int n = 0; n < 256 && hiddenCount < 200; n++) {
+                const char *label = frMapLabel(fr, g, n);
+                if (!label || !label[0] || !strncmp(label, "gMapGroup", 9)) break; /* (the group's end, as dex.c's walk) */
+                if (!frMapAt(fr, g, n, &m)) continue;
+                for (int i = 0; i < m.signCount && hiddenCount < 200; i++)
+                    if (m.signs[i].kind == 7)
+                        hiddens[hiddenCount++] = (typeof(hiddens[0])){g << 8 | n, m.signs[i].x, m.signs[i].y, (int)(m.signs[i].script & 0xFFFF), 0x3E8 + (int)(m.signs[i].script >> 16 & 0xFF)};
+            }
+    }
+    for (int i = 0; i < hiddenCount; i++)
+        if (hiddens[i].item == item && !frFlag(fr, hiddens[i].flag)) return *map = hiddens[i].map, *x = hiddens[i].x, *y = hiddens[i].y, true;
+    return false;
+}
+
 /* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
    Water, Thunder, Leaf). Eevee becomes what the team lacks most (Water, Electric or Fire, the order by trainer ID, so
    runs differ). slot and stone: who and which; worked out every 5 game seconds. */
@@ -2059,7 +2082,9 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
             frItemName(fr, e->param, item);
             bool sold = false;
             for (int j = 0; j < 4; j++) sold |= !strcmp(item, SOLD[j]);
-            if (!frHasItem(fr, e->param) && (!sold || frMoney(fr) < SHOP_RESERVE + 3000)) continue;
+            int hm, hx, hy; /* (or hidden somewhere, after the Hall of Fame) */
+            if (!frHasItem(fr, e->param) && (!sold || frMoney(fr) < SHOP_RESERVE + 3000) && !(frFlag(fr, 0x82C) && !sold && hiddenItem(fr, e->param, &hm, &hx, &hy)))
+                continue;
             FRSpecies into;
             frSpeciesInfo(fr, e->species, &into);
             int score = (!typed[into.types[0] % 18] ? 10 : 0) + (e->param + turn) % 3; /* a type the team lacks first */
@@ -2602,7 +2627,7 @@ static int decide(Bot *b, FR *fr) {
         b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
-        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false;
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1;
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
@@ -2843,7 +2868,10 @@ static int decide(Bot *b, FR *fr) {
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
-                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) { return map == storeMap; }, &stoneRoute))) {
+                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) {
+                       int hm, hx, hy; /* (the store, or where one's hidden) */
+                       return map == storeMap || (frFlag(fr, 0x82C) && hiddenItem(fr, stone, &hm, &hx, &hy) && map == hm);
+                   }, &stoneRoute))) {
             char item[16];
             frItemName(fr, stone, item);
             static _Thread_local char stoneText[64];
@@ -2862,7 +2890,13 @@ static int decide(Bot *b, FR *fr) {
                 snprintf(b->goal, sizeof b->goal, "Use a %s on %s", item, s.party[stoneSlot].species);
                 because(b, "It evolves into something stronger for the team");
                 return press(b, FR_START, 4, 12, "START");
+            } else if (hiddenItem(fr, stone, &b->hiddenMap, &b->hiddenX, &b->hiddenY) && strcmp(item, "FIRE STONE") && strcmp(item, "WATER STONE") &&
+                       strcmp(item, "THUNDERSTONE") && strcmp(item, "LEAF STONE")) { /* not sold: one hidden (a Moon Stone) */
+                snprintf(stoneText, sizeof stoneText, "Find the hidden %s", item);
+                destination = b->hiddenMap, depth = 48, what = stoneText;
+                because(b, "%s evolves with one, and they aren't sold", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
             } else {
+                b->hiddenMap = -1;
                 snprintf(stoneText, sizeof stoneText, "Buy a %s in Celadon", item);
                 destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = frFlag(fr, 0x82C) ? 48 : 12, what = stoneText;
                 because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
@@ -3393,6 +3427,9 @@ static int decide(Bot *b, FR *fr) {
         } else if (statueX >= 0) { /* from below, facing it; A, and YES */
             kind = TALK, talkX = statueX, talkY = statueY;
             if (!blocked(&m, b, statueX, statueY + 1)) goal[(statueY + 1) * w + statueX] = 1;
+        } else if (b->hiddenMap >= 0 && here == b->hiddenMap) { /* a hidden item: face its tile, A */
+            kind = TALK, talkX = b->hiddenX, talkY = b->hiddenY;
+            talkGoals(fr, &m, b, talkX, talkY, goal);
         } else if (b->object) { /* an item ball or a trainer, here: walk up and press A */
             if (findPerson(fr, &m, b->object, &talkX, &talkY)) {
                 kind = TALK;

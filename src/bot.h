@@ -156,7 +156,8 @@ typedef struct {
     long flyBadUntil;
     int16_t gone[4];                     /* legendaries found knocked out (back after the League again), how many */
     int goneCount;
-    long rematchAfter;                   /* not ready for that rematch, and no one to train for it: not till then */
+    long rematchAfter;
+    int hiddenMap, hiddenX, hiddenY;     /* a hidden item being gone for (a Moon Stone), -1 for none */                   /* not ready for that rematch, and no one to train for it: not till then */
     long quietUntil;                     /* after a stall: the side jobs rest till then */
     bool healCure;                       /* the item being used cures poison: done once it's cured */
     long walledAt;                       /* the Mansion: when the live map last had no way the world saw */

@@ -611,9 +611,9 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         static _Thread_local FRStored pc[420];
         for (int i = 0; i < st.partyCount; i++) held[frNational(fr, st.party[i].speciesId) % DEX_SPECIES] = true;
         for (int i = 0, n = frStored(fr, pc, 420); i < n; i++) held[frNational(fr, pc[i].speciesId) % DEX_SPECIES] = true;
-        for (int s = 1; s <= DEX_KANTO; s++)
-            if (!now.owned[s] && x.best[s].how == DEX_TRADE && x.best[s].from > 0 && x.best[s].from <= DEX_KANTO && now.owned[x.best[s].from] &&
-                !held[x.best[s].from])
+        for (int s = 1; s <= DEX_KANTO; s++) /* (an evolution's too, after the Hall of Fame: Wigglytuff from a Jigglypuff in hand) */
+            if (!now.owned[s] && (x.best[s].how == DEX_TRADE || (x.best[s].how == DEX_EVOLVE && frFlag(fr, 0x82C))) && x.best[s].from > 0 &&
+                x.best[s].from <= DEX_KANTO && now.owned[x.best[s].from] && !held[x.best[s].from])
                 bait[x.best[s].from] = true;
     }
     bool post = frFlag(fr, 0x82C); /* the Hall of Fame: "later" is now, so anything in the wild that's open is hunted, odds or not */
@@ -625,7 +625,7 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (now.owned[s] && bait[s] && open->ok) { /* (caught before, wanted again: see bait) */
             e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
-            snprintf(e->text, sizeof e->text, "again, for a trade: %s", how);
+            snprintf(e->text, sizeof e->text, "again, to trade or evolve: %s", how);
         } else if (now.owned[s]) {
             e->action = DEX_OWNED;
             snprintf(e->text, sizeof e->text, "caught");
