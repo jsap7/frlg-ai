@@ -37,7 +37,7 @@ void botTrade(Bot *b, FR *fr, const char *what) {
 }
 
 void botTraded(Bot *b, FR *fr) {
-    b->trade = b->tradeReady = false;
+    b->trade = b->tradeReady = false, b->tradeSpecies = 0;
     b->movedAt = b->progressAt = frFrames(fr); /* the trade's minutes weren't time standing still */
     b->todoAt = b->pickAt = b->sixAt = b->readyAt = b->openAt = -100000; /* what's in reach, and the team's plans: afresh */
     b->hold = b->rest = 0;
@@ -1922,7 +1922,7 @@ static int flyTarget(Bot *b, FR *fr, const FRState *s, int here, int destination
                                        Indigo Plateau from the Power Plant, and never flew) */
     for (int i = 0; i < townCount; i++) {
         WorldRoute t;
-        if (towns[i].map == here || !frFlag(fr, towns[i].flag)) continue;
+        if (towns[i].map == here || !frFlag(fr, towns[i].flag) || (i == b->flyBad && frFrames(fr) < b->flyBadUntil)) continue;
         if (worldRoute(fr, towns[i].map, towns[i].x, towns[i].y, 24, there, &t) && t.doors < fewest) fewest = t.doors, best = i;
     }
     return best;
@@ -2273,7 +2273,8 @@ static int decide(Bot *b, FR *fr) {
     /* flying: there (on the town's map, free to walk) ends it; half a minute without, it's given up */
     if (b->flyTo >= 0) {
         if (s.overworld && !s.locked && (s.mapGroup << 8 | s.mapNum) == towns[b->flyTo].map) b->flyTo = -1;
-        else if (frFrames(fr) - b->flyAt > 1800) b->flyTo = -1, b->flyCheck = frFrames(fr) + 3 * 3600; /* (and not again for a while) */
+        else if (frFrames(fr) - b->flyAt > 1800) /* (and not again for a while, nor to there) */
+            b->flyBad = b->flyTo, b->flyBadUntil = frFrames(fr) + 30 * 3600, b->flyTo = -1, b->flyCheck = frFrames(fr) + 3 * 3600;
         else if (s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.locked || !s.overworld))
             return flyMenus(b, fr, &s, &mu); /* (a message up on the field: read on as usual, below) */
     }
@@ -2594,6 +2595,16 @@ static int decide(Bot *b, FR *fr) {
             bool swap = !hurt && !b->rush && gym >= 0 && !stoneFirst && !quiet && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
+            } else if (b->trade && b->tradeSpecies) { /* lending one from the PC: out of it first (the fleet clears tradeSpecies
+                                      once it's in the party) */
+                b->activity = BOT_TRADE;
+                b->fetch = (TeamPick){true, -1, b->tradeBox, b->tradeSlot, b->tradeSpecies, b->tradeLevel, b->tradeLevel, 0, ""};
+                frSpeciesName(fr, b->tradeSpecies, b->fetch.name);
+                b->teamOp = TEAM_FETCH, b->swapping = true, b->storeSpecies = 0;
+                kindOf = "_PokemonCenter_1F", pc = true;
+                snprintf(text, sizeof text, "Take %s out of the PC, to lend", b->fetch.name);
+                what = text;
+                because(b, "%s", b->tradeWhat);
             } else if (b->trade) { /* a trade lined up: any Pokémon Center's 2F, where the fleet plugs in the cable (trade.c
                                       walks it to the counter, linked) */
                 b->activity = BOT_TRADE;
@@ -3088,11 +3099,12 @@ static int decide(Bot *b, FR *fr) {
                 int odds = huntOdds(fr, map, area, NULL);
                 if (odds > best) best = odds;
             });
-        int lv = s.partyCount ? s.party[0].level : 0; /* training: the one leading */
+        int lv = s.partyCount ? s.party[0].level : 0, foundPass = -1; /* training: the one leading */
         for (int pass = 0; pass < 3 && !found; pass++) { /* hunting: somewhere they're common, else where the odds are within a
                                                              third of the best; training: where they're near its level, else the
                                                              nearest (run 6 raised a Lv 27 Doduo on Route 2's Lv 3 Pidgeys) */
-            int odds = pass ? (best * 2 / 3 > 1 ? best * 2 / 3 : 1) : 20, reach = train ? 8 : depth;
+            int odds = pass ? (best * 2 / 3 > 1 ? best * 2 / 3 : 1) : 20, reach = train ? (pass ? 8 : 24) : depth; /* (training at its
+                                       level: as far as it takes, flown to; run 2 raised a Lv 25 Hitmonchan in Victory Road's 40s) */
             if (pass == 2 && (!destArea.count || inMansion(fr, destination))) break; /* (the Mansion: its switches, below) */
             if (pass == 2) destArea.count = 0; /* the story target's own area out of reach as the ROM lays it out (Lt. Surge behind
                                             beams the switches take down): its map will do, and what's there gets solved on arrival */
@@ -3106,10 +3118,40 @@ static int decide(Bot *b, FR *fr) {
                     return true; /* the Plateau's Mart is a counter in its Center: the only one north of Victory Road */
                 return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination && near;
             }, &r);
+            if (found) foundPass = pass;
+        }
+        int mapType = frMapType(fr, here >> 8, here & 255); /* (Fly's only from outdoors: towns, routes, the sea) */
+        if (train && foundPass != 0 && !b->object && b->mission == BOT_PLAY && s.overworld && !s.locked && flyer(fr, &s) >= 0 &&
+            (mapType == 1 || mapType == 2 || mapType == 3 || mapType == 6)) { /* none at its level
+                                       a walk away: grass at its level by a town it can fly to (from the Indigo Plateau, a walk only
+                                       reaches Victory Road's 40s and Route 22's 3s) */
+            if (townCount < 0) readTowns(fr);
+            int town = -1, fewest = 9;
+            for (int i = 0; i < townCount; i++) {
+                WorldRoute t;
+                if (towns[i].map == here || !frFlag(fr, towns[i].flag) || (i == b->flyBad && frFrames(fr) < b->flyBadUntil)) continue;
+                if (worldRoute(fr, towns[i].map, towns[i].x, towns[i].y, 8, ^bool(int map, int area) {
+                        return worldGrass(fr, map, area) && trainingGround(fr, map) && wildLevel(fr, map) * 3 >= lv * 2 && wildLevel(fr, map) <= lv + 5;
+                    }, &t) && t.doors < fewest) fewest = t.doors, town = i;
+            }
+            if (town >= 0) {
+                b->flyTo = town, b->flyAt = frFrames(fr);
+                because(b, "Grass at %s's level is a flight away", s.party[0].species);
+                return press(b, FR_START, 4, 12, "START");
+            }
         }
         if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) /* the story further than that (run 5: Viridian to Mr. Fuji's
                                                                              floor, by Rock Tunnel, is 30 doors) */
             found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) { return map == destination; }, &r);
+        if (found && train && b->mission == BOT_PLAY && r.map != here && r.doors >= 6 && s.overworld && !s.locked) { /* far: flown to */
+            Areas any = {0};
+            int t = flyTarget(b, fr, &s, here, r.map, NULL, &any);
+            if (t >= 0) {
+                b->flyTo = t, b->flyAt = frFrames(fr);
+                because(b, "Flying beats walking there");
+                return press(b, FR_START, 4, 12, "START");
+            }
+        }
         if (!found && hunt && !train && b->mission == BOT_PLAY) { /* nowhere to hunt from here (walled into Victory Road): on with
                                        the story, and hunting again in 10 game minutes (this ended run 6's game) */
             b->huntAfter = frFrames(fr) + 10 * 3600;

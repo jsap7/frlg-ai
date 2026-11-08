@@ -150,6 +150,10 @@ typedef struct {
     long readyAt;
     int ambush, ambushMap;               /* a trainer whose scene is up ahead (a rival by the road) that the party isn't ready
                                             for, and the map: its trigger tiles are walls until it is */
+    int tradeBox, tradeSlot, tradeSpecies, tradeLevel; /* a trade lending one from the PC: where, which (the game's id; 0 once
+                                            it's in the party), its level */
+    int flyBad;                          /* a town a flight to just failed, and till when it's not flown to */
+    long flyBadUntil;
     int16_t gone[4];                     /* legendaries found knocked out (back after the League again), how many */
     int goneCount;
     long quietUntil;                     /* after a stall: the side jobs rest till then */

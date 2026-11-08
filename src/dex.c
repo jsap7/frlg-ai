@@ -621,8 +621,11 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
             e->action = DEX_NEED, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
             snprintf(e->text, sizeof e->text, "%s %s", team && team[s] ? "for the team:" : "for a trade:", how);
-        } else if (best->ok && (!best->rare || !dexWild(best->how)) && !(post && best->need && open->ok)) { /* (a rare one's family:
-                                       from the one hunted, or by trade; after the Hall of Fame, not waiting on what isn't open) */
+        } else if (best->ok && (!best->rare || !dexWild(best->how)) && !(post && best->need && open->ok) &&
+                   !(post && open->ok && (best->how == DEX_RUN || best->how == DEX_VERSION || best->how == DEX_PRIZE))) { /* (a rare
+                                       one's family: from the one hunted, or by trade; after the Hall of Fame, not waiting on what
+                                       isn't open, nor on another run's trade or coins for what's in the wild here: four runs sat
+                                       in Pokémon Centers with the Safari Zone's Chansey, Kangaskhan and Tauros open) */
             e->action = best->need ? DEX_LATER : DEX_GET, e->how = best->how, e->map = best->map, e->from = best->from, e->percent = best->percent;
             e->script = best->script, e->param = best->param;
             describe(fr, x.t, s, best, how, sizeof how);
