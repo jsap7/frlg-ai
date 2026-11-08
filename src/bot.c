@@ -811,8 +811,9 @@ static int pickRow(Bot *b, int cursor, int target, const char *what) {
 }
 
 static bool stillStored(FR *fr, const TeamPick *p) {
-    FRStored st[64];
-    int n = frStored(fr, st, 64);
+    static _Thread_local FRStored st[420]; /* (every box: run 4's Spearow was its 70th, past a 64 this once read, and its PC opened
+                                              and shut for good) */
+    int n = frStored(fr, st, 420);
     for (int i = 0; i < n; i++)
         if (st[i].box == p->box && st[i].slot == p->boxSlot && st[i].speciesId == p->species) return true;
     return false;
@@ -828,7 +829,8 @@ static bool holdsMail(FR *fr, int slot) {
 }
 
 static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
-    const TeamPick *p = b->raising ? &b->raise : b->opening ? &b->opener : b->swapping ? &b->fetch : &b->pick;
+    const TeamPick *p = b->swapping ? &b->fetch : b->raising ? &b->raise : b->opening ? &b->opener : &b->pick; /* (a fetch first: run 4
+                                       took Spearow out for Farfetch'd's trade with a raise on, looked for the raise's, and closed the PC) */
     int members = 0; /* the party's count only catches up once the box screen closes */
     for (int i = 0; i < s->partyCount; i++) members += s->party[i].speciesId != 0;
     bool fetch = b->teamOp == TEAM_FETCH && p->partySlot < 0 && stillStored(fr, p), store = fetch && members == 6;
@@ -1195,8 +1197,8 @@ static int teach(Bot *b, FR *fr, const FRState *s, const char *item, const char 
         if (loss < least || (loss == least && mon->level > s->party[b->learner].level)) b->learner = i, b->forget = forget, least = loss;
     }
     if (b->learner < 0) {
-        FRStored st[64];
-        int n = frStored(fr, st, 64);
+        static _Thread_local FRStored st[420];
+        int n = frStored(fr, st, 420);
         for (int i = 0; i < n; i++) /* (any box: the PC turns them) */
             if (frCanLearnTM(fr, st[i].speciesId, tm)) {
                 b->pick = (TeamPick){true, -1, st[i].box, st[i].slot, st[i].speciesId, st[i].level, st[i].level, 0, ""};
