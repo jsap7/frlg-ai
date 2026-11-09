@@ -340,6 +340,7 @@ static uint32_t openNow(FR *fr) {
     if (frFlag(fr, 0x825) && has(fr, "HM06")) o |= N(ROCK_SMASH);
     for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++)
         if (has(fr, KEYS[i].item)) o |= 1u << KEYS[i].need;
+    if (o & N(RAINBOW_PASS)) o |= N(TRI_PASS); /* (Celio takes the Tri-Pass for it) */
     if (frFlag(fr, 0x2A6)) o |= N(TEA); /* (the guards drank it) */
     if (frFlag(fr, 0x82C)) o |= N(CHAMPION);
     static _Thread_local FR *caveFor;
