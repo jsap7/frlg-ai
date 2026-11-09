@@ -65,7 +65,7 @@ struct StatsWork {
     double fpsAt;
     uint64_t fpsFrames;
     bool resolved;      /* the ids below, looked up once */
-    int storyCount, storyItem[64], storyMove[64], hm[7], safariEntrance, prizeRoom, tradeRoom;
+    int storyCount, storyItem[128], storyMove[128], hm[7], safariEntrance, prizeRoom, tradeRoom;
     uint32_t safariBalls, player, itemInUse; /* itemInUse: gSpecialVar_ItemId, the item last used (a rod, for a bite) */
     int rods[3];
     int wantedMap, wantedHow, wantedOwned, wanted[24], wantedOdds[24], wantedCount; /* hunting: species wanted there */
@@ -179,7 +179,7 @@ static int mapEntry(StatsGame *g, int map) {
 static void resolve(StatsWork *w, FR *fr) {
     if (w->resolved) return;
     w->resolved = true;
-    w->storyCount = botStoryCount() < 64 ? botStoryCount() : 64;
+    w->storyCount = botStoryCount() < 128 ? botStoryCount() : 128;
     for (int k = 0; k < w->storyCount; k++) {
         int badge, var, value, flag;
         const char *move, *item;
@@ -223,7 +223,7 @@ static void readSnapshot(StatsWork *w, FR *fr, Snapshot *s) {
         int badge, var, value, flag;
         const char *move, *item;
         botStoryMark(k, &badge, &var, &value, &flag, &move, &item);
-        bool done = badge ? s->badges >> (badge - 1) & 1 : var ? frVar(fr, var) == value : flag ? frFlag(fr, flag) : move ? knowsMove(w, w->storyMove[k])
+        bool done = badge ? s->badges >> (badge - 1) & 1 : var ? frVar(fr, var) >= value : flag ? frFlag(fr, flag) : move ? knowsMove(w, w->storyMove[k])
                   : w->storyItem[k] > 0 && w->storyItem[k] < 400 && s->bag[w->storyItem[k]];
         s->story |= (uint64_t)done << k;
     }

@@ -2,7 +2,7 @@
 // the level cap every 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
 // where it got to. QUIET=1: only the badges and the end. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. TAKEN=party: as if the
 // fleet's other runs carried this party's every family. In place of in.state, "new": a new game from power-on as the
-// fleet boots one (SEED=n, NAME=RED); stops at a blackout.
+// fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there.
 #include "bot.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +28,8 @@ int main(int argc, char **argv) {
         }
     }
     if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS")); /* LESSONS=states/lessons.txt: what earlier games learned */
+    for (int i = 0; getenv("STORY") && i < botStoryCount(); i++) /* STORY="Sevii · Bill sails home": as if the steps before were done */
+        if (!strcmp(botStoryName(i), getenv("STORY"))) b.storyFrom = i;
     if (getenv("FLEET")) { /* FLEET=all: as if other runs had every species (fleet-aware catching) */
         static bool owned[DEX_SPECIES];
         for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;

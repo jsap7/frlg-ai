@@ -1090,7 +1090,8 @@ static int huntOdds(FR *fr, int map, int area, int *how) {
    item teaches; until then, once everything in reach is done, the bot goes to its map and talks to the first of its targets
    that's there (a person, or a sign-like thing such as Bill's computer). A gym's leader gets a fighter first (team.h),
    trained to the level it'd win at; levels: the lead's level to fall back on if no one can, by starter. */
-enum { STEP_TALK, STEP_GYM, STEP_TEACH, STEP_BOULDER, STEP_GO }; /* STEP_GO: just get there (what happens on arriving does the rest) */
+enum { STEP_TALK, STEP_GYM, STEP_TEACH, STEP_BOULDER, STEP_GO }; /* STEP_GO: just get there (what happens on arriving does the rest);
+                                                                    with targets, onto its trigger tiles (their scripts) */
 static const struct {
     int kind;
     const char *name, *map, *targets[4];
@@ -1194,8 +1195,21 @@ static const struct {
     {STEP_TALK, "Sevii · Bill sails to One Island", "CinnabarIsland_PokemonCenter_1F", {"_EventScript_Bill"}, 0, "TRI-PASS"},
     {STEP_TALK, "Kindle Road · HM06 at the spa", "OneIsland_KindleRoad_EmberSpa", {"_EventScript_RockSmashMan"}, 0, "HM06"},
     {STEP_TEACH, "Teach Rock Smash", NULL, {NULL}, 0, "HM06", "ROCK SMASH"},
+    /* Lostelle, before Bill sails home (the islands are joined only by the Seagallop: see seagallop). Two Island's Joyful Game
+       Corner, where walking in has her father ask for help (0x4079 at 1); Three Island's bikers, from their trigger tiles (the
+       boss's word, then YES and four battles in a row: 0x407B at 4); Lostelle in Berry Forest, over Bond Bridge (a wild Hypno,
+       then she's home: 0x4079 at 2); her father takes the Meteorite for a Moon Stone (0x4076 at 2); then Bill waits by One
+       Island Center's door, and stepping up to him sails to Cinnabar (0x4071 at 4; the Seagallop lists Vermilion from then). */
+    {STEP_GO, "Sevii · Two Island, Lostelle's lost", "TwoIsland_JoyfulGameCorner", {NULL}, 0, NULL, NULL, {0}, 0, 0, 0, 0, 0x4079, 1},
+    {STEP_GO, "Sevii · Three Island's bikers", "ThreeIsland", {"_EventScript_BikerBossIntroTrigger", "_EventScript_BattleBikersTrigger"},
+     0, NULL, NULL, {0}, 0, 0, 0, 0, 0x407B, 4},
+    {STEP_TALK, "Sevii · Berry Forest, Lostelle", "ThreeIsland_BerryForest", {"_EventScript_Lostelle"}, 0, NULL, NULL, {0}, 0, 0, 0, 0, 0x4079, 2},
+    {STEP_TALK, "Sevii · Lostelle's father, a Moon Stone", "TwoIsland_JoyfulGameCorner", {"_EventScript_LostellesDaddy"}, 0, NULL, NULL, {0},
+     0, 0, 0, 0, 0x4076, 2},
+    {STEP_GO, "Sevii · Bill sails home", "OneIsland_PokemonCenter_1F", {"_EventScript_LeaveOneIslandTrigger"}, 0, NULL, NULL, {0}, 0, 0, 0, 0, 0x4071, 4},
     /* Mt. Ember: its grass (Magmar) and the way up (Moltres) are past two boulders at its foot, (22,45) left three into the
-       pocket behind, then (17,46) left one. They're back where they were each time it's left: done when there, or once
+       pocket behind, then (17,46) left three. After Lostelle's errand (so a run can always sail home first; the Seagallop from
+       Vermilion brings it back). They're back where they were each time it's left: done when there, or once
        it's past them (see stepDone), or once both are caught. */
     {STEP_BOULDER, "Sevii · Mt. Ember, a boulder aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 9, 19, 45, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember, the other aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 10, 14, 46, 0, 1}, /* (three left:
@@ -1242,16 +1256,20 @@ static bool pastVictoryRoad(FR *fr, const FRState *s) {
     return worldRoute(fr, s->mapGroup << 8 | s->mapNum, s->x, s->y, 3, ^bool(int map, int area) { return map == (g << 8 | n); }, &r);
 }
 
+/* The Sevii steps, and the Seagallop: off in the fleet till they're trusted to bring a run home again (FR_SEVII=1 for tests) */
+static bool sevii(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("FR_SEVII") != NULL;
+    return on;
+}
+
 static _Thread_local bool rematching; /* a legendary knocked out: the League again, which brings it back (see decide) */
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
     if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
-    if (!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
-        (STORY[step].item && !strcmp(STORY[step].item, "HM06"))) {
-        static int on = -1; /* the Sevii steps: off in the fleet till Bill can bring a run home again (FR_SEVII=1 for tests) */
-        if (on < 0) on = getenv("FR_SEVII") != NULL;
-        if (!on) return true;
-    }
+    if ((!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
+         (STORY[step].item && !strcmp(STORY[step].item, "HM06"))) && !sevii())
+        return true;
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */
         return STORY[step].flag != 0x82C && frFlag(fr, STORY[step].flag);
@@ -1279,10 +1297,74 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
         return false;
     }
     if (STORY[step].badge) return s->badges >> (STORY[step].badge - 1) & 1;
-    if (STORY[step].var) return frVar(fr, STORY[step].var) == STORY[step].value;
+    if (STORY[step].var) return frVar(fr, STORY[step].var) >= STORY[step].value; /* (at least: a story's var goes on counting up) */
     if (STORY[step].flag) return frFlag(fr, STORY[step].flag);
     if (STORY[step].move) return knows(fr, s, STORY[step].move);
     return frHasItem(fr, frItemId(fr, STORY[step].item));
+}
+
+/* A story step's own trigger tile (a STEP_GO's, by its scripts' names or how they start), on the map `label`: which step's, or
+   -1. Its scene is stepped into on purpose: A through it, so YES to what it asks (the bikers' battles). */
+static int storyTrigger(FR *fr, const char *label, uint32_t script) {
+    const char *name = frSymName(fr, script);
+    size_t n = strlen(label);
+    if (!name || strncmp(name, label, n)) return -1;
+    for (int k = 0; k < STORY_COUNT; k++)
+        for (int t = 0; STORY[k].kind == STEP_GO && STORY[k].map && !strcmp(STORY[k].map, label) && t < 4 && STORY[k].targets[t]; t++)
+            if (!strncmp(name + n, STORY[k].targets[t], strlen(STORY[k].targets[t]))) return k;
+    return -1;
+}
+
+/* The Seagallop, between Vermilion and the Sevii Islands: not in the world (a sailor's list, not a door), so a place no walk
+   reaches may be a sail away. Its ports, the tile it sets you down on, and who asks where to (Vermilion's pier tiles ask too). */
+static const struct { const char *map, *sailor, *name; int x, y; } PORTS[4] = {
+    {"VermilionCity", "_EventScript_FerrySailor", "Vermilion", 23, 31}, {"OneIsland_Harbor", "_EventScript_Sailor", "One Island", 8, 5},
+    {"TwoIsland_Harbor", "_EventScript_Sailor", "Two Island", 8, 5}, {"ThreeIsland_Harbor", "_EventScript_Sailor", "Three Island", 8, 5}};
+
+/* The ports a port's sailor lists, in the game's order (EventScript_ChooseDestFromIsland's multichoices): Vermilion once Bill's
+   brought you home (0x4071 at 4), the other islands, then EXIT (-1); Vermilion's (once the S.S. Anne's sailed, 0x407E at 3),
+   the three islands. 0 for none: no Tri-Pass, or the Rainbow Pass's (0x4076 at 5), a list of seven in pages, not a multichoice. */
+static int ferryRows(FR *fr, int from, int rows[5]) {
+    int n = 0, pass = frVar(fr, 0x4076);
+    if (pass >= 5 || !frHasItem(fr, frItemId(fr, "TRI-PASS")) || (!from && (pass < 1 || frVar(fr, 0x407E) != 3))) return 0;
+    if (from && frVar(fr, 0x4071) >= 4) rows[n++] = 0;
+    for (int p = 1; p < 4; p++)
+        if (p != from) rows[n++] = p;
+    rows[n++] = -1;
+    return n;
+}
+
+/* A way by sea to `destination`, which no walk from here reaches: the nearest port with a sailing to one it can be walked to
+   from. Returns the port (r: the way there) and sets the row to choose (b->choiceRow, of b->sailRows) and where to (b->sailTo);
+   -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see the choice list in decide). Which ports walk there is
+   worked out once a game minute. */
+static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, WorldRoute *r) {
+    static _Thread_local struct { FR *fr; int destination; long at; int maps[4], goes; } c; /* goes: bit p, port p's landing walks there */
+    if (!sevii() || frFrames(fr) < b->ferryRest) return -1;
+    if (c.fr != fr || c.destination != destination || frFrames(fr) - c.at > 3600 || frFrames(fr) < c.at) {
+        c.fr = fr, c.destination = destination, c.at = frFrames(fr), c.goes = 0;
+        for (int p = 0, g, n; p < 4; p++) {
+            WorldRoute t;
+            c.maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
+            if (c.maps[p] >= 0 && worldRoute(fr, c.maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) { return map == destination; }, &t))
+                c.goes |= 1 << p;
+        }
+    }
+    int rows[4][5], count[4], sails = 0; /* sails: bit p, port p has a sailing there */
+    for (int p = 0; p < 4; p++) {
+        count[p] = c.maps[p] >= 0 ? ferryRows(fr, p, rows[p]) : 0;
+        for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c.goes >> rows[p][k] & 1) << p;
+    }
+    const int m0 = c.maps[0], m1 = c.maps[1], m2 = c.maps[2], m3 = c.maps[3], from = sails;
+    if (!sails || !worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
+            return (map == m0 && from & 1) || (map == m1 && from & 2) || (map == m2 && from & 4) || (map == m3 && from & 8);
+        }, r))
+        return -1;
+    int port = 0;
+    while (port < 3 && c.maps[port] != r->map) port++;
+    for (int k = 0; k < count[port]; k++)
+        if (rows[port][k] >= 0 && c.goes >> rows[port][k] & 1) return b->choiceRow = k, b->sailRows = count[port], b->sailTo = rows[port][k], port;
+    return -1;
 }
 
 /* In Seafoam with its boulders still to do (after the Hall of Fame, Articuno not caught): nothing else till they're down, since
@@ -2572,10 +2654,21 @@ static int decide(Bot *b, FR *fr) {
             return mu.cursor != slot ? press(b, mu.cursor < slot ? FR_DOWN : FR_UP, 4, 8, mu.cursor < slot ? "down" : "up") : press(b, FR_A, 4, 16, "A");
         }
     }
-    /* a script's list of choices, with one wanted (b->choiceRow: the Game Corner's coins and prizes): that row, once */
+    /* a script's list of choices, with one wanted (b->choiceRow: the Game Corner's coins and prizes, the Seagallop's ports): that
+       row, once */
     if (s.partyCount && b->choiceRow >= 0 && b->teamOp != TEAM_FETCH && frMenu(fr, &mu) && mu.menu == FR_MENU_CHOICE && !mu.battle) {
-        snprintf(b->goal, sizeof b->goal, "Choose row %d", b->choiceRow + 1);
-        if (mu.cursor == b->choiceRow) b->choiceRow = -1;
+        if (b->sailRows && mu.count != b->sailRows) /* not the Seagallop's list it worked out: EXIT, the last row, and no sailing
+                                                        for half an hour (rather than off to the wrong island) */
+            b->choiceRow = mu.count - 1, b->sailRows = 0, b->ferryRest = frFrames(fr) + 30 * 3600;
+        if (b->sailRows) snprintf(b->goal, sizeof b->goal, "Sail to %s", PORTS[b->sailTo].name);
+        else snprintf(b->goal, sizeof b->goal, "Choose row %d", b->choiceRow + 1);
+        if (mu.cursor == b->choiceRow && b->sailRows) { /* a sailing: four in 10 game minutes is going round (the Lostelle errand has
+                                                           three), and the ferry rests half an hour */
+            long first = b->sailAt[b->sailIx % 4];
+            b->sailAt[b->sailIx++ % 4] = frFrames(fr);
+            if (first && frFrames(fr) - first < 10 * 3600) b->ferryRest = frFrames(fr) + 30 * 3600;
+        }
+        if (mu.cursor == b->choiceRow) b->choiceRow = -1, b->sailRows = 0;
         return pickRow(b, mu.cursor, mu.cursor == -1 ? 0 : b->choiceRow < 0 ? mu.cursor : b->choiceRow, "this one");
     }
     /* the field's menus: START, the party screen, the PC, while sorting the team out (B out of them otherwise) */
@@ -2680,6 +2773,13 @@ static int decide(Bot *b, FR *fr) {
                 b->talking = frMoney(fr) >= 500;
                 break;
             }
+            if (storyTrigger(fr, frMapLabel(fr, here.group, here.num), here.coords[i].script) >= 0) { /* a story step's own scene (the
+                                       bikers', Bill's sail home), stepped into on purpose: A through it, YES to what it asks */
+                b->talking = true;
+                break;
+            }
+            if (b->sailRows && name && strstr(name, "VermilionCity_EventScript_CheckTicket")) break; /* Vermilion's pier, on the way to
+                                       the ferry: the Seagallop's list (the row it wants: see the choice list), not a wall */
             int key = (here.group << 8 | here.num) * FR_MAX_EVENTS + i, slot = 0; /* by the tile: a guard that turns you back fires
                                                                          the same one again; Route 23's let you on, each its own */
             while (slot < 7 && b->scenes[slot] && b->sceneMaps[slot] != key) slot++;
@@ -2766,6 +2866,7 @@ static int decide(Bot *b, FR *fr) {
     uint32_t sign = 0; /* talking to a sign-like event (it may cover several tiles) */
     int statueX = -1, statueY = -1; /* the Pokémon Mansion: a switch to press */
     int boulder = -1;               /* on a Strength puzzle's map: its STORY step */
+    int trigger = -1;               /* on the map of a STEP_GO with trigger tiles: its STORY step */
     FRExit leaving;   /* errands: the door or edge it's heading for */
     bool away = false; /* ...if any */
     if (!s.partyCount || b->mission == BOT_BEAT_RIVAL) { /* the opening (later missions meet the rival on their way out) */
@@ -2823,7 +2924,7 @@ static int decide(Bot *b, FR *fr) {
         b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
-        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1, b->choiceRow = -1;
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
@@ -3226,11 +3327,13 @@ static int decide(Bot *b, FR *fr) {
                 snprintf(text, sizeof text, "Take %s out of the PC", b->pick.name);
                 what = text;
                 because(b, "%s can learn %s", b->pick.name, STORY[step].move);
-            } else if (STORY[step].kind == STEP_GO) { /* there, and wait for it */
+            } else if (STORY[step].kind == STEP_GO) { /* there, and wait for it; or onto its trigger tiles (below) */
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
                 what = text;
-                because(b, "Everything's done: on to the last battle");
-                if (here == destination) return press(b, 0, 0, 20, "wait");
+                because(b, STORY[step].targets[0] ? "Its scene starts on stepping there" : STORY[step].flag == 0x82C ? "Everything's done: on to the last battle"
+                                                                                                                 : "Getting there moves the story on");
+                if (here == destination && STORY[step].targets[0]) trigger = step;
+                else if (here == destination) return press(b, 0, 0, 20, "wait");
             } else if (STORY[step].kind == STEP_BOULDER) { /* to the boulder; on its map, Strength and the pushes (below) */
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
                 what = text;
@@ -3488,6 +3591,38 @@ static int decide(Bot *b, FR *fr) {
         if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) /* the story further than that (run 5: Viridian to Mr. Fuji's
                                                                              floor, by Rock Tunnel, is 30 doors) */
             found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) { return map == destination; }, &r);
+        if (!found && !hunt && !kindOf && destination >= 0 && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
+                                       Kanto from one: by the Seagallop (its sailor, and the row: see the choice list) */
+            int port = seagallop(b, fr, here, s.x, s.y, destination, &r);
+            static _Thread_local char sail[96];
+            if (port >= 0) {
+                found = true, person = PORTS[port].sailor, destArea.count = 0;
+                snprintf(sail, sizeof sail, "Sail from %s to %s", PORTS[port].name, PORTS[b->sailTo].name);
+                what = sail;
+                because(b, "No walking there: the Seagallop sails to %s", PORTS[b->sailTo].name);
+                static _Thread_local long portFly; /* a long walk to the port (Vermilion, from the far side of Kanto): flown, if it can be.
+                                       Once in 10 game seconds, since this and the story's own (above) each look afresh for the other */
+                if (r.doors >= 5 && (frFrames(fr) - portFly > 600 || frFrames(fr) < portFly) && s.overworld && !s.locked) {
+                    Areas any = {0};
+                    int t = flyTarget(b, fr, &s, here, r.map, NULL, &any);
+                    portFly = frFrames(fr);
+                    if (t >= 0) {
+                        b->flyTo = t, b->flyAt = frFrames(fr);
+                        because(b, "Flying beats walking to the Seagallop");
+                        return press(b, FR_START, 4, 12, "START");
+                    }
+                }
+            } else if (sevii() && frFrames(fr) < b->ferryRest) { /* resting after a loop: at a Pokémon Center, waiting on purpose */
+                if (labelEndsWith(fr, here, "_PokemonCenter_1F")) {
+                    b->movedAt = b->progressAt = frFrames(fr);
+                    snprintf(b->goal, sizeof b->goal, "The Seagallop rests a while: waiting");
+                    because(b, "It sailed round in circles");
+                    return press(b, 0, 0, 20, "wait");
+                }
+                found = worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &r);
+                person = NULL, what = "The Seagallop rests a while: to a Pokémon Center to wait";
+            }
+        }
         if (found && train && b->mission == BOT_PLAY && r.map != here && r.doors >= 6 && s.overworld && !s.locked) { /* far: flown to */
             Areas any = {0};
             int t = flyTarget(b, fr, &s, here, r.map, NULL, &any);
@@ -3649,6 +3784,11 @@ static int decide(Bot *b, FR *fr) {
                 for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
                 kind = DOOR;
             }
+        } else if (trigger >= 0) { /* onto one of the step's trigger tiles that's live (its scene: A through, see storyTrigger) */
+            for (int i = 0; i < m.coordCount; i++)
+                if (m.coords[i].active && storyTrigger(fr, label, m.coords[i].script) == trigger && !blocked(&m, b, m.coords[i].x, m.coords[i].y))
+                    goal[m.coords[i].y * w + m.coords[i].x] = 1, kind = TRIGGER;
+            b->activity = BOT_STORY;
         } else if (statueX >= 0) { /* from below, facing it; A, and YES */
             kind = TALK, talkX = statueX, talkY = statueY;
             if (!blocked(&m, b, statueX, statueY + 1)) goal[(statueY + 1) * w + statueX] = 1;
