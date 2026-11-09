@@ -635,6 +635,32 @@ int frFishing(FR *fr) {
     return i < 0 ? -1 : (int16_t)frRead(fr, fr->tasks + 0x28 * i + 8, 2); /* tStep: its data[0] */
 }
 
+/* sSlotMachineState (a pointer, NULL when it's shut): the bet a u16 at 0xE, the reel being stopped at 6, the payout still
+   counting out at 0x50, and the main task's id a byte at 0x10. That task runs the game: MainTask_SlotsGameLoop's data[0]
+   is 0 for the bet (and A to spin), 3 for A to stop a reel; MainTask_ConfirmExitGame's 2 for its YES / NO. */
+int frSlots(FR *fr, FRSlots *s) {
+    static _Thread_local FR *at;
+    static _Thread_local uint32_t state, init, run, loop, quit, help, out;
+    if (at != fr)
+        at = fr, state = frSym(fr, "sSlotMachineState"), init = frSym(fr, "CB2_InitSlotMachine"), run = frSym(fr, "CB2_RunSlotMachine"),
+        loop = frSym(fr, "MainTask_SlotsGameLoop"), quit = frSym(fr, "MainTask_ConfirmExitGame"), help = frSym(fr, "MainTask_ShowHelp"),
+        out = frSym(fr, "MainTask_NoCoinsGameOver");
+    memset(s, 0, sizeof *s);
+    uint32_t callback2 = frRead(fr, fr->main + 4, 4) & ~1u, slots = state ? frRead(fr, state, 4) : 0;
+    if (!run || (callback2 != (run & ~1u) && callback2 != (init & ~1u))) return FR_SLOTS_NONE;
+    s->phase = FR_SLOTS_BUSY;
+    if (!inRAM(slots) || callback2 != (run & ~1u)) return s->phase;
+    s->bet = frRead(fr, slots + 0xE, 2), s->reel = frRead(fr, slots + 6, 2), s->payout = frRead(fr, slots + 0x50, 2);
+    uint32_t task = fr->tasks + 0x28 * (frRead(fr, slots + 0x10, 1) & 15), function = frRead(fr, task, 4) & ~1u;
+    int step = (int16_t)frRead(fr, task + 8, 2);
+    if (!frRead(fr, task + 4, 1)) return s->phase;
+    if (function == (loop & ~1u)) s->phase = step == 0 ? FR_SLOTS_BET : step == 3 ? FR_SLOTS_REEL : FR_SLOTS_BUSY;
+    else if (function == (quit & ~1u) && step == 2) s->phase = FR_SLOTS_QUIT, s->row = (int8_t)frRead(fr, fr->menu + 2, 1);
+    else if (function == (help & ~1u)) s->phase = FR_SLOTS_HELP;
+    else if (function == (out & ~1u)) s->phase = FR_SLOTS_OUT;
+    return s->phase;
+}
+
 int frFacing(FR *fr) { /* the player's object event: facingDirection is 0x18's low bits, 1 south, 2 north, 3 west, 4 east */
     int player = frRead(fr, fr->playerAvatar + 5, 1);
     return (frRead(fr, fr->objectEvents + 0x24 * player + 0x18, 1) & 15) - 1;

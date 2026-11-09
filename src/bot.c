@@ -2540,24 +2540,41 @@ static bool hiddenItem(FR *fr, int item, int *map, int *x, int *y) {
     return false;
 }
 
+static int porygonPrice(FR *fr) { /* in coins, from the Pokédex table (the Prize Room's list): 0 if it isn't there */
+    const DexTable *t = dexTable(fr);
+    for (int k = 0; k < t->count; k++)
+        if (t->sources[k].how == DEX_PRIZE && t->sources[k].species == 137) return t->sources[k].param;
+    return 0;
+}
+
+/* A sitting at the slot machine, for Porygon's last coins: since when (and last seen there), the most coins in it so far, and
+   no sitting till restUntil after one that ran out of time. Kept by run, like the ferry's (not in the Bot, which goes over the
+   wire as it is). From 9950, eight tries took 5 to 211 spins to 9999, 160 frames a spin: 4 game minutes or so, 10 at most. */
+static _Thread_local struct { FR *fr; long since, seen, restUntil; int best; } sitting;
+enum { SLOTS_SITTING = 15 * 3600, SLOTS_REST = 30 * 3600 };
+static const char *SLOT_MACHINE = "_EventScript_SlotMachine7"; /* one by the clerk, with no one sitting at it (they're all
+                                       alike: which of six machines a play is, GetRandomSlotMachineId picks each time) */
+
 /* Porygon, which no run has: the Game Corner's prize (9999 coins in FireRed, 6500 in LeafGreen). The Coin Case from the man
    in Celadon's restaurant, coins from the clerk 500 at a time (¥10,000), then the Prize Room. Only with the money for all of
-   it, and the fleet without one (it's lent from there). Sets where it's going and the row to choose. */
+   it, and the fleet without one (it's lent from there). FireRed's last 49 are won at the slots (see slots). Sets where it's
+   going and the row to choose. */
 static bool porygonJob(Bot *b, FR *fr, const FRState *s, int here) {
     if (frOwned(fr, 137) || dexFleetHas(137) || !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame) */
-    const DexTable *t = dexTable(fr);
-    int price = 0, g, n;
-    for (int k = 0; k < t->count && !price; k++)
-        if (t->sources[k].how == DEX_PRIZE && t->sources[k].species == 137) price = t->sources[k].param;
+    int price = porygonPrice(fr), g, n;
     int coins = frCoins(fr), packs = coins >= price ? 0 : (price - coins + 499) / 500;
     bool fifty = packs && (price - coins < 500 || 9999 - coins < 500); /* the last few, or the Coin Case nearly full (it holds 9999,
                                        and the clerk won't sell past that: run 3, at 9500, asked for 500 over and over) */
-    if (packs && 9999 - coins < 50) return false; /* FireRed's 9999: past 9950 only the slots get there (not played yet) */
-    if (!price || (packs && frMoney(fr) < (fifty ? 4000 : 13000))) return false; /* (coins kept: a pack at a time, as the money comes) */
+    bool slots = packs && 9999 - coins < 50; /* FireRed's 9999: past 9950 the clerk has nothing to sell, and the slots win the rest */
+    if (slots && sitting.fr == fr && frFrames(fr) < sitting.restUntil) return false; /* (a sitting ran out of time: later) */
+    if (!price || (packs && !slots && frMoney(fr) < (fifty ? 4000 : 13000))) return false; /* (coins kept: a pack at a time, as the money comes) */
     b->cornerPrice = price, b->choiceRow = -1;
     if (!frHasItem(fr, frItemId(fr, "COIN CASE"))) {
         if (!frFindMap(fr, "CeladonCity_Restaurant", &g, &n)) return false;
         b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinCaseMan", b->cornerWhat = "Get the Coin Case in Celadon";
+    } else if (slots) { /* sat at one, A, YES: then slots (below) plays */
+        if (!frFindMap(fr, "CeladonCity_GameCorner", &g, &n)) return false;
+        b->cornerMap = g << 8 | n, b->cornerPerson = SLOT_MACHINE, b->cornerWhat = "Play the slots for the last coins";
     } else if (packs) {
         if (!frFindMap(fr, "CeladonCity_GameCorner", &g, &n)) return false;
         b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinsClerk";
@@ -2572,6 +2589,37 @@ static bool porygonJob(Bot *b, FR *fr, const FRState *s, int here) {
     int to = b->cornerMap;
     if (here != to && !worldRoute(fr, here, s->x, s->y, 48, ^bool(int map, int area) { return map == to; }, &r)) return b->choiceRow = -1, false;
     return true;
+}
+
+/* At the slot machine (see frSlots), sat at for Porygon's last coins (porygonJob): three coins a spin, A to stop each reel, till
+   the coins come to the price (the Coin Case's 9999 tops them off); then B, and YES to quitting. A sitting gets SLOTS_SITTING,
+   then it gets up and the slots rest SLOTS_REST. Sat there not wanting Porygon now (a restart, the fleet got one), straight up. */
+static int slots(Bot *b, FR *fr, const FRSlots *sl) {
+    long now = frFrames(fr);
+    int price = porygonPrice(fr), coins = frCoins(fr);
+    if (sitting.fr != fr || now - sitting.seen > 600 || now < sitting.seen) sitting.fr = fr, sitting.since = now, sitting.best = coins; /* (a new one) */
+    sitting.seen = now;
+    if (coins > sitting.best) sitting.best = coins, b->progressAt = now; /* (more than it's had this sitting: getting somewhere, for
+                                       decide's 10 minutes without progress) */
+    bool play = price && coins < price && !frOwned(fr, 137) && !dexFleetHas(137) && now >= b->quietUntil;
+    if (play && now - sitting.since > SLOTS_SITTING) play = false, sitting.restUntil = now + SLOTS_REST;
+    b->activity = BOT_STORY;
+    b->talking = false; /* (its "Want to play?" is behind it: back on the field, a stray A that asks again gets NO) */
+    snprintf(b->goal, sizeof b->goal, play ? "Slots for Porygon: %d coins of %d" : "Done at the slots: %d coins of %d", coins, price);
+    if (play) because(b, "The clerk sells no more past 9950 coins (the Coin Case holds 9999)");
+    switch (sl->phase) {
+    case FR_SLOTS_BET: /* three coins, which spins (one lights only the middle line of five: in tests, a coin a spin paid back 80-90%
+                          of them, three paid out half again what went in; R, the game's bet-three, did nothing) */
+        if (!play) return press(b, FR_B, 3, 8, "B: quit");
+        return sl->bet < 3 && coins > 0 ? press(b, FR_DOWN, 3, 5, "down: a coin in") : press(b, FR_A, 3, 5, "A: spin");
+    case FR_SLOTS_REEL: return press(b, FR_A, 3, 5, "A: stop the reel");
+    case FR_SLOTS_QUIT: /* "Quit playing?": YES (the top row) to leave, NO to play on (a B it didn't mean) */
+        if (play) return press(b, FR_B, 3, 8, "NO");
+        return sl->row ? press(b, FR_UP, 3, 5, "up") : press(b, FR_A, 3, 8, "YES");
+    case FR_SLOTS_HELP: return press(b, FR_LEFT, 3, 8, "left: close the help"); /* (only LEFT does) */
+    case FR_SLOTS_OUT: return press(b, FR_A, 3, 8, "A");
+    default: return press(b, 0, 0, 4, "wait"); /* the reels stopping, a win counting out, the screen fading */
+    }
 }
 
 /* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
@@ -2865,6 +2913,8 @@ static int decide(Bot *b, FR *fr) {
         because(b, "Two minutes on one tile");
         return press(b, 0, 0, 20, "wait");
     }
+    FRSlots sl;
+    if (s.partyCount && frSlots(fr, &sl)) return slots(b, fr, &sl); /* (B, as for a screen it doesn't know, would ask to quit) */
     FRMenu mu;
     if (b->healing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return healMenus(b, fr, &s, &mu);
     if (b->teaching && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) {
@@ -3452,7 +3502,8 @@ static int decide(Bot *b, FR *fr) {
             destination = b->cornerMap, person = b->cornerPerson, depth = 48, what = b->cornerWhat;
             destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person);
             b->activity = BOT_STORY;
-            because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
+            if (b->cornerPerson == SLOT_MACHINE) because(b, "Porygon (%d coins of %d): the clerk sells no more past 9950", frCoins(fr), b->cornerPrice);
+            else because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
                    (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) {
                        int hm, hx, hy; /* (the store, or where one's hidden) */

@@ -180,6 +180,15 @@ int frShop(FR *fr, FRShop *shop); /* the phase */
    as traced: nothing ever got away); otherwise 14 and 15 put the rod away, A closing the message. */
 enum { FR_FISH_DOTS = 4, FR_FISH_HOOKED = 9 };
 int frFishing(FR *fr);
+/* The Game Corner's slot machine, while it's up: what it's waiting for. FR_SLOTS_BET: a bet (DOWN puts in a coin; the third
+   spins by itself), or A to spin (bet: coins in already), or B to quit; FR_SLOTS_REEL: A stops a reel (reel: which, 0-2, left
+   to right); FR_SLOTS_QUIT: "Quit playing?" YES / NO (row: its cursor, 0 YES; YES hands back the bet); FR_SLOTS_HELP: the help
+   screen (RIGHT opens it), which only LEFT closes; FR_SLOTS_OUT: out of coins, any key leaves. FR_SLOTS_BUSY is anything
+   else: the screen fading, reels starting or stopping, a win counting out (payout: what's left of it). Each play is one of
+   six machines by chance (GetRandomSlotMachineId), whichever it's sat at. R, the game's bet-three, did nothing in tests. */
+enum { FR_SLOTS_NONE, FR_SLOTS_BUSY, FR_SLOTS_BET, FR_SLOTS_REEL, FR_SLOTS_QUIT, FR_SLOTS_HELP, FR_SLOTS_OUT };
+typedef struct { int phase, bet, reel, row, payout; } FRSlots;
+int frSlots(FR *fr, FRSlots *out);
 /* The way the player faces, as the bot's directions (0 south, 1 north, 2 west, 3 east): a rod used facing land only says
    "This isn't the time to use that!" */
 int frFacing(FR *fr);
