@@ -1117,7 +1117,14 @@ static const struct {
        pocket behind, then (17,46) left one. They're back where they were each time it's left: done when there, or once
        it's past them (see stepDone), or once both are caught. */
     {STEP_BOULDER, "Sevii · Mt. Ember, a boulder aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 9, 19, 45, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember, the other aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 10, 16, 46, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember, the other aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 10, 14, 46, 0, 1}, /* (three left:
+                                       fewer leave the boulder in the only way north, or it standing where the boulder was) */
+    /* The summit: (10,12)'s up, (9,12)'s left, (8,11)'s left, (8,10)'s up then right twice, and (9,8) leads up to Moltres at
+       (9,6). Each done when there, or once Moltres is gone (its flag, 0x52). */
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, a boulder up", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 2, 10, 11, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 3, 8, 12, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 4, 7, 11, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 5, 10, 9, 0, 1},
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1181,9 +1188,9 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             int g, n;
             bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
             if (frOwned(fr, 146) && (frOwned(fr, 126) || !leafGreen)) return true;
-            if (!strncmp(here, "MtEmber_Summit", 14)) return true;
-            if (!strcmp(here, "MtEmber_Exterior") && frFindMap(fr, "MtEmber_Exterior", &g, &n) &&
-                worldArea(fr, g << 8 | n, s->x, s->y, true) == worldArea(fr, g << 8 | n, 14, 25, true)) return true;
+            if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (not by the planner's area on the outside: the tile by the boulder
+                                       is that area, the boulder still in the way, and it called the second done a push early) */
+            (void)g, (void)n;
         }
         if (strcmp(frMapLabel(fr, s->mapGroup, s->mapNum), STORY[step].map) || !frMap(fr, &at)) return false;
         for (int i = 0; i < at.liveCount; i++)
