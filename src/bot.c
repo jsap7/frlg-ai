@@ -2821,7 +2821,9 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         int map = g->map;
         if (here == map || worldRoute(fr, here, s->x, s->y, 8, ^bool(int m, int area) { return m == map; }, &r)) b->getNational = g->species, b->getGift = i;
     }
-    for (int n = 1; n <= DEX_KANTO && !b->getNational; n++) {
+    int nearest = 1000, gifted = b->getNational; /* the nearest errand, not the lowest number (run 3, in Cerulean Cave for Mewtwo,
+                                       turned round for Zapdos, #145, and back, over and over) */
+    for (int n = 1; n <= DEX_KANTO && !gifted; n++) {
         const DexEntry *e = &p->e[n];
         bool post = frFlag(fr, 0x82C); /* a one-off battle (the birds, Mewtwo): after the Hall of Fame, with a team for it */
         if (e->action != DEX_GET || !e->script || e->map < 0 || skipped(b, fr, e->script) ||
@@ -2856,7 +2858,11 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         int map = e->how == DEX_FOSSIL && !frHasItem(fr, e->param) && b->fossilGiven != n && amberMap(fr, e->param) >= 0 ? amberMap(fr, e->param) : e->map,
             reach = depth + (n == b->getWas ? 8 : 0); /* (further for the one it's on: run 4 went into Cinnabar's Center for
                                        Slowbro, one door further from the trade, gave it up, went out, and took it up again, for an hour) */
-        if (has && (here == map || worldRoute(fr, here, s->x, s->y, reach, ^bool(int m, int area) { return m == map; }, &r))) b->getNational = n;
+        if (has && (here == map || worldRoute(fr, here, s->x, s->y, reach, ^bool(int m, int area) { return m == map; }, &r))) {
+            int doors = here == map ? 0 : r.doors;
+            if (n == b->getWas) doors -= 2; /* (the one it's on, a little ahead: not swapped for one as near) */
+            if (doors < nearest) nearest = doors, b->getNational = n;
+        }
     }
     DexEntry gotEntry = b->getNational ? errandEntry(b, fr) : (DexEntry){0};
     const DexEntry *got = b->getNational ? &gotEntry : NULL;
@@ -2966,8 +2972,16 @@ static int decide(Bot *b, FR *fr) {
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (progress != b->progress || !s.partyCount || b->tradeReady) b->progress = progress, b->progressAt = frFrames(fr);
     b->tradeReady = false; /* (until it's seen to be there, below) */
+    /* Stalls back to back, before the Hall of Fame: the plans aren't getting out of it (run 4 went in and out of Rock Tunnel
+       between Erika and training a Lv 7 Magikarp for the couple inside, for hours), so straight on with the story for 15 game
+       minutes, into its fights, as a test's rush does (a loss is a lesson then; after the Hall of Fame, never) */
+    static _Thread_local struct { const Bot *b; int streak; long last, until; } stall;
+    if (stall.b != b) stall.b = b, stall.streak = 0, stall.until = 0;
+    if (stall.until && (frFrames(fr) >= stall.until || frFrames(fr) < stall.last || frFlag(fr, 0x82C))) b->rush = false, stall.until = 0;
     if (frFrames(fr) - b->progressAt > 10 * 3600) { /* moving, maybe, but getting nowhere (two goals trading places, a
                                                        loop through doors): count it, and start its plans over */
+        stall.streak = frFrames(fr) - stall.last < 25 * 3600 && frFrames(fr) >= stall.last ? stall.streak + 1 : 1, stall.last = frFrames(fr);
+        if (stall.streak >= 2 && !frFlag(fr, 0x82C) && !b->rush) b->rush = true, stall.until = frFrames(fr) + 15 * 3600, b->ambush = 0;
         b->stuck++, b->progressAt = b->movedAt = frFrames(fr), b->repairs++;
         snprintf(b->stuckWhy, sizeof b->stuckWhy, "No progress in 10 minutes: %s", b->goal);
         b->quietUntil = frFrames(fr) + 30 * 3600; /* whatever two jobs were trading places, the side ones (raising, stones,

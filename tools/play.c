@@ -27,6 +27,7 @@ int main(int argc, char **argv) {
             if (fam > 0 && fam < 387) b.taken[fam >> 3] |= 1 << (fam & 7);
         }
     }
+    b.rush = getenv("RUSH") != NULL; /* RUSH=1: straight on with the story, leaving what's in reach */
     if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS")); /* LESSONS=states/lessons.txt: what earlier games learned */
     for (int i = 0; getenv("STORY") && i < botStoryCount(); i++) /* STORY="Sevii · Bill sails home": as if the steps before were done */
         if (!strcmp(botStoryName(i), getenv("STORY"))) b.storyFrom = i;
