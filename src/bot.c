@@ -3689,6 +3689,17 @@ static int decide(Bot *b, FR *fr) {
                 snprintf(b->goal, sizeof b->goal, "%s: no way there from here, later", what);
                 return press(b, 0, 0, 20, "wait");
             }
+            int inside = frMapType(fr, here >> 8, here & 255); /* (indoors with a flyer: out, to fly there; runs 1 and 6 waited in the
+                                       Plateau's Center for Bill in Cinnabar, Fly only working outdoors) */
+            bool flyOut = flyer(fr, &s) >= 0 && inside != 1 && inside != 2 && inside != 3 && inside != 6;
+            if (flyOut && worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
+                    int t = frMapType(fr, map >> 8, map & 255);
+                    return t == 1 || t == 2 || t == 3 || t == 6;
+                }, &out)) { /* (outside: from there it flies, see flyTarget) */
+                static _Thread_local char outside[96];
+                snprintf(outside, sizeof outside, "%s: outside first, to fly", what);
+                what = outside, r = out, found = true, hunt = pc = false, person = NULL, kindOf = NULL, b->object = 0;
+            } else {
             if (b->repairs < 2 && worldRoute(fr, here, s.x, s.y, 1, ^bool(int map, int area) { return map != here; }, &out)) {
                 snprintf(b->goal, sizeof b->goal, "%s (no way there from here)", what);
                 return press(b, 0, 0, 20, "wait");
@@ -3698,6 +3709,7 @@ static int decide(Bot *b, FR *fr) {
             what = escape, hunt = pc = false, person = NULL, b->object = 0, r.map = here;
             for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
             kind = DOOR;
+            }
         }
         int dg, dn, dx, dy; /* an elevator set to the wrong floor: the panel first */
         bool panel = r.doors && !r.hop.edge && r.hop.group < 0 && worldElevator(fr, here) && frDynamicWarp(fr, &dg, &dn, &dx, &dy) && (dg << 8 | dn) != r.hopMap;
