@@ -645,7 +645,10 @@ static int battle(Bot *b, FR *fr) {
         if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
         return press(b, FR_B, 4, 8, "B");
     }
-    if (wanted && (bt.once || me->hp * 100 >= me->maxHp * b->runAt)) { /* (hurt, in a once-only battle: straight to the balls) */
+    /* Helpless (it can't even weaken one: run 4's Lv 7 Magikarp, in training, led into Rock Tunnel's hunt, threw balls at full HP
+       and fainted, sharing no EXP): someone else out first (below, as for one outmatched), then the catch */
+    bool helpless = wanted && !bt.once && !shiny && !b->switched && me->hp > 0 && foe->hp > 0 && bestScore * 8 < foe->hp;
+    if (wanted && !helpless && (bt.once || me->hp * 100 >= me->maxHp * b->runAt)) { /* (hurt, in a once-only battle: straight to the balls) */
         /* Weaken it with the strongest move whose best roll (the average is 0.925 of that) still leaves it standing;
            throw once it's down to a third (the ball's odds climb as its HP drops), or if any hit might knock it out. */
         int weaken = -1, tick = foe->status & 0x98 ? foe->maxHp / 8 + 1 : 0; /* poisoned or burned, it loses an eighth a turn: kept above
@@ -768,7 +771,7 @@ static int battle(Bot *b, FR *fr) {
     /* In the wild, outmatched (one in training, or a bad matchup): bring in someone who'd win quickly; they share the EXP.
        Out of its depth means it can't knock the foe out in 3 turns. Once per battle. */
     bool outmatched = bestScore * 3 < foe->hp;
-    if (!wanted && !bt.trainer && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
+    if ((!wanted || helpless) && !bt.trainer && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
         FRState s;
         frState(fr, &s);
         b->switchTo = bench(fr, &s, &bt, !attackPP, b->cap); /* nothing to hit with (a Metapod being raised): whoever's best */
@@ -3668,7 +3671,8 @@ static int decide(Bot *b, FR *fr) {
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
             WorldRoute mart;
-            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && frMoney(fr) >= 1200 && (!ballsHeld(b, fr) || (here != e->map &&
+            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && frMoney(fr) >= 1200 && (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) &&
+                (!ballsHeld(b, fr) || (here != e->map &&
                 worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)))) { /* (whatever
                                        balls the money buys; not once it's there, nor with no Mart a walk away, if it has some: run 5
                                        solved Mt. Ember's summit, went for balls, found no way, and left, which put the boulders back) */ /* one chance: balls to spare first (Ultra
@@ -3800,7 +3804,11 @@ static int decide(Bot *b, FR *fr) {
                 destArea = targetArea(fr, destination, STORY[step].map, person);
                 snprintf(who, sizeof who, "%s%s", STORY[step].map, person);
                 int level, wild = frScriptWild(fr, frSym(fr, who), &level);
-                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsHeld(b, fr) < 15 && frMoney(fr) >= 1200) {
+                WorldRoute mart;
+                bool sure = frNational(fr, wild) == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")); /* (Mewtwo: the Master Ball, kept for it) */
+                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsHeld(b, fr) < 15 && frMoney(fr) >= 1200 && !sure && frFrames(fr) >= b->quietUntil &&
+                    worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)) { /* (with no
+                                       Mart a walk away, on with what it has: run 3, on One Island, waited for one for Mewtwo for hours) */
                     /* a battle there's no second go at (Snorlax): plenty of balls first */
                     char name[16];
                     frSpeciesName(fr, wild, name);
