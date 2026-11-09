@@ -2480,6 +2480,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         text(@"not kept", nf, TEXT2, 0, 1397, mid - lineOf(nf) / 2, 2);
     }
     CGFloat y = [self drawTotals:24 + 2 + 28 + inner + 20] + 20;
+    y = [self drawShinies:y] + 20;
     y = [self drawRace:y] + 20;
     y = [self drawArchive:y] + 20;
     CGFloat left = [self drawRecords:24 y:y w:795.2], right = [self drawVersus:839.2 y:y w:576.8];
@@ -2488,6 +2489,39 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     left = [self drawLuck:24 y:y w:686], right = [self drawHead:730 y:y w:686];
     y = fmax(left, right) + 20;
     return [self drawNumbers:y];
+}
+
+/* Every shiny the games playing now have met, in its shiny colors: who met it, where, and whether it was caught (dim: it
+   got away). None, no panel. */
+- (CGFloat)drawShinies:(CGFloat)top {
+    typedef struct { int run, species, map; BOOL caught; } Shiny;
+    Shiny shown[FLEET_MAX * STATS_SHINIES], *all = shown; /* (a block can't take an array) */
+    int found = 0;
+    for (int i = 0; i < count; i++)
+        for (int k = 0; haveGame[i] && k < MIN(games[i]->shinyCount, STATS_SHINIES); k++)
+            shown[found++] = (Shiny){i, games[i]->shinies[k].species, games[i]->shinies[k].map, games[i]->shinies[k].caught};
+    if (!found) return top - 20;
+    return [self panelAt:24 y:top width:1392 content:^CGFloat(CGFloat x, CGFloat y, CGFloat w) {
+        int caught = 0;
+        for (int k = 0; k < found; k++) caught += all[k].caught;
+        y += sectionHead(@"SHINY CASE", [NSString stringWithFormat:@"%d met by the games playing now · %d caught · 1 in 8,192 each", found, caught], sans(13, 400), x, y, w) + 14;
+        NSFont *nf = pixel(13), *sf = sans(12, 400);
+        CGFloat gap = 12, cw = 200, ch = 8 + 128 + 6 + lineOf(nf) + 4 + lineOf(sf) * 2 + 10;
+        int across = MAX(1, (int)((w + gap) / (cw + gap)));
+        for (int k = 0; k < found; k++) {
+            CGFloat cx = x + (k % across) * (cw + gap), cy = y + (k / across) * (ch + gap);
+            box(TL(cx, cy, cw, ch), GOLD_BG, all[k].caught ? 1 : 0.5, all[k].caught ? GOLD : LINE, 1, 12);
+            drawIcon([self front:all[k].species shiny:YES white:NO], TL(cx + cw / 2 - 64, cy + 8, 128, 128), all[k].caught ? 1 : 0.35);
+            char sn[16] = "";
+            frSpeciesName(self.rom, all[k].species, sn);
+            CGFloat ty = cy + 8 + 128 + 6;
+            text(@(sn), nf, all[k].caught ? GOLD : TEXT3, 1.5, cx + cw / 2, ty, 1);
+            ty += lineOf(nf) + 4;
+            text([NSString stringWithFormat:@"Run %02d · %@", all[k].run + 1, all[k].caught ? @"caught" : @"got away"], sf, TEXT2, 0, cx + cw / 2, ty, 1);
+            text(fit([self place:all[k].map], sf, 0, cw - 16), sf, TEXT3, 0, cx + cw / 2, ty + lineOf(sf), 1);
+        }
+        return y + (found + across - 1) / across * (ch + gap) - gap;
+    }];
 }
 
 /* The fleet's totals, nine tiles across. */

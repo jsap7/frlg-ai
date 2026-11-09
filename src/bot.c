@@ -1411,12 +1411,17 @@ static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, Wo
         for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c.goes >> rows[p][k] & 1) << p;
     }
     const int from = sails;
-    if (!sails || !worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
+    if (!sails) return -1;
+    if (!worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
             for (int p = 0; p < 8; p++)
                 if (map == c.maps[p] && from >> p & 1) return true;
             return false;
-        }, r))
+        }, r)) { /* a sailing there, but no walk to its port from here (the Indigo Plateau, Victory Road's boulders as the ROM has
+                    them): -2, and the port in r->map, to fly to (run 1 stood outside the Plateau wanting Mt. Ember) */
+        for (int p = 0; p < 8; p++)
+            if (from >> p & 1) return r->map = c.maps[p], -2;
         return -1;
+    }
     int port = 0;
     while (port < 7 && c.maps[port] != r->map) port++;
     bool paged = frVar(fr, 0x4076) >= 5;
@@ -2393,15 +2398,19 @@ static bool porygonJob(Bot *b, FR *fr, const FRState *s, int here) {
     for (int k = 0; k < t->count && !price; k++)
         if (t->sources[k].how == DEX_PRIZE && t->sources[k].species == 137) price = t->sources[k].param;
     int coins = frCoins(fr), packs = coins >= price ? 0 : (price - coins + 499) / 500;
-    if (!price || (packs && frMoney(fr) < 13000)) return false; /* (coins kept: a pack at a time, as the money comes) */
+    bool fifty = packs && (price - coins < 500 || 9999 - coins < 500); /* the last few, or the Coin Case nearly full (it holds 9999,
+                                       and the clerk won't sell past that: run 3, at 9500, asked for 500 over and over) */
+    if (packs && 9999 - coins < 50) return false; /* FireRed's 9999: past 9950 only the slots get there (not played yet) */
+    if (!price || (packs && frMoney(fr) < (fifty ? 4000 : 13000))) return false; /* (coins kept: a pack at a time, as the money comes) */
     b->cornerPrice = price, b->choiceRow = -1;
     if (!frHasItem(fr, frItemId(fr, "COIN CASE"))) {
         if (!frFindMap(fr, "CeladonCity_Restaurant", &g, &n)) return false;
         b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinCaseMan", b->cornerWhat = "Get the Coin Case in Celadon";
     } else if (packs) {
         if (!frFindMap(fr, "CeladonCity_GameCorner", &g, &n)) return false;
-        b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinsClerk", b->cornerWhat = "Buy 500 coins at the Game Corner";
-        b->choiceRow = 1; /* (the clerk's list: 50 coins, 500 coins, no) */
+        b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_CoinsClerk";
+        b->cornerWhat = fifty ? "Buy 50 coins at the Game Corner" : "Buy 500 coins at the Game Corner";
+        b->choiceRow = fifty ? 0 : 1; /* (the clerk's list: 50 coins, 500 coins, no) */
     } else {
         if (!frFindMap(fr, "CeladonCity_GameCorner_PrizeRoom", &g, &n)) return false;
         b->cornerMap = g << 8 | n, b->cornerPerson = "_EventScript_PrizeClerkMons", b->cornerWhat = "Trade coins for PORYGON";
@@ -3725,6 +3734,15 @@ static int decide(Bot *b, FR *fr) {
                         because(b, "Flying beats walking to the Seagallop");
                         return press(b, FR_START, 4, 12, "START");
                     }
+                }
+            } else if (port == -2 && s.overworld && !s.locked) { /* no walk to the port: flown to it, if it can be (else, below:
+                                       outside first, to fly) */
+                Areas any = {0};
+                int t = flyTarget(b, fr, &s, here, r.map, NULL, &any);
+                if (t >= 0) {
+                    b->flyTo = t, b->flyAt = frFrames(fr);
+                    because(b, "No walking to the Seagallop from here: flying");
+                    return press(b, FR_START, 4, 12, "START");
                 }
             } else if (sevii() && frFrames(fr) < b->ferryRest) { /* resting after a loop: at a Pokémon Center, waiting on purpose */
                 if (labelEndsWith(fr, here, "_PokemonCenter_1F")) {
