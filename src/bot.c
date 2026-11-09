@@ -2433,19 +2433,27 @@ static bool skipped(const Bot *b, FR *fr, uint32_t script) {
 }
 
 /* The nearest item ball or trainer of a kind still to do, and the way there. */
+/* An item ball whose bag pocket is full (42 kinds in Items), with none of it there to add to: "no more room", and the ball
+   stays (run 3 picked up Cerulean Cave's Nugget over and over) */
+static bool noRoom(FR *fr, const FrontierItem *it) {
+    if (it->kind != FRONTIER_ITEM) return false;
+    int item = frItemId(fr, it->name), pocket = item > 0 ? frItemPocket(fr, item) - 1 : -1;
+    return pocket >= 0 && pocket < 5 && frBagSlot(fr, pocket, item) < 0 && frBagSlot(fr, pocket, 0) < 0;
+}
+
 static const FrontierItem *nearestTodo(Bot *b, FR *fr, int here, int x, int y, int kind, WorldRoute *r) {
     Frontier *t = &b->todo;
     for (int i = 0; i < t->count && b->sticky; i++) { /* the one it set out for, while there's still a way: two equally far
                                                         would otherwise trade places as it walks */
         const FrontierItem *it = &t->items[i];
-        if (it->script != b->sticky || it->kind != kind || it->done || skipped(b, fr, it->script)) continue;
+        if (it->script != b->sticky || it->kind != kind || it->done || skipped(b, fr, it->script) || noRoom(fr, it)) continue;
         int area = worldArea(fr, it->map, it->x, it->y, true);
         if (worldRoute(fr, here, x, y, 8, ^bool(int map, int a) { return map == it->map && a == area; }, r)) return it;
     }
     if (!worldRoute(fr, here, x, y, 8, ^bool(int map, int area) { /* past the scan's 5: what it kept from earlier scans */
             for (int i = 0; i < t->count; i++) {
                 const FrontierItem *it = &t->items[i];
-                if (it->kind == kind && !it->done && it->map == map && !skipped(b, fr, it->script) && worldArea(fr, map, it->x, it->y, true) == area) return true;
+                if (it->kind == kind && !it->done && it->map == map && !skipped(b, fr, it->script) && !noRoom(fr, it) && worldArea(fr, map, it->x, it->y, true) == area) return true;
             }
             return false;
         }, r))
@@ -2453,7 +2461,7 @@ static const FrontierItem *nearestTodo(Bot *b, FR *fr, int here, int x, int y, i
     const FrontierItem *best = NULL;
     for (int i = 0; i < t->count; i++) {
         const FrontierItem *it = &t->items[i];
-        if (it->kind != kind || it->done || it->map != r->map || skipped(b, fr, it->script) || worldArea(fr, r->map, it->x, it->y, true) != r->area) continue;
+        if (it->kind != kind || it->done || it->map != r->map || skipped(b, fr, it->script) || noRoom(fr, it) || worldArea(fr, r->map, it->x, it->y, true) != r->area) continue;
         if (!best || (r->map == here && abs(it->x - x) + abs(it->y - y) < abs(best->x - x) + abs(best->y - y))) best = it;
     }
     if (best) b->sticky = best->script;
