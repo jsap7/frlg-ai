@@ -696,7 +696,8 @@ static int battle(Bot *b, FR *fr) {
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
     bool spent = bt.once && foeSpecies && !frOwned(fr, national) && !ballsHeld(b, fr); /* a one-off out of balls: away, and back with
                                        more (run 6 fought on, and knocked out Zapdos at 11%) */
-    if (!bt.trainer && !wanted && !stay && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0) { /* (a
+    if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0) { /* (a
+                                       one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
                                        one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
         because(b, spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
@@ -2774,8 +2775,6 @@ static bool staticGone(FR *fr, int map, uint32_t script, int here) {
         if (at.templates[i].script == script) flag = at.templates[i].flag, id = at.templates[i].localId;
     if (flag < 0) return true;
     (void)id;
-    if (here == map) return flag && frFlag(fr, flag); /* there: the map's loading has shown it or not (the script reading below can
-                                       get it wrong; and it's only among the live objects when it's on screen) */
     if (!flag || !frFlag(fr, flag)) return false;
     uint32_t roots[64];
     int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
@@ -2785,6 +2784,8 @@ static bool staticGone(FR *fr, int map, uint32_t script, int here) {
             if (op == 0x2B) last = frRead(fr, a + 1, 2);
             if (op == 0x2A && frRead(fr, a + 1, 2) == flag && guard < 0) guard = last;
         });
+    if (here == map) return !(guard > 0 && !frFlag(fr, guard)); /* there: hidden, as the map's loading has it, unless its "fought" guard
+                                       isn't set: run from (Moltres, out of balls), it's only gone till the map's loaded again */
     return guard < 0 || (guard && frFlag(fr, guard));
 }
 
@@ -3666,7 +3667,11 @@ static int decide(Bot *b, FR *fr) {
                 }
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
-            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && frMoney(fr) >= 1200) { /* (whatever balls the money buys) */ /* one chance: balls to spare first (Ultra
+            WorldRoute mart;
+            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && frMoney(fr) >= 1200 && (!ballsHeld(b, fr) || (here != e->map &&
+                worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)))) { /* (whatever
+                                       balls the money buys; not once it's there, nor with no Mart a walk away, if it has some: run 5
+                                       solved Mt. Ember's summit, went for balls, found no way, and left, which put the boulders back) */ /* one chance: balls to spare first (Ultra
                                                                                              Balls, the best the money buys ten of) */
                 kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
                 destArea.count = 0;
