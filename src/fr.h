@@ -76,6 +76,7 @@ typedef struct {
                                      and 15 join any level (see frLevels) */
     uint8_t terrain[128 * 128];   /* the metatile's terrain attribute: 2 is water you can start surfing onto */
     bool surf;                    /* (set by whoever plans on it) water counts as a way: Surf can be used, or the player's on it */
+    bool climb;                   /* ...and waterfalls: Waterfall can be used */
     int warpCount, coordCount, templateCount, liveCount, signCount;
     struct { int x, y, group, num, warp; } warps[FR_MAX_EVENTS];          /* doors, stairs and mats, and where they go (warp: the
                                                                              destination's door with this index) */
@@ -97,6 +98,9 @@ void frMapOnLoad(FR *fr, FRMap *map, void (^tested)(int flag)); /* ...with its O
                                                                   on arriving now (Silph's card-key doors); tested: each flag
                                                                   the script looks at */
 enum { FR_GRASS = 0x02, FR_LEDGE_EAST = 0x38, FR_LEDGE_WEST = 0x39, FR_LEDGE_NORTH = 0x3A, FR_LEDGE_SOUTH = 0x3B }; /* behaviors: hop a ledge only its way */
+enum { FR_WATERFALL = 0x13, /* climbed with Waterfall, facing up it from the water below */
+       FR_ICE = 0x23,       /* slid along till something's in the way, or off it */
+       FR_THIN_ICE = 0x26, FR_CRACKED_ICE = 0x27 }; /* thin ice cracks as you step on it; cracked, it gives way (Icefall Cave) */
 /* Tiles whose edge is a wall on some sides (behaviors 0x30-0x37: a cliff's rim, a fence's end): the sides, as bits by the
    bot's directions (1 south, 2 north, 4 west, 8 east). Stepping from a tile one way needs that side of it open, and the
    other side of the tile stepped onto. */

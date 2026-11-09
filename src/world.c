@@ -54,6 +54,7 @@ static uint32_t storyOf(FR *fr) { /* FNV-1a over the badge flags, the story vari
     h = (h ^ worldCanCut(fr)) * 16777619u;
     h = (h ^ worldCanSmash(fr)) * 16777619u;
     h = (h ^ worldCanSurf(fr)) * 16777619u;
+    h = (h ^ worldCanClimb(fr)) * 16777619u;
     for (int i = 0; i < 8; i++) h = (h ^ frFlag(fr, 0x820 + i)) * 16777619u;
     for (int v = 0x4010; v < 0x4100; v++) h = (h ^ frVar(fr, v)) * 16777619u;
     for (int i = 0; i < keyCount; i++) h = (h ^ frFlag(fr, keys[i]) << 1) * 16777619u;
@@ -140,6 +141,8 @@ bool worldCanCut(FR *fr) { return frFlag(fr, 0x821) && partyKnows(fr, 15); } /* 
 bool worldCanSurf(FR *fr) { return frFlag(fr, 0x824) && partyKnows(fr, 57); } /* the Soul Badge, and Surf */
 
 bool worldCanSmash(FR *fr) { return frFlag(fr, 0x825) && partyKnows(fr, 249); } /* the Marsh Badge, and Rock Smash */
+
+bool worldCanClimb(FR *fr) { return frFlag(fr, 0x826) && partyKnows(fr, 127); } /* the Volcano Badge, and Waterfall */
 
 bool worldCuttable(FR *fr, uint32_t script) { /* (a Rock Smash rock too, with Rock Smash: faced, A, YES, the same way) */
     static _Thread_local uint32_t tree, rock;
@@ -236,10 +239,11 @@ static Place *load(FR *fr, int map) {
         p->area[i] = id, queue[tail++] = i;
         while (head < tail) {
             int c = queue[head++], cx = c % w, cy = c / w;
-            for (int d = 0; d < 4; d++) { /* an area is what you can walk both ways between */
+            for (int d = 0; d < 4 && m.behavior[c] != FR_ICE; d++) { /* an area is what you can walk both ways between (each tile of
+                                                                          sliding ice one of its own: see below) */
                 int nx = cx + DX[d], ny = cy + DY[d], ni = ny * w + nx;
                 if (nx >= 0 && ny >= 0 && nx < w && ny < h && open[ni] && !p->area[ni] && sea[ni] == sea[c] && frCanStep(m.behavior[c], m.behavior[ni], d) &&
-                    frCanStep(m.behavior[ni], m.behavior[c], d ^ 1) && frLevels(m.elevation[c], m.elevation[ni]))
+                    frCanStep(m.behavior[ni], m.behavior[c], d ^ 1) && frLevels(m.elevation[c], m.elevation[ni]) && m.behavior[ni] != FR_ICE)
                     p->area[ni] = id, queue[tail++] = ni;
             }
         }
@@ -271,13 +275,37 @@ static Place *load(FR *fr, int map) {
             if (!sea[i] && m.elevation[i] == 3 && m.terrain[j] == 2 && e != 0 && e != 15 && e != 3) addLink(p, p->area[i], LEDGE, map, p->area[j]);
             if (sea[i] && e == 3) addLink(p, p->area[i], LEDGE, map, p->area[j]);
         }
+    /* Waterfalls (rough water, not surfed): with Waterfall, from the water at a fall's foot up it to the water above (Icefall
+       Cave's Entrance). One way: coming down is the game pushing you, not a way it plans. */
+    for (int i = 0; surf && worldCanClimb(fr) && i < n; i++) {
+        int x = i % w, y = i / w, top = y;
+        if (m.behavior[i] != FR_WATERFALL || y + 1 >= h || m.behavior[i + w] == FR_WATERFALL) continue; /* (its foot) */
+        while (top > 0 && m.behavior[(top - 1) * w + x] == FR_WATERFALL) top--;
+        int below = areaAt(p, x, y + 1), above = areaAt(p, x, top - 1);
+        if (below && above && below != above && sea[i + w] && sea[(top - 1) * w + x]) addLink(p, below, LEDGE, map, above);
+    }
 
     /* Steps that only go one way (off a cliff's rim, say), like ledges: links between the areas they join. */
     for (int i = 0; i < n; i++)
         for (int d = 0; d < 4; d++) {
             int x = i % w + DX[d], y = i / w + DY[d], j = y * w + x;
             if (x < 0 || y < 0 || x >= w || y >= h || !p->area[i] || !p->area[j] || p->area[i] == p->area[j] || sea[i] != sea[j]) continue;
+            if (m.behavior[i] == FR_ICE || m.behavior[j] == FR_ICE) continue; /* (a slide: below) */
             if (frCanStep(m.behavior[i], m.behavior[j], d) && frLevels(m.elevation[i], m.elevation[j])) addLink(p, p->area[i], LEDGE, map, p->area[j]);
+        }
+    /* Sliding ice (Icefall Cave B1F): from beside it or stopped on it, a slide its way till the next tile's in the way, or off
+       the ice onto anything else; and off it a step. Each ice tile is an area of its own: somewhere a slide can stop. */
+    for (int i = 0; i < n; i++)
+        for (int d = 0; p->area[i] && d < 4; d++) {
+            int x = i % w + DX[d], y = i / w + DY[d];
+            if (x < 0 || y < 0 || x >= w || y >= h || !p->area[y * w + x] || p->level[y * w + x] != p->level[i]) continue;
+            if (m.behavior[y * w + x] == FR_ICE) {
+                for (int nx = x + DX[d], ny = y + DY[d]; m.behavior[y * w + x] == FR_ICE && nx >= 0 && ny >= 0 && nx < w && ny < h && p->area[ny * w + nx];
+                     nx += DX[d], ny += DY[d])
+                    x = nx, y = ny;
+                if (p->area[y * w + x] != p->area[i]) addLink(p, p->area[i], LEDGE, map, p->area[y * w + x]);
+            } else if (m.behavior[i] == FR_ICE)
+                addLink(p, p->area[i], LEDGE, map, p->area[y * w + x]);
         }
     /* Spinning floor: from beside it to wherever the ride ends. */
     for (int i = 0; i < n; i++)
@@ -305,6 +333,21 @@ static Place *load(FR *fr, int map) {
         p->elevator |= !key || frFlag(fr, key);
     }
     p->exitCount = frExits(fr, map >> 8, map & 255, p->exits, 64);
+    /* Thin ice (Icefall Cave 1F's) cracks as you step on it and gives way the next time: down the hole its map's scripts warp
+       you through (warphole) onto the same tile there. Each tile a way out of its own, like a door (warp -1: the same tile). */
+    for (int i = 0, below = 0; i < n && p->exitCount < 64 && below >= 0; i++) {
+        if (m.behavior[i] != FR_THIN_ICE && m.behavior[i] != FR_CRACKED_ICE) continue;
+        if (!below) {
+            __block int hole = -1;
+            uint32_t scripts[16];
+            for (int k = 0, count = frMapScripts(fr, map >> 8, map & 255, scripts, 16); k < count; k++)
+                frScriptEach(fr, scripts[k], ^(uint32_t a, int op) {
+                    if (op == 0x3C) hole = frRead(fr, a + 1, 1) << 8 | frRead(fr, a + 2, 1); /* warphole: its map's group, num */
+                });
+            if ((below = hole) < 0) break;
+        }
+        p->exits[p->exitCount++] = (FRExit){false, i % w, i / w, 0, 0, below >> 8, below & 255, -1};
+    }
     p->doorCount = m.warpCount;
     for (int i = 0; i < m.warpCount; i++) {
         int x = m.warps[i].x, y = m.warps[i].y;
@@ -385,7 +428,7 @@ static void link(FR *fr, int map) {
         if (!e->edge) {
             if (deadDoor(p, e->x, e->y)) continue;
             if (e->warp >= q->doorCount) continue;
-            int dx = q->doors[e->warp][0], dy = q->doors[e->warp][1];
+            int dx = e->warp < 0 ? e->x : q->doors[e->warp][0], dy = e->warp < 0 ? e->y : q->doors[e->warp][1]; /* (a hole: below) */
             if (areaAt(q, dx, dy)) doorLinks(p, i, to, areaAt(q, dx, dy));
             else { /* arriving on a tile that isn't floor (a warp pad, a door in a wall): any side of it on a level it reaches */
                 bool landed = false;

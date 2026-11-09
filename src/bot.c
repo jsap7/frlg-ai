@@ -205,10 +205,24 @@ static int route(Bot *b, const FRMap *m, int sx, int sy, const uint8_t *goal, bo
                 nx += DX[d], ny += DY[d], ni = ny * w + nx;
                 if (nx < 0 || ny < 0 || nx >= w || ny >= m->height) continue;
             }
-            if (frSpinWay(m->behavior[ni]) >= 0 && hop < 0) { /* spinning floor: on to wherever the ride ends */
-                int lx, ly;
+            int lx = nx, ly = ny; /* a ride: where it ends */
+            bool ride = hop < 0;
+            if (ride && frSpinWay(m->behavior[ni]) >= 0) { /* spinning floor: on to wherever the ride ends */
                 if (blocked(m, b, nx, ny)) continue;
                 frSpinLanding(m, nx, ny, ^bool(int x, int y) { return blocked(m, b, x, y); }, &lx, &ly);
+            } else if (ride && m->behavior[ni] == FR_ICE) { /* sliding ice: on its way till the next tile's in the way, or off it
+                                                               onto anything else (Icefall Cave B1F) */
+                if (blocked(m, b, nx, ny)) continue;
+                while (m->behavior[ly * w + lx] == FR_ICE && !blocked(m, b, lx + DX[d], ly + DY[d])) lx += DX[d], ly += DY[d];
+            } else if (ride && m->behavior[ni] == FR_WATERFALL && m->climb && m->water[c] && d == 1) { /* up a waterfall (Waterfall)
+                                                               to the water above */
+                while (ly > 0 && m->behavior[ly * w + lx] == FR_WATERFALL) ly--;
+                if (blocked(m, b, lx, ly)) continue;
+            } else {
+                ride = false;
+                if (m->behavior[ni] == FR_CRACKED_ICE && !goal[ni]) continue; /* it gives way: only onto it on purpose (see world.c) */
+            }
+            if (ride) {
                 int li = ly * w + lx;
                 if (li == c || prev[li] != -2) continue;
                 prev[li] = c, via[li] = ni;
@@ -1090,8 +1104,10 @@ static int huntOdds(FR *fr, int map, int area, int *how) {
    item teaches; until then, once everything in reach is done, the bot goes to its map and talks to the first of its targets
    that's there (a person, or a sign-like thing such as Bill's computer). A gym's leader gets a fighter first (team.h),
    trained to the level it'd win at; levels: the lead's level to fall back on if no one can, by starter. */
-enum { STEP_TALK, STEP_GYM, STEP_TEACH, STEP_BOULDER, STEP_GO }; /* STEP_GO: just get there (what happens on arriving does the rest);
-                                                                    with targets, onto its trigger tiles (their scripts) */
+enum { STEP_TALK, STEP_GYM, STEP_TEACH, STEP_BOULDER, STEP_GO, STEP_FIELD }; /* STEP_GO: just get there (what happens on arriving does
+                                                                    the rest); with targets, onto its trigger tiles (their scripts).
+                                                                    STEP_FIELD: its move from the party menu, on its tile (toX, toY)
+                                                                    facing north (see fieldMenus) */
 static const struct {
     int kind;
     const char *name, *map, *targets[4];
@@ -1220,6 +1236,17 @@ static const struct {
     {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 3, 8, 12, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 4, 7, 11, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 5, 10, 9, 0, 1},
+    /* Sevii: the Rainbow Pass islands (passed over till Celio's swapped the Tri-Pass for it: then the Seagallop's list has all
+       seven, see ferryRows). Four Island's Icefall Cave: HM07 is on 1F past its thin ice, which cracks underfoot and gives way
+       the second time (down to B1F, as world.c links it), then B1F's sliding ice and the ladder at its far end. With Waterfall
+       (the Volcano Badge) up the Entrance's falls, round by 1F to the Back: Lorelei and the poachers, a battle as you step up
+       to them (0x8E). That moves Ruin Valley's scientist (Six Island) off the tile its door is cut open from: Cut from the party
+       menu there, facing north (0x2E3). Then down the Dotted Hole's holes to the Sapphire, which a thief takes (0x2D8). */
+    {STEP_TALK, "Sevii · Icefall Cave, HM07", "FourIsland_IcefallCave_1F", {"_EventScript_ItemHM07"}, 0, "HM07"},
+    {STEP_TEACH, "Teach Waterfall", NULL, {NULL}, 0, "HM07", "WATERFALL"},
+    {STEP_GO, "Sevii · Icefall Cave, Lorelei", "FourIsland_IcefallCave_Back", {"_EventScript_LoreleiRocketsScene"}, 0, NULL, NULL, {0}, 0x8E},
+    {STEP_FIELD, "Sevii · Ruin Valley, Cut the door open", "SixIsland_RuinValley", {NULL}, 0, NULL, "CUT", {0}, 0x2E3, 0, 24, 25},
+    {STEP_TALK, "Sevii · Dotted Hole, the Sapphire", "SixIsland_DottedHole_SapphireRoom", {"_EventScript_Sapphire"}, 0, NULL, NULL, {0}, 0x2D8},
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1263,12 +1290,15 @@ static bool sevii(void) {
     return on;
 }
 
+/* The Tri-Pass, or the Rainbow Pass that replaces it (One Island's Celio takes the one for the other) */
+static bool seviiPass(FR *fr) { return frHasItem(fr, frItemId(fr, "TRI-PASS")) || frHasItem(fr, frItemId(fr, "RAINBOW PASS")); }
+
 static _Thread_local bool rematching; /* a legendary knocked out: the League again, which brings it back (see decide) */
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
     if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
     if ((!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
-         (STORY[step].item && !strcmp(STORY[step].item, "HM06"))) && !sevii())
+         (STORY[step].item && (!strcmp(STORY[step].item, "HM06") || !strcmp(STORY[step].item, "HM07")))) && !sevii())
         return true;
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */
@@ -1300,7 +1330,17 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
     if (STORY[step].var) return frVar(fr, STORY[step].var) >= STORY[step].value; /* (at least: a story's var goes on counting up) */
     if (STORY[step].flag) return frFlag(fr, STORY[step].flag);
     if (STORY[step].move) return knows(fr, s, STORY[step].move);
+    if (!strcmp(STORY[step].item, "TRI-PASS")) return seviiPass(fr);
     return frHasItem(fr, frItemId(fr, STORY[step].item));
+}
+
+/* A step on the islands only the Rainbow Pass sails to (Four to Seven, and Waterfall from Four's HM07), with no Rainbow Pass
+   yet (0x4076 under 5): not done, but passed over for the steps after it (the ones that get it) */
+static bool beforeRainbow(FR *fr, int step) {
+    const char *map = STORY[step].map, *item = STORY[step].item;
+    bool island = (map && (!strncmp(map, "FourIsland", 10) || !strncmp(map, "FiveIsland", 10) || !strncmp(map, "SixIsland", 9) ||
+                           !strncmp(map, "SevenIsland", 11))) || (item && !strcmp(item, "HM07"));
+    return island && frVar(fr, 0x4076) < 5;
 }
 
 /* A story step's own trigger tile (a STEP_GO's, by its scripts' names or how they start), on the map `label`: which step's, or
@@ -1316,17 +1356,32 @@ static int storyTrigger(FR *fr, const char *label, uint32_t script) {
 }
 
 /* The Seagallop, between Vermilion and the Sevii Islands: not in the world (a sailor's list, not a door), so a place no walk
-   reaches may be a sail away. Its ports, the tile it sets you down on, and who asks where to (Vermilion's pier tiles ask too). */
-static const struct { const char *map, *sailor, *name; int x, y; } PORTS[4] = {
+   reaches may be a sail away. Its ports, by the game's numbers for them (SEAGALLOP_*), the tile it sets you down on, and who
+   asks where to (Vermilion's pier tiles ask too). */
+static const struct { const char *map, *sailor, *name; int x, y; } PORTS[8] = {
     {"VermilionCity", "_EventScript_FerrySailor", "Vermilion", 23, 31}, {"OneIsland_Harbor", "_EventScript_Sailor", "One Island", 8, 5},
-    {"TwoIsland_Harbor", "_EventScript_Sailor", "Two Island", 8, 5}, {"ThreeIsland_Harbor", "_EventScript_Sailor", "Three Island", 8, 5}};
+    {"TwoIsland_Harbor", "_EventScript_Sailor", "Two Island", 8, 5}, {"ThreeIsland_Harbor", "_EventScript_Sailor", "Three Island", 8, 5},
+    {"FourIsland_Harbor", "_EventScript_Sailor", "Four Island", 8, 5}, {"FiveIsland_Harbor", "_EventScript_Sailor", "Five Island", 8, 5},
+    {"SixIsland_Harbor", "_EventScript_Sailor", "Six Island", 8, 5}, {"SevenIsland_Harbor", "_EventScript_Sailor", "Seven Island", 8, 5}};
+enum { FERRY_OTHER = -2, FERRY_PAGE = 6 }; /* the Rainbow Pass's list: OTHER turns the page; its first page has 6 rows, the second 5 */
 
 /* The ports a port's sailor lists, in the game's order (EventScript_ChooseDestFromIsland's multichoices): Vermilion once Bill's
    brought you home (0x4071 at 4), the other islands, then EXIT (-1); Vermilion's (once the S.S. Anne's sailed, 0x407E at 3),
-   the three islands. 0 for none: no Tri-Pass, or the Rainbow Pass's (0x4076 at 5), a list of seven in pages, not a multichoice. */
-static int ferryRows(FR *fr, int from, int rows[5]) {
+   the three islands. 0 for none. With the Rainbow Pass (0x4076 at 5) it's two pages (DrawSeagallopDestinationMenu, rows from
+   FERRY_PAGE on are the second's): Vermilion to Four Island less this one, OTHER, EXIT; then Five to Seven Island (from Five
+   up, Four to Seven) less this one, OTHER, EXIT. */
+static int ferryRows(FR *fr, int from, int rows[12]) {
     int n = 0, pass = frVar(fr, 0x4076);
-    if (pass >= 5 || !frHasItem(fr, frItemId(fr, "TRI-PASS")) || (!from && (pass < 1 || frVar(fr, 0x407E) != 3))) return 0;
+    if (!seviiPass(fr) || (!from && (pass < 1 || frVar(fr, 0x407E) != 3))) return 0;
+    if (pass >= 5) {
+        for (int page = 0; page < 2; page++) {
+            for (int p = page ? (from < 5 ? 5 : 4) : 0, k = 0; k < (page ? 3 : 4); p++)
+                if (p != from) rows[n++] = p, k++;
+            rows[n++] = FERRY_OTHER, rows[n++] = -1;
+        }
+        return n;
+    }
+    if (from > 3) return 0; /* (Four Island and on: only with the Rainbow Pass) */
     if (from && frVar(fr, 0x4071) >= 4) rows[n++] = 0;
     for (int p = 1; p < 4; p++)
         if (p != from) rows[n++] = p;
@@ -1339,31 +1394,38 @@ static int ferryRows(FR *fr, int from, int rows[5]) {
    -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see the choice list in decide). Which ports walk there is
    worked out once a game minute. */
 static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, WorldRoute *r) {
-    static _Thread_local struct { FR *fr; int destination; long at; int maps[4], goes; } c; /* goes: bit p, port p's landing walks there */
+    static _Thread_local struct { FR *fr; int destination; long at; int maps[8], goes; } c; /* goes: bit p, port p's landing walks there */
     if (!sevii() || frFrames(fr) < b->ferryRest) return -1;
     if (c.fr != fr || c.destination != destination || frFrames(fr) - c.at > 3600 || frFrames(fr) < c.at) {
         c.fr = fr, c.destination = destination, c.at = frFrames(fr), c.goes = 0;
-        for (int p = 0, g, n; p < 4; p++) {
+        for (int p = 0, g, n; p < 8; p++) {
             WorldRoute t;
             c.maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
             if (c.maps[p] >= 0 && worldRoute(fr, c.maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) { return map == destination; }, &t))
                 c.goes |= 1 << p;
         }
     }
-    int rows[4][5], count[4], sails = 0; /* sails: bit p, port p has a sailing there */
-    for (int p = 0; p < 4; p++) {
+    int rows[8][12], count[8], sails = 0; /* sails: bit p, port p has a sailing there */
+    for (int p = 0; p < 8; p++) {
         count[p] = c.maps[p] >= 0 ? ferryRows(fr, p, rows[p]) : 0;
         for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c.goes >> rows[p][k] & 1) << p;
     }
-    const int m0 = c.maps[0], m1 = c.maps[1], m2 = c.maps[2], m3 = c.maps[3], from = sails;
+    const int from = sails;
     if (!sails || !worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
-            return (map == m0 && from & 1) || (map == m1 && from & 2) || (map == m2 && from & 4) || (map == m3 && from & 8);
+            for (int p = 0; p < 8; p++)
+                if (map == c.maps[p] && from >> p & 1) return true;
+            return false;
         }, r))
         return -1;
     int port = 0;
-    while (port < 3 && c.maps[port] != r->map) port++;
+    while (port < 7 && c.maps[port] != r->map) port++;
+    bool paged = frVar(fr, 0x4076) >= 5;
     for (int k = 0; k < count[port]; k++)
-        if (rows[port][k] >= 0 && c.goes >> rows[port][k] & 1) return b->choiceRow = k, b->sailRows = count[port], b->sailTo = rows[port][k], port;
+        if (rows[port][k] >= 0 && c.goes >> rows[port][k] & 1) { /* (the second page's: OTHER first, see the choice list) */
+            bool second = paged && k >= FERRY_PAGE;
+            return b->choiceRow = second ? k - FERRY_PAGE : k, b->sailRows = paged ? (second ? count[port] - FERRY_PAGE : FERRY_PAGE) : count[port],
+                   b->sailTo = rows[port][k], port;
+        }
     return -1;
 }
 
@@ -2253,6 +2315,37 @@ static int flyMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     return press(b, 0, 0, 4, "-"); /* the screen changing */
 }
 
+/* A field move from the party menu (a STEP_FIELD's: b->fieldMove): START, POKéMON, whoever knows it, the move (its action is
+   MENU_FIELD_MOVES, 18, on in the game's order). Picked, it's done: what it does is the game's, read through as usual. */
+static int fieldMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
+    static const char *ORDER[12] = {"FLASH", "CUT", "FLY", "STRENGTH", "SURF", "ROCK SMASH", "WATERFALL", "TELEPORT", "DIG", "MILK DRINK", "SOFTBOILED", "SWEET SCENT"};
+    FRMove m;
+    int slot = -1, action = -1;
+    if (!frMoveInfo(fr, b->fieldMove, &m)) return b->fieldMove = 0, press(b, 0, 0, 1, "-");
+    for (int i = 0; i < 12; i++)
+        if (!strcmp(ORDER[i], m.name)) action = 18 + i;
+    for (int i = 0; i < s->partyCount && slot < 0; i++)
+        for (int k = 0; k < 4; k++)
+            if (s->party[i].moves[k] == b->fieldMove && s->party[i].hp > 0) slot = i;
+    snprintf(b->goal, sizeof b->goal, "Use %s from the party menu", m.name);
+    b->activity = BOT_STORY;
+    if (mu->menu == FR_MENU_START)
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == FR_START_POKEMON) return pickRow(b, mu->cursor, i, "POKéMON");
+    if (mu->menu == FR_MENU_PARTY && slot >= 0)
+        return mu->cursor != slot ? press(b, mu->cursor < slot ? FR_DOWN : FR_UP, 4, 8, mu->cursor < slot ? "down" : "up") : press(b, FR_A, 4, 12, "A");
+    if (mu->menu == FR_MENU_PARTY_ACTIONS)
+        for (int i = 0; i < mu->count; i++)
+            if (mu->items[i] == action) {
+                if (mu->cursor == i) b->fieldMove = 0;
+                return pickRow(b, mu->cursor, i, m.name);
+            }
+    if (mu->menu || slot < 0) return b->fieldMove = slot < 0 ? 0 : b->fieldMove, press(b, FR_B, 4, 12, "B"); /* (somewhere else, or no
+                                       one to use it: back out) */
+    if (s->overworld && !s->locked) return press(b, FR_START, 4, 12, "START");
+    return press(b, 0, 0, 4, "-"); /* the screen changing */
+}
+
 /* A Mart (or a Pokémon Center: kind) within an errand's reach (the route's depth for one: 8 maps). */
 static bool nearby(FR *fr, int here, int x, int y, const char *kind) {
     WorldRoute r;
@@ -2642,6 +2735,10 @@ static int decide(Bot *b, FR *fr) {
         else if (s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.locked || !s.overworld))
             return flyMenus(b, fr, &s, &mu); /* (a message up on the field: read on as usual, below) */
     }
+    if (b->fieldMove) { /* a field move from the party menu (a STEP_FIELD's), half a minute at most */
+        if (frFrames(fr) - b->fieldAt > 1800) b->fieldMove = 0;
+        else if (s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.locked || !s.overworld)) return fieldMenus(b, fr, &s, &mu);
+    }
     /* an in-game trade's party screen: the one they want */
     if (b->getNational && s.partyCount && frMenu(fr, &mu) && mu.menu == FR_MENU_PARTY && !mu.battle) {
         DexEntry errand = errandEntry(b, fr);
@@ -2657,6 +2754,11 @@ static int decide(Bot *b, FR *fr) {
     /* a script's list of choices, with one wanted (b->choiceRow: the Game Corner's coins and prizes, the Seagallop's ports): that
        row, once */
     if (s.partyCount && b->choiceRow >= 0 && b->teamOp != TEAM_FETCH && frMenu(fr, &mu) && mu.menu == FR_MENU_CHOICE && !mu.battle) {
+        if (b->sailRows && b->sailRows < FERRY_PAGE && mu.count == FERRY_PAGE && frVar(fr, 0x4076) >= 5) { /* the Rainbow Pass's first
+                                       page, the port on the second: OTHER (its 5th row) */
+            snprintf(b->goal, sizeof b->goal, "Sail to %s: the next page", PORTS[b->sailTo].name);
+            return pickRow(b, mu.cursor, mu.cursor == -1 ? 0 : 4, "OTHER");
+        }
         if (b->sailRows && mu.count != b->sailRows) /* not the Seagallop's list it worked out: EXIT, the last row, and no sailing
                                                         for half an hour (rather than off to the wrong island) */
             b->choiceRow = mu.count - 1, b->sailRows = 0, b->ferryRest = frFrames(fr) + 30 * 3600;
@@ -2817,6 +2919,7 @@ static int decide(Bot *b, FR *fr) {
     FRMap m;
     if (!frMap(fr, &m)) return press(b, 0, 0, 10, "wait");
     m.surf = s.surfing || worldCanSurf(fr);
+    m.climb = worldCanClimb(fr);
     if (s.surfing) m.water[s.y * m.width + s.x] = 1; /* the way off from under it: the shade under Vermilion's Center is ground
                                                        at the water's level a surfer can sit on (run 5 saw no way off it) */
     /* Everyone placed on the map is in the way, spawned or not (the game only spawns people near the camera), so a route
@@ -2867,6 +2970,7 @@ static int decide(Bot *b, FR *fr) {
     int statueX = -1, statueY = -1; /* the Pokémon Mansion: a switch to press */
     int boulder = -1;               /* on a Strength puzzle's map: its STORY step */
     int trigger = -1;               /* on the map of a STEP_GO with trigger tiles: its STORY step */
+    int field = -1;                 /* on a STEP_FIELD's map: its STORY step */
     FRExit leaving;   /* errands: the door or edge it's heading for */
     bool away = false; /* ...if any */
     if (!s.partyCount || b->mission == BOT_BEAT_RIVAL) { /* the opening (later missions meet the rival on their way out) */
@@ -3285,7 +3389,7 @@ static int decide(Bot *b, FR *fr) {
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
             while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) ||
-                                                                     (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry)))
+                                                                     (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) || beforeRainbow(fr, step)))
                 step++;
             if (step < STORY_COUNT && errand(step)) errandStep = step;
             if (step == STORY_COUNT) { /* the Champion: the post-game, the rest of the Pokédex (the plan opens everything that's in
@@ -3352,6 +3456,13 @@ static int decide(Bot *b, FR *fr) {
                     while (k < destArea.count && destArea.area[k] != mine) k++;
                     if (here == destination && (!destArea.count || k < destArea.count)) boulder = step;
                 }
+            } else if (STORY[step].kind == STEP_FIELD) { /* to its tile; there, the move (below) */
+                snprintf(text, sizeof text, "Story: %s", STORY[step].name);
+                what = text;
+                because(b, "%s from the party menu, standing there, opens the way", STORY[step].move);
+                int a = destination >= 0 ? worldArea(fr, destination, STORY[step].toX, STORY[step].toY, false) : 0;
+                if (a) destArea.area[destArea.count++] = a;
+                if (here == destination) field = step;
             } else if (STORY[step].kind == STEP_TALK) { /* whoever of its targets is there, once it's on their map */
                 person = STORY[step].targets[0];
                 for (int i = 0; here == destination && i < 4 && STORY[step].targets[i]; i++) {
@@ -3742,6 +3853,9 @@ static int decide(Bot *b, FR *fr) {
         } else if (r.doors && r.hop.edge) {
             kind = EDGE;
             push = edgeGoal(fr, &m, b, &r.hop, r.hopArea, goal);
+        } else if (r.doors && r.hop.warp < 0 && r.hop.group >= 0) { /* thin ice, to fall through (see world.c): onto it, which cracks
+                                 it, then off and back on (see the door's step, below) */
+            if (r.hop.x < w && r.hop.y < m.height) goal[r.hop.y * w + r.hop.x] = 1, kind = DOOR;
         } else if (r.doors) { /* the door, or any going the same way: to the same spot (a doormat's tiles; Mt. Moon's ladders
                                  all go to the floor below, but each to its own spot), or right beside it */
             int from = worldArea(fr, here, r.hop.x, r.hop.y, true);
@@ -3784,6 +3898,19 @@ static int decide(Bot *b, FR *fr) {
                 for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
                 kind = DOOR;
             }
+        } else if (field >= 0) { /* onto its tile; there, facing north, START for the party menu (fieldMenus does the rest) */
+            int fx = STORY[field].toX, fy = STORY[field].toY;
+            b->activity = BOT_STORY;
+            if (s.x == fx && s.y == fy) {
+                if (frFacing(fr) != 1) return press(b, FR_UP, 6, 6, "up");
+                b->fieldMove = 0, b->fieldAt = frFrames(fr);
+                for (int id = 1; id <= 354 && !b->fieldMove; id++) {
+                    FRMove mv;
+                    if (frMoveInfo(fr, id, &mv) && !strcmp(mv.name, STORY[field].move)) b->fieldMove = id;
+                }
+                return press(b, FR_START, 4, 12, "START");
+            }
+            if (fx < w && fy < m.height) goal[fy * w + fx] = 1, kind = WALK;
         } else if (trigger >= 0) { /* onto one of the step's trigger tiles that's live (its scene: A through, see storyTrigger) */
             for (int i = 0; i < m.coordCount; i++)
                 if (m.coords[i].active && storyTrigger(fr, label, m.coords[i].script) == trigger && !blocked(&m, b, m.coords[i].x, m.coords[i].y))
@@ -3875,6 +4002,16 @@ static int decide(Bot *b, FR *fr) {
         fprintf(stderr, "first try: kind %d talk (%d,%d) away %d object %x goals:", kind, talkX, talkY, away, b->object);
         for (int i = 0; i < w * m.height; i++) if (goal[i]) fprintf(stderr, " (%d,%d)", i % w, i / w);
         fprintf(stderr, "\n");
+    }
+    if (length < 0 && s.partyCount) { /* shut in by ice it cracked on its way (Icefall Cave 1F's, crossed to an item): through it,
+                                         down to B1F, and back up the ladder (the ice is whole again on coming back) */
+        static _Thread_local uint8_t cracked[128 * 128];
+        bool any = false;
+        for (int i = 0; i < w * m.height; i++) any |= (cracked[i] = m.behavior[i] == FR_CRACKED_ICE);
+        if (any && (length = route(b, &m, s.x, s.y, cracked, false)) >= 0) {
+            kind = DOOR, away = false;
+            snprintf(b->goal, sizeof b->goal, "No way on: through the cracked ice, and round");
+        }
     }
     if (length < 0 && s.partyCount) { /* shut in? A trainer it can reach may be what opens the way (barriers in the Rocket
                                          Hideout come down when the grunt by them is beaten): battle them first */
@@ -4011,6 +4148,11 @@ static int decide(Bot *b, FR *fr) {
         int sides[4], n = 0;
         for (int d = 0; d < 4; d++)
             if (blocked(&m, b, s.x + DX[d], s.y + DY[d])) sides[n++] = d;
+        if (m.behavior[s.y * w + s.x] == FR_CRACKED_ICE) /* ice cracked underfoot, to fall through: off it, and back on */
+            for (int d = 0; d < 4; d++) {
+                int x = s.x + DX[d], y = s.y + DY[d];
+                if (!blocked(&m, b, x, y) && m.behavior[y * w + x] != FR_CRACKED_ICE) return press(b, KEY[d], 16, 4, DIR[d]);
+            }
         bool pad = m.behavior[s.y * w + s.x] == 0x67; /* a warp pad: no use pushing at all */
         if ((pad || b->sameSpot >= 2 * n + 1) && !b->steppedOff && n < 4) { /* a ladder or hole only works when you step onto
                                                                        it, not on the one you arrived on: step off, then back */
@@ -4041,6 +4183,13 @@ static int decide(Bot *b, FR *fr) {
             b->facing = -1, b->talking = true, b->sameSpot = 0;
             return press(b, FR_A, 4, 12, "A: Cut");
         }
+    if (s.surfing && m.behavior[ny * w + nx] == FR_WATERFALL && d == 1) { /* up a waterfall: facing it (by the game's facing: a step
+                                       onto it only washes you back), A, YES to Waterfall */
+        snprintf(b->action, sizeof b->action, "Waterfall");
+        if (frFacing(fr) != d) return press(b, KEY[d], 6, 6, DIR[d]);
+        b->facing = -1, b->talking = true, b->sameSpot = 0;
+        return press(b, FR_A, 4, 12, "A: Waterfall");
+    }
     if (!s.surfing && m.water[ny * w + nx] && !m.water[s.y * w + s.x]) { /* onto the water: face it, A, YES to Surf */
         snprintf(b->action, sizeof b->action, "Surf");
         if (b->facing != d) {
