@@ -2263,14 +2263,56 @@ static void whyTrain(Bot *b, const char *name, int need, const char *leader, con
    beats each of the Elite Four with no one down, and everyone's within 4 levels of the Champion's (who has no plan of its
    own here): a loss would end the run (run 6's replays, without, lost to Bruno and to the Champion). failing: the first it
    doesn't beat; low: else, the lowest under that level (need). */
+static int trainerTop(FR *fr, int trainer) { /* their strongest's level */
+    int species[6], levels[6], top = 0;
+    for (int i = 0, n = trainer > 0 ? frTrainerParty(fr, trainer, species, levels) : 0; i < n; i++) top = levels[i] > top ? levels[i] : top;
+    return top;
+}
+
+/* Who a League step battles now: after Celio's machine (0x844) the Elite Four's and the Champion's scripts battle their rematch
+   teams instead (Lv 70s), so the strongest of the script's battles then (the Champion's three, by starter, all counted); else
+   the first's, as the story has it */
+static int leagueTrainer(FR *fr, int step) {
+    int first = storyTrainer(fr, step);
+    if (!frFlag(fr, 0x844)) return first;
+    char script[64];
+    snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
+    __block int best = first, bestTop = trainerTop(fr, first);
+    frScriptEach(fr, frSym(fr, script), ^(uint32_t a, int op) {
+        int id = frRead(fr, a + 2, 2), top;
+        if (op == 0x5C && frRead(fr, a + 1, 1) <= 9 && id > 0 && id < 743 && (top = trainerTop(fr, id)) > bestTop) best = id, bestTop = top;
+    });
+    return best;
+}
+
+/* The Champion this run battles: the rival's team has their starter, the one that beats the player's (Charizard against
+   Bulbasaur, Venusaur against Squirtle, Blastoise against Charmander); after Celio's machine (0x844), the rematch team. The
+   story has the Champion as a scene (STEP_GO), not a gym, so readiness never planned for them: runs 4 and 6 lost there. */
+static int championTrainer(const Bot *b, FR *fr) {
+    static const int ACE[3] = {6, 3, 9};
+    int base = frFlag(fr, 0x844) ? 739 : 438; /* TRAINER_CHAMPION_REMATCH_*, TRAINER_CHAMPION_FIRST_* */
+    for (int id = base; id < base + 3; id++) {
+        int species[6], levels[6];
+        for (int i = 0, n = frTrainerParty(fr, id, species, levels); i < n; i++)
+            if (species[i] == ACE[b->starter % 3]) return id;
+    }
+    return base;
+}
+
+/* Ready for a League rematch after the Hall of Fame, where a loss ends the game: the plan beats each of them and the Champion,
+   and all six are at least their strongest + 2 (it was the Champion's level - 4, with no plan for the Champion: runs 4 and 6
+   lost to the Champion and started over) */
 static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, int *low, int *need) {
     *failing = 0, *low = -1, *need = 0;
     for (int k = 0; k < STORY_COUNT; k++) {
-        if (STORY[k].flag == 0x82C) *need = STORY[k].levels[b->starter] - 4;
         if (STORY[k].kind != STEP_GYM || !STORY[k].map || strncmp(STORY[k].map, "PokemonLeague_", 14)) continue;
-        int t = storyTrainer(fr, k);
+        int t = leagueTrainer(fr, k), top = trainerTop(fr, t);
+        if (top + 2 > *need) *need = top + 2;
         if (t > 0 && !*failing && !teamWins(fr, s, t, lostTo(b, t, NULL))) *failing = t;
     }
+    int champion = championTrainer(b, fr), top = trainerTop(fr, champion);
+    if (top + 2 > *need) *need = top + 2;
+    if (!*failing && !teamWins(fr, s, champion, lostTo(b, champion, NULL))) *failing = champion;
     for (int i = 0; i < s->partyCount; i++) /* (and the lowest even when one's failing: who to train if the plan has no one) */
         if (s->party[i].speciesId && s->party[i].level < *need && (*low < 0 || s->party[i].level < s->party[*low].level)) *low = i;
     return !*failing && *low < 0;
