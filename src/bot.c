@@ -1251,6 +1251,32 @@ static const struct {
     {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 3, 8, 12, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 4, 7, 11, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 5, 10, 9, 0, 1},
+    /* Sevii after the League again: Oak's National Dex, Celio's Ruby, the Rainbow Pass. Oak's scene, on coming into Pallet
+       Town, plays while VAR 0x4050 is 2, which only the Hall of Fame sets (each time, till the National Dex); with One Island
+       visited (0x89B) and 60 Kanto Pokémon owned he takes you to the lab for it (0x4055 at 8), else it's spent (0x4050 at 3)
+       till the League's won again (see dexRematch, notYet). With it Celio asks for the Ruby (0x4076 at 4), which opens Mt.
+       Ember's cave at (42,39); the two grunts by it fight only then, and go once both are beaten (0x89). */
+    {STEP_GO, "Sevii · Pallet Town, the National Dex", "PalletTown", {NULL}, 0, NULL, NULL, {0}, 0, 0, 0, 0, 0x4055, 8},
+    {STEP_TALK, "Sevii · Celio asks for the Ruby", "OneIsland_PokemonCenter_1F", {"_EventScript_Celio"}, 0, NULL, NULL, {0}, 0, 0, 0, 0, 0x4076, 4},
+    {STEP_TALK, "Sevii · Mt. Ember's Rocket grunts", "MtEmber_Exterior", {"_EventScript_Grunt1", "_EventScript_Grunt2"}, 0, NULL, NULL, {0}, 0x89},
+    /* The Ruby Path: 1F, B1F, then B2F's boulders, (9,3) right two, (12,5) right and (12,2) up, onto the east side's way
+       down; B3F's (10,4) right and then down into the nook below (right, it shuts the only way east), and (15,13) left
+       nine along the one-wide way west to the stairs at (5,19); B4F, B5F's Ruby. They're back where they were each time a
+       floor's left: done when there, past them (see stepDone), or with the Ruby (0x2DD). */
+    {STEP_BOULDER, "Sevii · Ruby Path B2F, a boulder right", "MtEmber_RubyPath_B2F", {NULL}, 0, NULL, NULL, {0}, 0x2DD, 1, 11, 3, 0, 1},
+    {STEP_BOULDER, "Sevii · Ruby Path B2F, the next right", "MtEmber_RubyPath_B2F", {NULL}, 0, NULL, NULL, {0}, 0x2DD, 2, 13, 5, 0, 1},
+    {STEP_BOULDER, "Sevii · Ruby Path B2F, the last up", "MtEmber_RubyPath_B2F", {NULL}, 0, NULL, NULL, {0}, 0x2DD, 3, 12, 1, 0, 1},
+    {STEP_BOULDER, "Sevii · Ruby Path B3F, a boulder right and down", "MtEmber_RubyPath_B3F", {NULL}, 0, NULL, NULL, {0}, 0x2DD, 1, 11, 5, 0, 1},
+    {STEP_BOULDER, "Sevii · Ruby Path B3F, one left to the stairs", "MtEmber_RubyPath_B3F", {NULL}, 0, NULL, NULL, {0}, 0x2DD, 10, 6, 13, 0, 1},
+    {STEP_TALK, "Sevii · Ruby Path B5F, the Ruby", "MtEmber_RubyPath_B5F", {"_EventScript_Ruby"}, 0, NULL, NULL, {0}, 0x2DD},
+    /* Back up, as the way down shuts behind it (B2F's boulders only go one way): B3F's (15,13) right three from the west, to
+       the east side; (28,8) right, down the nook below it, and (26,12) left, onto the way to the stairs at (19,19) up to the
+       side stairs' floors and 1F's ledges by the way in. Done off those floors, or with a walk to those stairs. */
+    {STEP_BOULDER, "Sevii · Ruby Path B3F back, a boulder right", "MtEmber_RubyPath_B3F", {NULL}, 0, NULL, NULL, {0}, 0, 10, 18, 13, 0, 1},
+    {STEP_BOULDER, "Sevii · Ruby Path B3F back, the east one right", "MtEmber_RubyPath_B3F", {NULL}, 0, NULL, NULL, {0}, 0, 3, 29, 8, 0, 1},
+    {STEP_BOULDER, "Sevii · Ruby Path B3F back, the last left", "MtEmber_RubyPath_B3F", {NULL}, 0, NULL, NULL, {0}, 0, 2, 25, 12, 0, 1},
+    /* Celio puts it in his machine, and asks one more favour (YES): the Tri-Pass for the Rainbow Pass (0x4076 at 5) */
+    {STEP_TALK, "Sevii · Celio, the Rainbow Pass", "OneIsland_PokemonCenter_1F", {"_EventScript_Celio"}, 0, NULL, NULL, {0}, 0, 0, 0, 0, 0x4076, 5},
     /* Sevii: the Rainbow Pass islands (passed over till Celio's swapped the Tri-Pass for it: then the Seagallop's list has all
        seven, see ferryRows). Four Island's Icefall Cave: HM07 is on 1F past its thin ice, which cracks underfoot and gives way
        the second time (down to B1F, as world.c links it), then B1F's sliding ice and the ladder at its far end. With Waterfall
@@ -1319,7 +1345,40 @@ static bool sevii(void) {
 /* The Tri-Pass, or the Rainbow Pass that replaces it (One Island's Celio takes the one for the other) */
 static bool seviiPass(FR *fr) { return frHasItem(fr, frItemId(fr, "TRI-PASS")) || frHasItem(fr, frItemId(fr, "RAINBOW PASS")); }
 
-static _Thread_local bool rematching; /* a legendary knocked out: the League again, which brings it back (see decide) */
+/* The Ruby Path's boulders put where they go on this visit to their floor: out of sight a boulder's back where it started
+   (the game keeps only those near the screen), which undid steps done long before (B3F's (10,4), from its far side) */
+static _Thread_local struct { int map, count, steps[8]; } putAway;
+
+/* A walk on the live map from (x, y) onto (tx, ty), round walls, water and anything standing there (boulders, people): those
+   out of sight too, where they start, which is where they come back (the game only keeps who's near the screen) */
+static bool walkTo(FR *fr, const FRMap *m, int x, int y, int tx, int ty) {
+    static _Thread_local uint8_t seen[128 * 128];
+    static _Thread_local int queue[128 * 128];
+    int w = m->width, n = w * m->height, head = 0, tail = 0;
+    if (x < 0 || y < 0 || x >= w || y >= m->height || n > 128 * 128) return false;
+    memset(seen, 0, (size_t)n);
+    seen[y * w + x] = 1, queue[tail++] = y * w + x;
+    while (head < tail) {
+        int c = queue[head++], cx = c % w, cy = c / w;
+        if (cx == tx && cy == ty) return true;
+        for (int d = 0; d < 4; d++) {
+            int nx = cx + DX[d], ny = cy + DY[d], i = ny * w + nx;
+            bool open = nx >= 0 && ny >= 0 && nx < w && ny < m->height && !seen[i] && frLevels(m->elevation[c], m->elevation[i]);
+            open = open && ((nx == tx && ny == ty) || (!m->wall[i] && !m->water[i])); /* (onto the stairs themselves, whatever they are) */
+            for (int k = 0; open && k < m->liveCount; k++) open = m->live[k].x != nx || m->live[k].y != ny;
+            for (int k = 0; open && k < m->templateCount; k++) {
+                bool elsewhere = m->templates[k].flag && frFlag(fr, m->templates[k].flag); /* (gone, or there and counted above) */
+                for (int j = 0; !elsewhere && j < m->liveCount; j++) elsewhere = m->live[j].localId == m->templates[k].localId;
+                open = elsewhere || m->templates[k].x != nx || m->templates[k].y != ny;
+            }
+            if (open) seen[i] = 1, queue[tail++] = i;
+        }
+    }
+    return false;
+}
+
+static _Thread_local bool rematching; /* a legendary knocked out, or Oak's scene spent: the League again, which brings it back
+                                         (see decide, dexRematch) */
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
     if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
@@ -1350,16 +1409,38 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
                                        is that area, the boulder still in the way, and it called the second done a push early) */
             (void)g, (void)n;
         }
-        if (strcmp(frMapLabel(fr, s->mapGroup, s->mapNum), STORY[step].map) || !frMap(fr, &at)) return false;
+        /* The Ruby Path down: done on a floor further down (not the side stairs' floors, B1F_Stairs and B2F_Stairs), or on its
+           own with a walk to the stairs down (back up from B3F, its boulders back too, with no way back past them, B2F's were
+           wanted; not by the planner's areas, which go by where boulders start: B3F's way west is the stairs' area with its
+           boulder half along it). The way back up with the Ruby (no flag): only on B3F to B5F, done with a walk to B3F's side
+           stairs up. */
+        const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
+        bool ruby = !strncmp(STORY[step].map, "MtEmber_RubyPath_B", 18), back = ruby && !STORY[step].flag;
+        bool (^mainFloor)(const char *, char) = ^bool(const char *label, char from) { /* a main floor, from that one down */
+            return !strncmp(label, "MtEmber_RubyPath_B", 18) && !strcmp(label + 19, "F") && label[18] >= from;
+        };
+        if (back && (!frFlag(fr, 0x2DD) || frVar(fr, 0x4076) >= 5 || !mainFloor(here, '3'))) return true;
+        if (ruby && !back && mainFloor(here, STORY[step].map[18] + 1)) return true;
+        if (ruby && putAway.map != (s->mapGroup << 8 | s->mapNum)) putAway.map = s->mapGroup << 8 | s->mapNum, putAway.count = 0;
+        if (strcmp(here, STORY[step].map) || !frMap(fr, &at)) return false;
+        for (int i = 0; ruby && i < at.warpCount; i++) {
+            const char *to = frMapLabel(fr, at.warps[i].group, at.warps[i].num);
+            if ((back ? strstr(to, "_Stairs") != NULL : mainFloor(to, STORY[step].map[18] + 1)) && walkTo(fr, &at, s->x, s->y, at.warps[i].x, at.warps[i].y)) return true;
+        }
+        for (int i = 0; ruby && i < putAway.count; i++)
+            if (putAway.steps[i] == step) return true;
         for (int i = 0; i < at.liveCount; i++)
-            if (at.live[i].localId == STORY[step].boulder) return at.live[i].x == STORY[step].toX && at.live[i].y == STORY[step].toY;
+            if (at.live[i].localId == STORY[step].boulder && at.live[i].x == STORY[step].toX && at.live[i].y == STORY[step].toY) {
+                if (ruby && putAway.count < 8) putAway.steps[putAway.count++] = step;
+                return true;
+            }
         return false;
     }
     if (STORY[step].badge) return s->badges >> (STORY[step].badge - 1) & 1;
     if (STORY[step].var) return frVar(fr, STORY[step].var) >= STORY[step].value; /* (at least: a story's var goes on counting up) */
     if (STORY[step].flag) return frFlag(fr, STORY[step].flag);
     if (STORY[step].move) return knows(fr, s, STORY[step].move);
-    if (!strcmp(STORY[step].item, "TRI-PASS")) return seviiPass(fr);
+    if (STORY[step].item && !strcmp(STORY[step].item, "TRI-PASS")) return seviiPass(fr); /* (or the Rainbow Pass Celio swaps it for) */
     return frHasItem(fr, frItemId(fr, STORY[step].item));
 }
 
@@ -1479,6 +1560,37 @@ static uint32_t errandScript(FR *fr, int step) {
     char script[64];
     snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
     return frSym(fr, script);
+}
+
+/* Past a step, as the story goes: done, or an errand set aside, or a move to teach that's waiting a while */
+static bool skipped(const Bot *b, FR *fr, uint32_t script);
+static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
+    return stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
+           beforeRainbow(fr, step);
+}
+
+static int kantoOwned(FR *fr) {
+    int n = 0;
+    for (int i = 1; i <= DEX_KANTO; i++) n += frOwned(fr, i);
+    return n;
+}
+
+/* Oak's National Dex scene (see STORY) only does something with One Island visited, 60 owned and the scene ready (0x4050
+   at 2): till then that step's not yet, and it's the post-game hunt (or the League again, below). */
+static bool notYet(FR *fr, int step) {
+    return STORY[step].var == 0x4055 && (frVar(fr, 0x4050) != 2 || !frFlag(fr, 0x89B) || kantoOwned(fr) < 60);
+}
+
+/* The League again for the National Dex: the story's at Oak's scene, with all he wants, but the scene's spent (a visit to
+   Pallet Town before One Island or 60 owned): only the Hall of Fame readies it again. Ready for all of them first, as for
+   a legendary knocked out (see leagueReady). */
+static bool dexRematch(const Bot *b, FR *fr, const FRState *s) {
+    if (!sevii() || !frFlag(fr, 0x82C) || frFlag(fr, 0x840) || frVar(fr, 0x4050) == 2 || !frFlag(fr, 0x89B) || frFrames(fr) < b->rematchAfter ||
+        kantoOwned(fr) < 60)
+        return false;
+    int step = 0;
+    while (step < STORY_COUNT && storyPast(b, fr, s, step)) step++; /* (with rematching off: the League's done) */
+    return step < STORY_COUNT && STORY[step].var == 0x4055;
 }
 
 /* Teaching a TM or HM: to whoever in the party can learn it and gives up the least for it (a free slot, or a move
@@ -1851,6 +1963,17 @@ static int storyTrainer(FR *fr, int step) {
     snprintf(script, sizeof script, "%s%s", STORY[step].map, STORY[step].targets[0]);
     int t = frTrainerId(fr, frSym(fr, script));
     return t > 0 ? t : frScriptTrainer(fr, frSym(fr, script));
+}
+
+/* The trainer someone's script battles, wherever in it: frTrainerId reads only how it starts, and Mt. Ember's grunts
+   fight from a branch (once Celio's asked for the Ruby), so beaten they were talked to again and again. -1: none. */
+static int talkTrainer(FR *fr, uint32_t script) {
+    __block int t = frTrainerId(fr, script);
+    if (t <= 0) frScriptEach(fr, script, ^(uint32_t a, int op) {
+            int id = frRead(fr, a + 2, 2);
+            if (op == 0x5C && t <= 0 && frRead(fr, a + 1, 1) <= 9 && id > 0 && id < 743) t = id;
+        });
+    return t;
 }
 
 /* A lesson about a trainer: the one of theirs that beat an earlier run (its species), and what would have answered it. */
@@ -2640,7 +2763,10 @@ static int decide(Bot *b, FR *fr) {
             }
     }
     rematching = false; /* (only once it's ready for all of them: see leagueReady) */
-    for (int i = 0; i < b->goneCount && frFlag(fr, 0x82C) && frFrames(fr) >= b->rematchAfter; i++) rematching |= !frOwned(fr, b->gone[i]);
+    bool shut = frFlag(fr, 0x840) && !frFlag(fr, 0x844); /* the League's shut from the National Dex till Celio's machine links with
+                                       Hoenn (the Plateau's door guard: Lorelei's away), and a rematch waited at its door for good */
+    for (int i = 0; i < b->goneCount && frFlag(fr, 0x82C) && !shut && frFrames(fr) >= b->rematchAfter; i++) rematching |= !frOwned(fr, b->gone[i]);
+    rematching = rematching || dexRematch(b, fr, &s); /* (and for Oak's National Dex scene) */
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
     else if (frFlag(fr, 0x82C) && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14)) rematching = true; /* in the League
@@ -3429,9 +3555,8 @@ static int decide(Bot *b, FR *fr) {
             }
         } else if (stage == BOT_BEAT_BROCK) { /* the story's next step (see STORY): a gym, or someone to see */
             int step = 0;
-            while (b->mission == BOT_PLAY && step < STORY_COUNT && (stepDone(fr, &s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) ||
-                                                                     (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) || beforeRainbow(fr, step)))
-                step++;
+            while (b->mission == BOT_PLAY && step < STORY_COUNT && storyPast(b, fr, &s, step)) step++;
+            if (step < STORY_COUNT && notYet(fr, step)) step = STORY_COUNT; /* (Oak's National Dex scene: the post-game hunt first) */
             if (step < STORY_COUNT && errand(step)) errandStep = step;
             if (step == STORY_COUNT) { /* the Champion: the post-game, the rest of the Pokédex (the plan opens everything that's in
                                           the wild once the Hall of Fame's done), not a stop */
@@ -3493,9 +3618,22 @@ static int decide(Bot *b, FR *fr) {
                                 while (k < destArea.count && destArea.area[k] != a) k++;
                                 if (a && k == destArea.count && k < 4) destArea.area[destArea.count++] = a;
                             }
-                    int mine = worldArea(fr, here, s.x, s.y, true), k = 0;
-                    while (k < destArea.count && destArea.area[k] != mine) k++;
-                    if (here == destination && (!destArea.count || k < destArea.count)) boulder = step;
+                    bool near = !destArea.count;
+                    for (int d = -1, own = worldArea(fr, here, s.x, s.y, false); d < 4 && !near && (d < 0 || !own); d++) { /* (on a tile
+                                       of no area of its own, where the last boulder was, any side: the Ruby Path's B2F pushed one
+                                       off (9,3) and stood there, which is the left side's area first, and the next boulder's is
+                                       the right side's) */
+                        int a = d < 0 ? own : worldArea(fr, here, s.x + DX[d], s.y + DY[d], false);
+                        for (int k = 0; a && k < destArea.count; k++) near |= destArea.area[k] == a;
+                    }
+                    for (int i = 0; here == destination && !near && i < m.liveCount; i++) { /* or a way to it on the live map: a
+                                       boulder pushed off where it starts opens a way the planner (by where they start) doesn't
+                                       know, and the player stays put as it's pushed (B3F's (10,4) right, then to (15,13)) */
+                        bool push;
+                        if (m.live[i].localId == STORY[step].boulder)
+                            near = boulderMove(&m, b, STORY[step].boulder, s.x, s.y, m.live[i].x, m.live[i].y, STORY[step].toX, STORY[step].toY, &push) >= 0;
+                    }
+                    if (here == destination && near) boulder = step;
                 }
             } else if (STORY[step].kind == STEP_FIELD) { /* to its tile; there, the move (below) */
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
@@ -3509,7 +3647,7 @@ static int decide(Bot *b, FR *fr) {
                 for (int i = 0; here == destination && i < 4 && STORY[step].targets[i]; i++) {
                     int x, y, side, trainer;
                     snprintf(who, sizeof who, "%s%s", label, STORY[step].targets[i]);
-                    if ((trainer = frTrainerId(fr, frSym(fr, who))) > 0 && frTrainerBeaten(fr, trainer)) continue; /* beaten: on to the next */
+                    if ((trainer = talkTrainer(fr, frSym(fr, who))) > 0 && frTrainerBeaten(fr, trainer)) continue; /* beaten: on to the next */
                     if (findPerson(fr, &m, frSym(fr, who), &x, &y) || findSign(&m, frSym(fr, who), &x, &y, &side)) {
                         person = STORY[step].targets[i];
                         break;
@@ -3949,7 +4087,14 @@ static int decide(Bot *b, FR *fr) {
             bool push = false;
             for (int i = 0; i < m.liveCount; i++)
                 if (m.live[i].localId == STORY[boulder].boulder) bx = m.live[i].x, by = m.live[i].y;
-            if (bx < 0) b->todoAt = -100000; /* (gone: down the hole) */
+            for (int i = 0; bx < 0 && i < m.templateCount; i++) /* out of sight (the game keeps only those near the screen): towards
+                                       where it starts, where it comes back (the Ruby Path's B3F, 31 wide) */
+                for (int d = 0; m.templates[i].localId == STORY[boulder].boulder && !(m.templates[i].flag && frFlag(fr, m.templates[i].flag)) && d < 4; d++) {
+                    int x = m.templates[i].x + DX[d], y = m.templates[i].y + DY[d];
+                    if (x >= 0 && y >= 0 && x < w && y < m.height && !blocked(&m, b, x, y)) goal[y * w + x] = 1, kind = WALK;
+                }
+            if (bx < 0 && kind != WALK) b->todoAt = -100000; /* (gone: down the hole) */
+            else if (bx < 0) b->activity = BOT_STORY;
             else if (!frFlag(fr, 0x805)) kind = TALK, talkX = bx, talkY = by, talkGoals(fr, &m, b, bx, by, goal);
             else if ((d = boulderMove(&m, b, STORY[boulder].boulder, s.x, s.y, bx, by, STORY[boulder].toX, STORY[boulder].toY, &push)) >= 0) {
                 b->lastDir = d, b->facing = -1;
