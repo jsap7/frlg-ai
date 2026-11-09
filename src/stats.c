@@ -22,7 +22,7 @@ typedef struct { /* what's read every EVERY frames, compared as a whole */
     uint16_t bag[400];
     uint8_t badges, hms, eliteFour;
     bool champion;
-    uint64_t story; /* story steps whose mark is set */
+    uint64_t story[2]; /* story steps whose mark is set (up to 128: storyCount) */
 } Snapshot;
 
 typedef struct { /* a battle as it plays */
@@ -225,7 +225,7 @@ static void readSnapshot(StatsWork *w, FR *fr, Snapshot *s) {
         botStoryMark(k, &badge, &var, &value, &flag, &move, &item);
         bool done = badge ? s->badges >> (badge - 1) & 1 : var ? frVar(fr, var) >= value : flag ? frFlag(fr, flag) : move ? knowsMove(w, w->storyMove[k])
                   : w->storyItem[k] > 0 && w->storyItem[k] < 400 && s->bag[w->storyItem[k]];
-        s->story |= (uint64_t)done << k;
+        s->story[k / 64] |= (uint64_t)done << k % 64;
     }
 }
 
@@ -393,7 +393,7 @@ static void commit(StatsGame *g, StatsWork *w, FR *fr, const Snapshot *a, const 
     for (int e = 0; e < 4; e++)
         if ((s->eliteFour & ~a->eliteFour) >> e & 1) milestone(g, MILESTONE_ELITE_FOUR, e + 1, ELITE_FOUR[e], at);
     for (int k = 0; k < w->storyCount; k++)
-        if ((s->story & ~a->story) >> k & 1) milestone(g, MILESTONE_STORY, k, botStoryName(k), at);
+        if ((s->story[k / 64] & ~a->story[k / 64]) >> k % 64 & 1) milestone(g, MILESTONE_STORY, k, botStoryName(k), at);
     if (s->champion && !a->champion) champion(g, w, fr, at);
 }
 
