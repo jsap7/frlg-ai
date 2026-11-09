@@ -558,6 +558,20 @@ static int battle(Bot *b, FR *fr) {
             b->offered = bt.foeNext + 1, b->switchTo = lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 ? lead : -1, b->switchTries = 0;
             if (b->switchTo >= 0) b->switchSpecies = s.party[lead].speciesId, b->switchLevel = s.party[lead].level;
         }
+        if (!bt.trainer && me->hp == 0 && b->mission == BOT_PLAY) { /* "Use next POKéMON?" against a legendary (or a shiny), with
+                                       balls and someone fresh: YES, on with the balls (NO runs: run 1 got away from Moltres at 5% HP
+                                       with 38 Ultra Balls left, once Alakazam fainted) */
+            FRState s;
+            FRMonData wild;
+            frState(fr, &s);
+            bool shiny = frEnemyData(fr, 0, &wild) && frShiny(wild.personality, wild.otId), fresh = false;
+            for (int i = 0; i < s.partyCount; i++) fresh |= i != bt.partySlot && s.party[i].hp * 2 >= s.party[i].maxHp;
+            if ((bt.once || shiny) && fresh && ballsHeld(b, fr)) {
+                snprintf(b->goal, sizeof b->goal, "Next Pokémon out: on with the catch");
+                because(b, "It won't come again: another one out, and more balls");
+                return bt.yesNoCursor ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
+            }
+        }
         if (b->switchTo < 0) return press(b, FR_B, 4, 12, "NO");
         b->healItem = b->healSpecies = 0; /* (an item from the turn before is used: it's this screen now) */
         FRMon next[6];
@@ -1407,6 +1421,9 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             if (frOwned(fr, 146) && (frOwned(fr, 126) || !leafGreen)) return true;
             if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (not by the planner's area on the outside: the tile by the boulder
                                        is that area, the boulder still in the way, and it called the second done a push early) */
+            if (!strcmp(here, "MtEmber_Exterior") && s->y < 30) return true; /* up the mountain, by the Summit's and the Summit Path's
+                                       doors: past them (run 1, out of the Summit at (29,8), went back for the boulders at the foot,
+                                       put back as it left, and stood still) */
             (void)g, (void)n;
         }
         /* The Ruby Path down: done on a floor further down (not the side stairs' floors, B1F_Stairs and B2F_Stairs), or on its
@@ -1547,7 +1564,13 @@ static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, Wo
 /* In Seafoam with its boulders still to do (after the Hall of Fame, Articuno not caught): nothing else till they're down, since
    leaving puts B3F's back (run 6 went for Zapdos between two, and did B3F's three times over). */
 static bool seafoamPuzzle(FR *fr, const FRState *s) {
-    return frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "SeafoamIslands_", 15);
+    const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
+    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(here, "SeafoamIslands_", 15)) return true;
+    for (int k = 0; !strcmp(here, "MtEmber_Summit") && !frFlag(fr, 0x52) && k < STORY_COUNT; k++) /* Mt. Ember's summit the same: its
+                                       boulders before Moltres (the errand walked at Moltres with them in the way: run 1, "No way
+                                       through") */
+        if (STORY[k].kind == STEP_BOULDER && STORY[k].map && !strcmp(STORY[k].map, here) && !stepDone(fr, s, k)) return true;
+    return false;
 }
 
 /* A side errand (the rods): the story goes on without it, so one there's no way to from here is left for a while (the
