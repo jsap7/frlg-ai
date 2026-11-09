@@ -158,12 +158,16 @@ bool frBagCursor(FR *fr, int *pocket, int *index); /* while the bag screen is op
 int frBagSlot(FR *fr, int pocket, int item);       /* where an item sits in a pocket, or -1 */
 int frItemPrice(FR *fr, int item);
 
-/* A Poké Mart's screens, read from the game's running tasks: BUY / SELL / SEE YA, the list of what's for sale (row:
-   its cursor), and the quantity box (quantity: what it shows). Messages and YES / NO in between count as none. */
-enum { FR_SHOP_NONE, FR_SHOP_MENU, FR_SHOP_LIST, FR_SHOP_QUANTITY };
+/* A Poké Mart's screens, read from the game's running tasks: BUY / SELL / SEE YA (row: its cursor), the list of what's
+   for sale (row: its cursor), and the quantity box (quantity: what it shows). Messages and YES / NO in between count as
+   none. SELL opens the bag (frBagCursor says where): picking an item there (item: which), how many (up to most), YES / NO
+   to the price (row: its cursor), then "Turned over the X", which A or B closes; FR_SHOP_SELLING is the bag between those
+   (a message printing, a pocket turning), where a press could land on the list and sell something else. */
+enum { FR_SHOP_NONE, FR_SHOP_MENU, FR_SHOP_LIST, FR_SHOP_QUANTITY, FR_SHOP_SELL, FR_SHOP_SELL_QUANTITY, FR_SHOP_SELL_YES_NO, FR_SHOP_SOLD, FR_SHOP_SELLING };
 typedef struct {
     int phase, row, quantity;
     int itemCount, items[16];
+    int item, most;
 } FRShop;
 int frShop(FR *fr, FRShop *shop); /* the phase */
 
