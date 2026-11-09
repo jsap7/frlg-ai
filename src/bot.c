@@ -2512,6 +2512,9 @@ static int decide(Bot *b, FR *fr) {
     for (int i = 0; i < b->goneCount && frFlag(fr, 0x82C) && frFrames(fr) >= b->rematchAfter; i++) rematching |= !frOwned(fr, b->gone[i]);
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
+    else if (frFlag(fr, 0x82C) && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14)) rematching = true; /* in the League
+                                       after the Hall of Fame, its doors shut behind: on to the Champion, the only way out (runs 3 and 6,
+                                       restarted inside by a deploy, forgot why they'd come and waited in Bruno's and Lorelei's rooms) */
     /* After the Hall of Fame it must never black out: heal at 70%, and run from the wild at half HP */
     if (frFlag(fr, 0x82C)) b->healAt = b->healAt < 70 ? 70 : b->healAt, b->runAt = b->runAt < 50 ? 50 : b->runAt;
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
