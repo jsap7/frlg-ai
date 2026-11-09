@@ -1259,7 +1259,7 @@ static bool pastVictoryRoad(FR *fr, const FRState *s) {
 /* The Sevii steps, and the Seagallop: off in the fleet till they're trusted to bring a run home again (FR_SEVII=1 for tests) */
 static bool sevii(void) {
     static int on = -1;
-    if (on < 0) on = getenv("FR_SEVII") != NULL;
+    if (on < 0) on = getenv("FR_NO_SEVII") == NULL; /* (on now Bill brings a run home; FR_NO_SEVII=1 turns them off) */
     return on;
 }
 
