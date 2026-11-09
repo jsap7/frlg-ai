@@ -413,6 +413,14 @@ static int valuables(FR *fr, int *first) {
     return worth;
 }
 
+/* Room in the bag for one more of an item: some there already to add to, or a free slot in its pocket (Items holds 42 kinds:
+   runs 1 and 3, theirs full, asked the clerk for Potions they couldn't take and asked again, for hours) */
+static bool bagRoom(FR *fr, int item) {
+    int pocket = item > 0 ? frItemPocket(fr, item) - 1 : -1;
+    return pocket < 0 || pocket > 4 || frBagSlot(fr, pocket, item) >= 0 || frBagSlot(fr, pocket, 0) >= 0;
+}
+static bool pocketFull(FR *fr) { return frBagSlot(fr, 0, 0) < 0; } /* (Items: then valuables are sold, whatever the money) */
+
 static int healsHeld(FR *fr) {
     int held = 0;
     for (int k = 0; k < 4; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
@@ -871,32 +879,36 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         if (sh->items[i] == b->buyItem) row = i, item = b->buyItem, want = 1;
     for (int k = 0; k < 3 && row < 0; k++)
         for (int i = 0; i < sh->itemCount; i++)
-            if (sh->items[i] == b->balls[k] && (k == 2 || frMoney(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
+            if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i]) && (k == 2 || frMoney(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
     for (int k = 1; k >= 0 && row < 0; k--) /* only pricier ones on sale: the cheaper of those */
         for (int i = 0; i < sh->itemCount; i++)
-            if (sh->items[i] == b->balls[k]) row = i, b->ball = b->balls[k];
+            if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i])) row = i, b->ball = b->balls[k];
     int ballsFor = b->shopFor > 5 ? b->shopFor : 5; /* never under five: a shiny can come any time (run 2, 8 badges, carried none) */
-    if (item) {} /* (the one thing asked for) */
-    else if (balls < ballsFor && row >= 0) item = b->ball, want = ballsFor - balls;
+    bool cureShort = false; /* before the first badge, two Antidotes before more balls too (Weedle's poison) */
+    for (int i = 0; i < sh->itemCount && !frFlag(fr, 0x820); i++)
+        cureShort |= sh->items[i] == frItemId(fr, "ANTIDOTE") && frItemCount(fr, sh->items[i]) < 2 && frMoney(fr) - shopReserve(fr) >= frItemPrice(fr, sh->items[i]);
+    if (item) {}
+    else if (balls < ballsFor && row >= 0 && ((heals >= 3 && !cureShort) || !balls)) item = b->ball, want = ballsFor - balls; /* (healing items first when
+                                       short: run 2's ¥3000 went on ten balls and a Potion, and Weedle's poison did the rest) */
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
         row = -1, keep = shopReserve(fr);
         for (int k = 3; k >= 0 && !item; k--)
             for (int i = 0; i < sh->itemCount; i++)
-                if (sh->items[i] == frItemId(fr, HEALS[k]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
-        want = b->healFor - heals;
+                if (sh->items[i] == frItemId(fr, HEALS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
+        want = (frFlag(fr, 0x820) ? b->healFor : 4) - heals; /* (before the first badge four, and then Antidotes: the money's short) */
         int revives = frItemCount(fr, frItemId(fr, "REVIVE"));
         for (int i = 0; i < sh->itemCount && (!item || want <= 0) && revives < 3; i++) /* and a few Revives */
-            if (sh->items[i] == frItemId(fr, "REVIVE") && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
+            if (sh->items[i] == frItemId(fr, "REVIVE") && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
                 row = i, item = sh->items[i], want = 3 - revives;
         int antidotes = frItemCount(fr, frItemId(fr, "ANTIDOTE"));
         for (int i = 0; i < sh->itemCount && (!item || want <= 0) && antidotes < 2; i++) /* and two Antidotes (see fieldHeal) */
-            if (sh->items[i] == frItemId(fr, "ANTIDOTE") && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
+            if (sh->items[i] == frItemId(fr, "ANTIDOTE") && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
                 row = i, item = sh->items[i], want = 2 - antidotes;
         int repels = 0; /* and with everyone at the cap, Repels (the strongest sold) */
         for (int k = 0; k < 3; k++) repels += frItemCount(fr, frItemId(fr, REPELS[k]));
         for (int k = 0; k < 3 && b->capped && (!item || want <= 0) && repels < 5; k++)
             for (int i = 0; i < sh->itemCount && (!item || want <= 0); i++)
-                if (sh->items[i] == frItemId(fr, REPELS[k]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i], want = 5 - repels;
+                if (sh->items[i] == frItemId(fr, REPELS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i], want = 5 - repels;
     }
     int price = item ? frItemPrice(fr, item) : 0;
     bool enough = !item || want <= 0 || !price || frMoney(fr) - keep < price;
@@ -965,8 +977,10 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     for (int i = 0; i < s->partyCount; i++) members += s->party[i].speciesId != 0;
     bool fetch = b->teamOp == TEAM_FETCH && p->partySlot < 0 && stillStored(fr, p), store = fetch && members == 6;
     int slot = -1; /* the pick's party slot, if it's in the party */
-    for (int i = 0; i < s->partyCount && b->teamOp == TEAM_LEAD; i++)
-        if (s->party[i].speciesId == p->species && s->party[i].level >= p->level && (slot < 0 || i == p->partySlot)) slot = i;
+    for (int i = 0; i < s->partyCount && b->teamOp == TEAM_LEAD; i++) /* of two the same, the one nearest its level, not by its old slot
+                                       (run 4's Fearows, 37 and 33, swapped places for hours: once swapped, slot 5 held the other) */
+        if (s->party[i].speciesId == p->species && s->party[i].level >= p->level &&
+            (slot < 0 || s->party[i].level < s->party[slot].level || (s->party[i].level == s->party[slot].level && i == p->partySlot))) slot = i;
     bool lead = b->teamOp == TEAM_LEAD && slot > 0;
     int partner = b->teamOp == TEAM_PARTNER ? partnerFor(s) : -1;
     bool pair = partner > 1 && s->party[partner].level > s->party[1].level; /* (a tie: it's as good where it is) */
@@ -1055,9 +1069,19 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
         if (!lead) return press(b, FR_B, 4, 12, "B");
         return pickRow(b, mu->cursor, mu->switching ? 0 : slot, mu->switching ? "here" : p->name);
     case FR_MENU_PARTY_ACTIONS: {
-        int row = -1;
+        int row = -1, chosen = pair ? partner : slot, fields = 0;
         for (int i = 0; i < mu->count; i++)
             if (mu->items[i] == FR_ACTION_SWITCH) row = i;
+        static const char *FIELD[12] = {"FLASH", "CUT", "FLY", "STRENGTH", "SURF", "ROCK SMASH", "WATERFALL", "TELEPORT", "DIG", "MILK DRINK", "SOFTBOILED", "SWEET SCENT"};
+        for (int k = 0; chosen >= 0 && chosen < s->partyCount && k < 4; k++) {
+            FRMove mv;
+            for (int f = 0; s->party[chosen].moves[k] && f < 12 && frMoveInfo(fr, s->party[chosen].moves[k], &mv); f++) fields += !strcmp(mv.name, FIELD[f]);
+        }
+        static _Thread_local int waits;
+        if ((lead || pair) && mu->count < 4 + fields && waits++ < 20) return press(b, 0, 0, 2, "wait"); /* the list still being made (its
+                                       field moves come in after: run 4 read four rows for a Fearow with Fly, picked SUMMARY for SWITCH,
+                                       and went round the party menu for hours) */
+        waits = 0;
         if ((!lead && !pair) || row < 0) return press(b, FR_B, 4, 12, "B");
         return pickRow(b, mu->cursor, row, "SWITCH");
     }
@@ -1532,15 +1556,22 @@ static int ferryRows(FR *fr, int from, int rows[12]) {
    from. Returns the port (r: the way there) and sets the row to choose (b->choiceRow, of b->sailRows) and where to (b->sailTo);
    -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see the choice list in decide). Which ports walk there is
    worked out once a game minute. */
+static int flyer(FR *fr, const FRState *s);
+static bool onSevii(FR *fr, int map);
 static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, WorldRoute *r) {
     static _Thread_local struct { FR *fr; int destination; long at; int maps[8], goes; } c; /* goes: bit p, port p's landing walks there */
     if (!sevii() || frFrames(fr) < b->ferryRest) return -1;
     if (c.fr != fr || c.destination != destination || frFrames(fr) - c.at > 3600 || frFrames(fr) < c.at) {
         c.fr = fr, c.destination = destination, c.at = frFrames(fr), c.goes = 0;
+        FRState st;
+        frState(fr, &st);
+        bool flies = flyer(fr, &st) >= 0 && !onSevii(fr, destination); /* (landed in Kanto, it flies the rest: run 1 on Kindle Road saw no
+                                       way to the Indigo Plateau, Victory Road's boulders walling the walk as the ROM has them) */
         for (int p = 0, g, n; p < 8; p++) {
             WorldRoute t;
             c.maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
-            if (c.maps[p] >= 0 && worldRoute(fr, c.maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) { return map == destination; }, &t))
+            if (c.maps[p] >= 0 && ((flies && !onSevii(fr, c.maps[p])) ||
+                                   worldRoute(fr, c.maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) { return map == destination; }, &t)))
                 c.goes |= 1 << p;
         }
     }
@@ -2360,12 +2391,11 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     for (int i = 0; i < s->partyCount; i++) party += (uint32_t)s->party[i].speciesId * 2654435761u;
     if (step == b->pickGym && b->pickParty == (int)party && frFrames(fr) - b->pickAt <= 20 * 3600 && !there) { /* (and for 20
                                        game minutes: worked out again, two as good can trade places) */
-        for (int i = 0; b->pick.found && b->pick.partySlot >= 0 && i < s->partyCount; i++) /* where it is now (it was put first:
-                                       run 5 kept putting Lapras first, already first, by where it had been) */
-            if (s->party[i].speciesId == b->pick.species && s->party[i].level >= b->pick.level) {
-                b->pick.partySlot = i;
-                break;
-            }
+        int at = -1; /* where it is now (it was put first: run 5 kept putting Lapras first, already first, by where it had been): of two
+                        the same, the one nearest its level (run 4's Fearows, 37 and 33: the 37 was found for the 33, already first) */
+        for (int i = 0; b->pick.found && b->pick.partySlot >= 0 && i < s->partyCount; i++)
+            if (s->party[i].speciesId == b->pick.species && s->party[i].level >= b->pick.level && (at < 0 || s->party[i].level < s->party[at].level)) at = i;
+        if (at >= 0) b->pick.partySlot = at;
         return;
     }
     int leader = storyTrainer(fr, step), tough = lostTo(b, leader, NULL);
@@ -3241,7 +3271,7 @@ static int decide(Bot *b, FR *fr) {
         return press(b, a ? FR_A : FR_B, 4, 8, a ? "A" : "B");
     }
     b->justPicked = b->talking = false;
-    if (b->sellNow) b->sellNow = false, b->sellSince = frMoney(fr) >= SELL_BELOW ? 0 : b->sellSince; /* (free to walk: the Mart's
+    if (b->sellNow) b->sellNow = false, b->sellSince = frMoney(fr) >= SELL_BELOW && !pocketFull(fr) ? 0 : b->sellSince; /* (free to walk: the Mart's
                                        words are over; short still, the trip goes on, on the same clock: see sell) */
     if (s.forced) return press(b, 0, 0, 4, "wait"); /* carried along (the spinning floor): nothing to press till it stops */
     FRMap m;
@@ -3357,6 +3387,12 @@ static int decide(Bot *b, FR *fr) {
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
         b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
+        if (stage == BOT_PLAY && b->mission == BOT_PLAY && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 && !s.surfing &&
+            strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && frFrames(fr) - b->healShopAt > 30 * 3600 &&
+            nearby(fr, here, s.x, s.y, "_Mart"))
+            stage = BOT_BEAT_BROCK; /* short of healing items, with a Mart near: that before what's in reach (run 2's new games went into
+                                       Viridian Forest with ¥3000 and nothing, Weedle poisoned Squirtle, and walking out it fainted:
+                                       nine blackouts running), see below */
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
@@ -3586,7 +3622,7 @@ static int decide(Bot *b, FR *fr) {
                 hunt = true, depth = 8, b->wantBalls = false;
         }
         if (stage == BOT_CATCH) {
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && frFlag(fr, 0x82C) && frMoney(fr) < SELL_BELOW && frFrames(fr) >= b->sellAfter &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter &&
                    frFrames(fr) >= b->quietUntil && strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && valuables(fr, NULL) &&
                    martNear(fr, here, s.x, s.y)) { /* short of money after the Hall of Fame: the valuables to a Mart (see sell) */
             if (!b->sellSince) b->sellSince = frFrames(fr);
@@ -3598,7 +3634,7 @@ static int decide(Bot *b, FR *fr) {
             kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, depth = 24;
             what = "Sell valuables at the nearest Mart";
             because(b, "₽%d, and no trainers left to pay out: the bag's valuables fetch ₽%d", frMoney(fr), valuables(fr, NULL));
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && (!b->rush || healsHeld(fr) < 3) && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
                    frFrames(fr) - b->healShopAt > 30 * 3600 && nearby(fr, here, s.x, s.y, "_Mart")) { /* low on healing items, with
@@ -4490,7 +4526,7 @@ static int decide(Bot *b, FR *fr) {
             }
             b->facing = -1;
             if (b->shopping) { /* ten, or what the money stretches to */
-                int worth = frFlag(fr, 0x82C) && frMoney(fr) < SELL_BELOW && frFrames(fr) >= b->sellAfter ? valuables(fr, NULL) : 0;
+                int worth = frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter ? valuables(fr, NULL) : 0;
                 if ((b->sellNow = worth > 0)) /* valuables first (see sell) */
                     b->sellWorth = worth, b->sellTries = 0, b->sellSince = b->sellSince ? b->sellSince : frFrames(fr);
                 int count = (frMoney(fr) + worth) / 200; /* ten, or what the money stretches to at a Poké Ball's price */
