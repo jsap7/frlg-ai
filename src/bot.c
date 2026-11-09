@@ -524,8 +524,15 @@ static int battle(Bot *b, FR *fr) {
         strength[i] = me->power[i] * (me->moveType[i] == me->types[0] || me->moveType[i] == me->types[1] ? 1.5 : 1);
         strongest = fmax(strongest, strength[i]);
     }
-    for (int i = 0; i < 4; i++) strongPP += strength[i] >= strongest * 0.75 ? me->pp[i] : 0;
-    if (me->species) b->lowPP = attackPP < 8 || strongPP < 6;
+    int strongFull = 0; /* the strong ones' PP when full: a lone Blizzard has 5, so "under 6" was low straight from the Center (run 3's
+                           Jynx went back for PP after every walk out) */
+    for (int i = 0; i < 4; i++) {
+        FRMove info;
+        if (strength[i] < strongest * 0.75 || !strength[i]) continue;
+        strongPP += me->pp[i];
+        strongFull += frMoveInfo(fr, me->moves[i], &info) ? info.pp : 10;
+    }
+    if (me->species) b->lowPP = attackPP < 8 || strongPP < (strongFull >= 12 ? 6 : strongFull / 2);
     b->activity = BOT_BATTLE;
     if (me->moves[b->bestMove] && b->moveScore[b->bestMove] > 0) {
         double effect = frTypeEffect(fr, me->moveType[b->bestMove], foe->types[0], foe->types[1]);
@@ -1418,7 +1425,8 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
             int g, n;
             bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
-            if (frOwned(fr, 146) && (frOwned(fr, 126) || !leafGreen)) return true;
+            if ((frOwned(fr, 146) || frFlag(fr, 0x52)) && (frOwned(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone till
+                                       the League again: run 1 went back and forth between them and Celio, with Moltres knocked out) */
             if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (not by the planner's area on the outside: the tile by the boulder
                                        is that area, the boulder still in the way, and it called the second done a push early) */
             if (!strcmp(here, "MtEmber_Exterior") && s->y < 30) return true; /* up the mountain, by the Summit's and the Summit Path's
@@ -2480,7 +2488,15 @@ static int flyer(FR *fr, const FRState *s) {
 /* A town to fly to on the way somewhere (`destination`, or the nearest map ending in `kindOf`), -1 if walking's as good:
    when the walk crosses 4 doors (or map edges) more than the way from one it can fly to. Worked out every 10 game
    seconds, outdoors, with someone who knows Fly. */
+/* On the Sevii Islands (their map sections, ONE ISLAND on): Fly's map there is the islands', so none of Kanto's towns (the
+   only ones in towns) can be flown to (run 1, on Mt. Ember, stood on the islands' map trying for Vermilion) */
+static bool onSevii(FR *fr, int map) {
+    int sec = frMapSection(fr, map >> 8, map & 255);
+    return sec >= 143 && sec < 196; /* MAPSEC_ONE_ISLAND .. (Kanto's are 88-142) */
+}
+
 static int flyTarget(Bot *b, FR *fr, const FRState *s, int here, int destination, const char *kindOf, const Areas *areas) {
+    if (onSevii(fr, here)) return -1;
     if (frFrames(fr) - b->flyCheck < 600 && b->flyFor == destination) return -1;
     b->flyCheck = frFrames(fr), b->flyFor = destination;
     int type = frMapType(fr, here >> 8, here & 255);
@@ -2869,7 +2885,8 @@ static int decide(Bot *b, FR *fr) {
         const DexPlan *p = dexNow(fr);
         int here = s.mapGroup << 8 | s.mapNum;
         for (int n = 1; n <= DEX_KANTO; n++)
-            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && staticGone(fr, here, p->e[n].script, here)) {
+            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && staticGone(fr, p->e[n].map, p->e[n].script, here)) { /* (from
+                                       anywhere: run 1, restarted by a deploy, forgot Moltres was knocked out and never went back) */
                 bool known = false;
                 for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
                 if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
@@ -3017,6 +3034,9 @@ static int decide(Bot *b, FR *fr) {
         else if (s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.locked || !s.overworld))
             return flyMenus(b, fr, &s, &mu); /* (a message up on the field: read on as usual, below) */
     }
+    int flyX, flyY;
+    if (b->flyTo < 0 && !s.battle && frFlyCursor(fr, &flyX, &flyY)) /* Fly's map up with nowhere to go (a flight given up): off it */
+        return press(b, FR_B, 4, 12, "B: off Fly's map");
     if (b->fieldMove) { /* a field move from the party menu (a STEP_FIELD's), half a minute at most */
         if (frFrames(fr) - b->fieldAt > 1800) b->fieldMove = 0;
         else if (s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.locked || !s.overworld)) return fieldMenus(b, fr, &s, &mu);
@@ -3975,7 +3995,7 @@ static int decide(Bot *b, FR *fr) {
             if (found) foundPass = pass;
         }
         int mapType = frMapType(fr, here >> 8, here & 255); /* (Fly's only from outdoors: towns, routes, the sea) */
-        if (train && foundPass != 0 && !b->object && b->mission == BOT_PLAY && s.overworld && !s.locked && flyer(fr, &s) >= 0 &&
+        if (train && foundPass != 0 && !b->object && b->mission == BOT_PLAY && s.overworld && !s.locked && flyer(fr, &s) >= 0 && !onSevii(fr, here) &&
             (mapType == 1 || mapType == 2 || mapType == 3 || mapType == 6)) { /* none at its level
                                        a walk away: grass at its level by a town it can fly to (from the Indigo Plateau, a walk only
                                        reaches Victory Road's 40s and Route 22's 3s) */
@@ -4106,7 +4126,7 @@ static int decide(Bot *b, FR *fr) {
             }
             int inside = frMapType(fr, here >> 8, here & 255); /* (indoors with a flyer: out, to fly there; runs 1 and 6 waited in the
                                        Plateau's Center for Bill in Cinnabar, Fly only working outdoors) */
-            bool flyOut = flyer(fr, &s) >= 0 && inside != 1 && inside != 2 && inside != 3 && inside != 6;
+            bool flyOut = flyer(fr, &s) >= 0 && inside != 1 && inside != 2 && inside != 3 && inside != 6 && !onSevii(fr, here);
             if (flyOut && worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
                     int t = frMapType(fr, map >> 8, map & 255);
                     return t == 1 || t == 2 || t == 3 || t == 6;
