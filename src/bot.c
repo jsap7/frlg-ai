@@ -2816,6 +2816,14 @@ static bool staticGone(FR *fr, int map, uint32_t script, int here) {
         if (at.templates[i].script == script) flag = at.templates[i].flag, id = at.templates[i].localId;
     if (flag < 0) return true;
     (void)id;
+    __block int fought = -1; /* the flag its own script sets once it's fought and won or caught (Zapdos 0x2BF, Moltres 0x2BD, Mewtwo
+                                0x2BC; not the scratch 0x807): set, it's gone till the League again; run from, it isn't (the map's
+                                scripts' last check before showing it was Electrode's, and Zapdos knocked out read as run from) */
+    frScriptEach(fr, script, ^(uint32_t a, int op) {
+        int f = frRead(fr, a + 1, 2);
+        if (op == 0x29 && f != 0x807 && f != flag && f >= 0x200 && f < 0x500 && fought < 0) fought = f;
+    });
+    if (fought > 0) return frFlag(fr, fought);
     if (!flag || !frFlag(fr, flag)) return false;
     uint32_t roots[64];
     int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
@@ -2928,8 +2936,43 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
-    if (frFlag(fr, 0x82C) && frFrames(fr) % 60 == 0) { /* on a legendary's map, now and then: knocked out? (see rematching; looked at
-                                       here, not by an errand: run 6 was off for the Old Amber, and walked out never seeing Zapdos gone) */
+    /* A soft reset for a legendary (the user's rule allows them for one-chance Pokémon): on its map, not yet caught, the game's
+       kept as it is; knocked out (its own "fought" flag set, not owned), that's put back and it's tried again, a little later each
+       time so the battle goes differently. FireRed and LeafGreen never bring a knocked-out bird or Mewtwo back (the League again
+       only resets Navel Rock's and Birth Island's: 0x2F5-0x2F7), and runs 1 and 3 lost Zapdos and Moltres that way. */
+    static _Thread_local struct { const Bot *b; int species, map, tries; long waitUntil; char path[256]; } sr;
+    if (sr.b != b) memset(&sr, 0, sizeof sr), sr.b = b, snprintf(sr.path, sizeof sr.path, "%s/frlg-soft-%p.state", getenv("TMPDIR") ?: "/tmp", (void *)b);
+    if (frFlag(fr, 0x82C) && s.overworld && !s.battle && b->mission == BOT_PLAY) {
+        int here = s.mapGroup << 8 | s.mapNum;
+        if (sr.species && frOwned(fr, sr.species)) sr.species = 0, sr.tries = 0, remove(sr.path); /* caught */
+        if (sr.species && here != sr.map && !s.locked) sr.species = 0, remove(sr.path); /* (left its map: a new keep next time) */
+        if (sr.species && here == sr.map && !s.locked) {
+            const DexEntry *e = &dexNow(fr)->e[sr.species];
+            if (staticGone(fr, e->map, e->script, here) && sr.tries < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
+                sr.tries++, sr.waitUntil = frFrames(fr) + 30 + 37 * sr.tries;
+                char name[16];
+                frSpeciesName(fr, sr.species, name); /* (national is the species number for the first 251) */
+                snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, sr.tries + 1);
+                because(b, "It was knocked out, and it never comes back: the game as it was before the battle");
+                b->throws = 0, b->movedAt = b->progressAt = frFrames(fr);
+                return press(b, 0, 0, 1, "-");
+            }
+        }
+        if (sr.species && frFrames(fr) < sr.waitUntil && frFrames(fr) + 4000 > sr.waitUntil) { /* a little later each try */
+            snprintf(b->goal, sizeof b->goal, "Soft reset: a moment before the next try");
+            b->movedAt = b->progressAt = frFrames(fr);
+            return press(b, 0, 0, 1, "-");
+        }
+        if (!sr.species && !s.locked) {
+            const DexPlan *p = dexNow(fr);
+            for (int n = 1; n <= DEX_KANTO && !sr.species; n++)
+                if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && !frOwned(fr, n) &&
+                    !staticGone(fr, here, p->e[n].script, here) && frSaveState(fr, sr.path))
+                    sr.species = n, sr.map = here, sr.waitUntil = 0;
+        }
+    }
+    if (frFlag(fr, 0x82C) && frFrames(fr) % 60 == 0) { /* knocked out for good (no soft reset kept, or out of tries): not looked for
+                                       again (the League doesn't bring it back: see the soft reset above) */
         const DexPlan *p = dexNow(fr);
         int here = s.mapGroup << 8 | s.mapNum;
         for (int n = 1; n <= DEX_KANTO; n++)
@@ -2943,7 +2986,7 @@ static int decide(Bot *b, FR *fr) {
     rematching = false; /* (only once it's ready for all of them: see leagueReady) */
     bool shut = frFlag(fr, 0x840) && !frFlag(fr, 0x844); /* the League's shut from the National Dex till Celio's machine links with
                                        Hoenn (the Plateau's door guard: Lorelei's away), and a rematch waited at its door for good */
-    for (int i = 0; i < b->goneCount && frFlag(fr, 0x82C) && !shut && frFrames(fr) >= b->rematchAfter; i++) rematching |= !frOwned(fr, b->gone[i]);
+    (void)shut; /* (a knocked-out legendary no longer sends it back to the League: it never comes back in FireRed and LeafGreen) */
     rematching = rematching || dexRematch(b, fr, &s); /* (and for Oak's National Dex scene) */
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
