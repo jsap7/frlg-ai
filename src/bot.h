@@ -156,16 +156,18 @@ typedef struct {
     long flyBadUntil;
     int16_t gone[4];                     /* legendaries found knocked out (back after the League again), how many */
     int goneCount;
-    long rematchAfter;
-    int hiddenMap, hiddenX, hiddenY;
+    long rematchAfter;                   /* not ready for that rematch, and no one to train for it: not till then */
+    int hiddenMap, hiddenX, hiddenY;     /* a hidden item being gone for (a Moon Stone), -1 for none */
     long pcOpens[4], pcSeenAt, pcBlockUntil; /* the PC watchdog: its last four openings, last seen, and no PC till then */
-    int pcOpenIx, pcLoops;
+    int pcOpenIx, pcLoops;               /* ...openings counted, and loops caught */
     int choiceRow;                       /* a script's choice list's row wanted (-1: none, then A or B as usual) */
     int cornerMap, cornerPrice;          /* the Game Corner errand (Porygon): where, which person, what for, the price */
     const char *cornerPerson, *cornerWhat;
-    uint32_t goalHash, loopHash[8];      /* the loop watchdog by goals (see botStep): the goal now, the last 8 team jobs taken up */
+    uint32_t loopHash[8];                /* the loop watchdog by goals (see botStep): the last 8 team jobs taken up again */
     long loopAt[8];
-    int loopIx;               /* ...openings counted, and loops caught */     /* a hidden item being gone for (a Moon Stone), -1 for none */                   /* not ready for that rematch, and no one to train for it: not till then */
+    int loopIx;
+    bool pcRound;                        /* at the field's menus (the PC's, START's) or A at the PC since the field last
+                                            planned: a team job taken up after that is another go at it, not the walk there */
     long quietUntil;                     /* after a stall: the side jobs rest till then */
     bool healCure;                       /* the item being used cures poison: done once it's cured */
     long walledAt;                       /* the Mansion: when the live map last had no way the world saw */

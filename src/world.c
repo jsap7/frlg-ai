@@ -197,6 +197,18 @@ static Place *load(FR *fr, int map) {
         sea[i] = surf && !m.wall[i] && m.water[i] && (!frRough(m.behavior[i]) || calm);
         open[i] = sea[i] || (!m.wall[i] && !m.water[i] && ledgeWay(m.behavior[i]) < 0 && frSpinWay(m.behavior[i]) < 0);
     }
+    /* Ground at the water's level (1) beside it is the water's too: a surfer rides onto it, still surfing, and back off, and
+       no one walking gets there (only off the water onto level 3). A few tiles in all, each shut in by water and walls:
+       behind Vermilion's Fan Club, two on Route 12, One Island, Seafoam's floors below, the Memorial Pillar. Run 4 surfed
+       onto Vermilion's, an area of its own that reached nothing, and gave up on Farfetch'd's trade from there. */
+    for (bool more = surf; more;) {
+        more = false;
+        for (int i = 0; i < n; i++)
+            for (int d = 0; d < 4 && open[i] && !sea[i] && !m.water[i] && m.elevation[i] == 1; d++) {
+                int x = i % w + DX[d], y = i / w + DY[d], j = y * w + x;
+                if (x >= 0 && y >= 0 && x < w && y < h && sea[j] && m.elevation[j] == 1) sea[i] = more = true;
+            }
+    }
     for (int i = 0; i < n; i++) /* a warp pad sends you off as you step on: never a way across */
         if (m.behavior[i] == WARP_PAD) open[i] = 0;
     for (int i = 0; i < m.templateCount; i++) { /* still there unless its flag hides it */
