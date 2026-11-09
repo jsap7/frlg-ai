@@ -593,6 +593,16 @@ static int battle(Bot *b, FR *fr) {
     bool wanted = (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
                   (((!frOwned(fr, national) || dexWanted(dexNow(fr), national)) && (!fleetHas || unique)) || shiny) && ballsHeld(b, fr) &&
                   (b->throws < 8 || bt.once || shiny); /* (one caught before, wanted again: an in-game trade's bait, see dex.c) */
+    /* Mewtwo: the Master Ball, kept for it, on the first turn. 3 in 255 at full HP, it outspeeds and outhits the team, and
+       Recovers; weakening it is the fight that knocks it out (one Hydro Pump's critical hit did, from full HP). */
+    int master = frItemId(fr, "MASTER BALL");
+    if (b->mission == BOT_PLAY && bt.once && national == 150 && !frOwned(fr, 150) && foe->hp && frItemCount(fr, master)) {
+        b->ball = master, b->throwing = true, b->activity = BOT_CATCHING;
+        snprintf(b->goal, sizeof b->goal, "Catch %s: the Master Ball", foe->name);
+        because(b, "The one sure catch, kept for it: 3 in 255 at full HP, and it hits harder than the team");
+        if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
+        return press(b, FR_B, 4, 8, "B");
+    }
     if (unseen && !bt.trainer) { /* run: it can't be beaten without the Silph Scope */
         snprintf(b->goal, sizeof b->goal, "Run from the ghost");
         because(b, "Without the Silph Scope it can't be hit or caught");
@@ -606,11 +616,15 @@ static int battle(Bot *b, FR *fr) {
         int weaken = -1, tick = foe->status & 0x98 ? foe->maxHp / 8 + 1 : 0; /* poisoned or burned, it loses an eighth a turn: kept above
                                        that (Nidoqueen's Poison Point poisoned Zapdos, and the poison took it from 11%, a ball unthrown) */
         double most[4];
-        maxHit = true; /* by the most a hit does (not a critical hit's: one in 16, and counting it, Articuno was thrown at from 61%) */
+        maxHit = true; /* by the most a hit does (a critical hit's only to choose among them: counting it alone, nothing was safe
+                                       and Articuno was thrown at from 61%) */
         for (int i = 0; i < 4; i++) most[i] = b->moveScore[i] > 0 ? botExpectedDamage(fr, me, foe, i) : 0;
         maxHit = false;
-        for (int i = 0; i < 4; i++)
-            if (most[i] > 0 && most[i] < foe->hp - tick && (weaken < 0 || most[i] > most[weaken])) weaken = i;
+        for (int crit = bt.once ? 2 : 1; crit >= 1 && weaken < 0; crit--) /* a one-off: one a critical hit (twice the most) can't knock
+                                       out first, else any that won't (Hydro Pump's best was 131 of Mewtwo's 247, and its critical hit
+                                       took the rest) */
+            for (int i = 0; i < 4; i++)
+                if (most[i] > 0 && most[i] * crit < foe->hp - tick && (weaken < 0 || most[i] > most[weaken])) weaken = i;
         /* One that only knows Teleport (Abra) leaves on its first turn: a ball goes before any move, so it's now or never. */
         bool flees = true;
         for (int i = 0; i < 4; i++)
@@ -1100,6 +1114,7 @@ static const struct {
     int levels[3], flag;
     int boulder, toX, toY, var, value; /* STEP_BOULDER: push that boulder (its local id) onto that tile with Strength; done
                                           once the var has that value (its switch's), or the flag's set (into a hole) */
+    int after; /* a flag the step waits on: nothing to do there (done) till it's set */
 } STORY[] = {
     {STEP_GYM, "Pewter Gym · Brock", "PewterCity_Gym", {"_EventScript_Brock"}, 1, NULL, NULL, {14, 14, 18}},
     {STEP_GYM, "Cerulean Gym · Misty", "CeruleanCity_Gym", {"_EventScript_Misty"}, 2, NULL, NULL, {21, 22, 25}},
@@ -1220,6 +1235,17 @@ static const struct {
     {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 3, 8, 12, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 4, 7, 11, 0, 1},
     {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 5, 10, 9, 0, 1},
+    /* Sevii: the Sapphire and Mewtwo. Once the Sapphire's stolen in Dotted Hole (0x2D8), Five Isle Meadow's warehouse door opens
+       to a word with it (no password then: 0x2D6). Inside, past the spin tiles and the Rockets, Gideon has it (0x2DC); Celio in One
+       Island's Center takes it, which sends Cerulean Cave's guard home (his flag, 0x5C; see dex.c and worldObstacle). Then Mewtwo
+       on B1F, over the water: fought (0x2BC), caught or knocked out (then back after the League again, see rematching). Near
+       enough, the one-off battle's errand gets there first (getErrand); the step brings a run home from the islands for it. */
+    {STEP_TALK, "Sevii · Five Isle Meadow, the warehouse door", "FiveIsland_Meadow", {"_EventScript_WarehouseDoor"}, 0, NULL, NULL, {0}, 0x2D6,
+     0, 0, 0, 0, 0, 0x2D8},
+    {STEP_TALK, "Sevii · the Rocket Warehouse, Gideon", "FiveIsland_RocketWarehouse", {"_EventScript_Gideon"}, 0, NULL, NULL, {0}, 0x2DC,
+     0, 0, 0, 0, 0, 0x2D8},
+    {STEP_TALK, "Sevii · Celio, the Sapphire", "OneIsland_PokemonCenter_1F", {"_EventScript_Celio"}, 0, NULL, NULL, {0}, 0x5C, 0, 0, 0, 0, 0, 0x2DC},
+    {STEP_TALK, "Sevii · Cerulean Cave, Mewtwo", "CeruleanCave_B1F", {"_EventScript_Mewtwo"}, 0, NULL, NULL, {0}, 0x2BC, 0, 0, 0, 0, 0, 0x5C},
 };
 enum { STORY_COUNT = sizeof STORY / sizeof STORY[0] };
 
@@ -1270,6 +1296,9 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
     if ((!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
          (STORY[step].item && !strcmp(STORY[step].item, "HM06"))) && !sevii())
         return true;
+    if (STORY[step].after && !frFlag(fr, STORY[step].after)) return true;
+    if (STORY[step].map && !strcmp(STORY[step].map, "CeruleanCave_B1F") && frOwned(fr, 150)) return true; /* (Mewtwo, however it came:
+                                       not fought for nothing) */
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */
         return STORY[step].flag != 0x82C && frFlag(fr, STORY[step].flag);
