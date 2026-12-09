@@ -3185,7 +3185,10 @@ static int decide(Bot *b, FR *fr) {
     long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges); /* only what can't go back: wins,
                                       not battles (crossing grass back and forth between two goals meets plenty, all run from) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
-    if (progress != b->progress || !s.partyCount || b->tradeReady) b->progress = progress, b->progressAt = frFrames(fr);
+    if (progress != b->progress || !s.partyCount || b->tradeReady)
+        b->progress = progress, b->progressAt = frFrames(fr), b->recentObject[0] = b->recentObject[1] = 0, b->recentHunt = false;
+    if (b->object && b->object != b->recentObject[0]) b->recentObject[1] = b->recentObject[0], b->recentObject[0] = b->object;
+    b->recentHunt |= b->activity == BOT_HUNT;
     b->tradeReady = false; /* (until it's seen to be there, below) */
     /* Stalls back to back, before the Hall of Fame: the plans aren't getting out of it (run 4 went in and out of Rock Tunnel
        between Erika and training a Lv 7 Magikarp for the couple inside, for hours), so straight on with the story for 15 game
@@ -3213,8 +3216,21 @@ static int decide(Bot *b, FR *fr) {
                                                                                     hour on, with everything else tried first */
         /* ...and kept through what starts over: the second stall on the same thing sets it aside for hours, as does one on the
            same post-game story step (never a step before the Hall of Fame: the story needs it) */
-        if (b->object && !story) stalledOn(b, fr, b->object);
-        else if (frFlag(fr, 0x82C) && b->storyDone < STORY_COUNT) stalledOn(b, fr, 0x80000000u + b->storyDone);
+        bool counted = false;
+        for (int k = 0; k < 2; k++) {
+            uint32_t o = b->recentObject[k];
+            bool own = false; /* (the story's own next target: never set aside before the Hall of Fame) */
+            const char *on = o ? frSymName(fr, o) : NULL;
+            for (int t = 0; on && b->storyDone < STORY_COUNT && t < 4 && STORY[b->storyDone].targets[t]; t++) own |= strstr(on, STORY[b->storyDone].targets[t]) != NULL;
+            if (o && (!own || frFlag(fr, 0x82C))) stalledOn(b, fr, o), counted = true;
+        }
+        if (b->recentHunt) { /* a hunt in the loop: hunting rests as long (after the Hall of Fame it waits for trades meanwhile) */
+            stalledOn(b, fr, 0x40000000u), counted = true;
+            for (int i = 0; i < 6; i++)
+                if (b->stalled[i].key == 0x40000000u && b->stalled[i].until > b->huntAfter) b->huntAfter = b->stalled[i].until;
+        }
+        if (!counted && frFlag(fr, 0x82C) && b->storyDone < STORY_COUNT) stalledOn(b, fr, 0x80000000u + b->storyDone);
+        b->recentObject[0] = b->recentObject[1] = 0, b->recentHunt = false;
         memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
         b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000;
     }
