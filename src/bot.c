@@ -3898,20 +3898,33 @@ static int decide(Bot *b, FR *fr) {
     /* A soft reset for a legendary (the user's rule allows them for one-chance Pokémon): on its map, not yet caught, the game's
        kept as it is; knocked out (its own "fought" flag set, not owned), that's put back and it's tried again, a little later each
        time so the battle goes differently. FireRed and LeafGreen never bring a knocked-out bird or Mewtwo back (the League again
-       only resets Navel Rock's and Birth Island's: 0x2F5-0x2F7), and runs 1 and 3 lost Zapdos and Moltres that way. */
-    static _Thread_local struct { const Bot *b; int species, map, tries; long waitUntil; char path[256]; } sr;
+       only resets Navel Rock's and Birth Island's: 0x2F5-0x2F7), and runs 1 and 3 lost Zapdos and Moltres that way.
+       The game kept is from just before the one-off about to be fought: kept on the map's first free step (for the first of
+       them there, by number), then again on the tile beside each one still there as the bot steps up to it. With the Power
+       Plant's two, kept for Electrode alone, Electrode's knock-out was put back but had already been counted gone (below) and
+       was set aside, and Zapdos was fought on a game kept before Electrode's battle that the reset never looked at: a Zapdos
+       knocked out there was lost for good. Put back, it's no longer counted gone, nor set aside. (who, x, y: the map's one-offs
+       still there and where they stand; tries: by national number, 40 each.) */
+    static _Thread_local struct { const Bot *b; int species, map, count, who[4], x[4], y[4], keptX, keptY; uint8_t tries[DEX_KANTO + 1];
+                                  long waitUntil; char path[256]; } sr;
     if (sr.b != b) memset(&sr, 0, sizeof sr), sr.b = b, snprintf(sr.path, sizeof sr.path, "%s/frlg-soft-%p.state", getenv("TMPDIR") ?: "/tmp", (void *)b);
     if (frFlag(fr, 0x82C) && s.overworld && !s.battle && b->mission == BOT_PLAY) {
         int here = s.mapGroup << 8 | s.mapNum;
-        if (sr.species && frOwned(fr, sr.species)) sr.species = 0, sr.tries = 0, remove(sr.path); /* caught */
+        const DexPlan *p = dexNow(fr);
+        if (sr.species && frOwned(fr, sr.species)) sr.tries[sr.species] = 0, sr.species = 0, remove(sr.path); /* caught */
         if (sr.species && here != sr.map && !s.locked) sr.species = 0, remove(sr.path); /* (left its map: a new keep next time) */
         if (sr.species && here == sr.map && !s.locked) {
-            const DexEntry *e = &dexNow(fr)->e[sr.species];
-            if (staticGone(fr, e->map, e->script, here) && sr.tries < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
-                sr.tries++, sr.waitUntil = frFrames(fr) + 30 + 37 * sr.tries;
+            const DexEntry *e = &p->e[sr.species];
+            if (staticGone(fr, e->map, e->script, here) && sr.tries[sr.species] < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
+                int tries = ++sr.tries[sr.species];
+                sr.waitUntil = frFrames(fr) + 30 + 37 * tries;
+                for (int k = 0; k < b->goneCount; k++)
+                    if (b->gone[k] == sr.species) b->gone[k--] = b->gone[--b->goneCount];
+                for (int k = 0; k < 8; k++)
+                    if (b->skip[k] == e->script) b->skipUntil[k] = 0;
                 char name[16];
                 frSpeciesName(fr, sr.species, name); /* (national is the species number for the first 251) */
-                snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, sr.tries + 1);
+                snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, tries + 1);
                 because(b, "It was knocked out, and it never comes back: the game as it was before the battle");
                 b->throws = 0, b->movedAt = b->progressAt = frFrames(fr);
                 return press(b, 0, 0, 1, "-");
@@ -3923,20 +3936,32 @@ static int decide(Bot *b, FR *fr) {
             return press(b, 0, 0, 1, "-");
         }
         if (!sr.species && !s.locked) {
-            const DexPlan *p = dexNow(fr);
-            for (int n = 1; n <= DEX_KANTO && !sr.species; n++)
+            static _Thread_local FRMap at;
+            int mapped = 0; /* (read once there's one here: 1, or -1 if it couldn't be) */
+            sr.count = 0;
+            for (int n = 1; n <= DEX_KANTO; n++)
                 if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && !frOwned(fr, n) &&
-                    !staticGone(fr, here, p->e[n].script, here) && frSaveState(fr, sr.path))
-                    sr.species = n, sr.map = here, sr.waitUntil = 0;
+                    !staticGone(fr, here, p->e[n].script, here)) {
+                    if (!mapped) mapped = frMapAt(fr, s.mapGroup, s.mapNum, &at) ? 1 : -1;
+                    if (mapped > 0 && sr.count < 4 && findPerson(fr, &at, p->e[n].script, &sr.x[sr.count], &sr.y[sr.count])) sr.who[sr.count++] = n;
+                    if (!sr.species && frSaveState(fr, sr.path)) sr.species = n, sr.map = here, sr.waitUntil = 0, sr.keptX = s.x, sr.keptY = s.y;
+                }
         }
+        for (int k = 0; sr.species && here == sr.map && !s.locked && k < sr.count; k++) /* beside one still there: kept again, for it */
+            if (abs(s.x - sr.x[k]) + abs(s.y - sr.y[k]) == 1 && (sr.who[k] != sr.species || s.x != sr.keptX || s.y != sr.keptY) &&
+                !frOwned(fr, sr.who[k]) && !staticGone(fr, here, p->e[sr.who[k]].script, here)) {
+                if (frSaveState(fr, sr.path)) sr.species = sr.who[k], sr.keptX = s.x, sr.keptY = s.y;
+                break;
+            }
     }
     if (frFlag(fr, 0x82C) && frFrames(fr) % 60 == 0) { /* knocked out for good (no soft reset kept, or out of tries): not looked for
                                        again (the League doesn't bring it back: see the soft reset above) */
         const DexPlan *p = dexNow(fr);
         int here = s.mapGroup << 8 | s.mapNum;
         for (int n = 1; n <= DEX_KANTO; n++)
-            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && staticGone(fr, p->e[n].map, p->e[n].script, here)) { /* (from
-                                       anywhere: run 1, restarted by a deploy, forgot Moltres was knocked out and never went back) */
+            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && !(n == sr.species && p->e[n].map == sr.map && sr.tries[n] < 40) &&
+                staticGone(fr, p->e[n].map, p->e[n].script, here)) { /* (from anywhere: run 1, restarted by a deploy, forgot Moltres
+                                       was knocked out and never went back; not the one the soft reset's about to put back) */
                 bool known = false;
                 for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
                 if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
