@@ -584,6 +584,33 @@ static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe,
     return pick;
 }
 
+/* A turn passed with nothing that can come back of it, against one that turns hits back (see reflects): a move that does no
+   damage (Counter and Mirror Coat fail against it, so a wild Wobbuffet's PP runs down to Struggle, and then it's hit), not one
+   that costs its user (Memento, Perish Song where there's no getting away, Belly Drum, Substitute, Pain Split, a Ghost's Curse,
+   a sandstorm or hail), turns into another move (Metronome, Assist, Nature Power, Sleep Talk, Mirror Move), switches out (Baton
+   Pass) or gives its item away (Trick). The best first: Roar or Whirlwind (a wild one flees), a heal while it's hurt, sleep
+   where it'd take (asleep, it sends nothing back), then whichever has the most PP left. -1 if none. */
+static int passMove(Bot *b, FR *fr, const FRBattler *me) {
+    bool stopped = frBattlerStatus(fr, 1) & 0xFF || frRead(fr, frSym(fr, "gSideStatuses") + 2, 2) & 0x20; /* (a status on it already, or
+                                       its Safeguard up) */
+    int pick = -1, rank = 9;
+    for (int i = 0; i < 4; i++) {
+        FRMove m;
+        if (!me->moves[i] || !me->pp[i] || me->power[i] || me->moves[i] == me->disabled || b->refused >> i & 1 || !frMoveInfo(fr, me->moves[i], &m)) continue;
+        int e = m.effect, r = 3;
+        if (e == EFFECT_MIRROR_MOVE || e == EFFECT_SUBSTITUTE || e == EFFECT_METRONOME || e == EFFECT_PAIN_SPLIT || e == EFFECT_SLEEP_TALK ||
+            e == EFFECT_PERISH_SONG || e == EFFECT_SANDSTORM || e == EFFECT_BATON_PASS || e == EFFECT_BELLY_DRUM || e == EFFECT_HAIL ||
+            e == EFFECT_MEMENTO || e == EFFECT_NATURE_POWER || e == EFFECT_TRICK || e == EFFECT_ASSIST ||
+            (e == EFFECT_CURSE && (me->types[0] == TYPE_GHOST || me->types[1] == TYPE_GHOST)))
+            continue;
+        if (e == EFFECT_ROAR) r = 0;
+        else if ((e == EFFECT_RECOVER || e == EFFECT_SOFTBOILED || e == EFFECT_MORNING_SUN || e == EFFECT_SYNTHESIS || e == EFFECT_MOONLIGHT) && me->hp < me->maxHp) r = 1;
+        else if ((e == EFFECT_SLEEP || e == EFFECT_YAWN) && !stopped) r = 2;
+        if (pick < 0 || r < rank || (r == rank && me->pp[i] > me->pp[pick])) rank = r, pick = i;
+    }
+    return pick;
+}
+
 static bool eggIn(FR *fr, int slot);
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
@@ -910,12 +937,24 @@ static int battle(Bot *b, FR *fr) {
        what doesn't hit it: no balls spent then); balls (a catch it doesn't want, as it's the only way out); a switch to whoever
        finishes it if one's allowed (below, as for one outmatched); and, held there for good with none of those, one far under
        it hits anyway while someone else standing has a safe way to finish it: what comes back falls on it alone. One that can
-       hurt it gets balls only when it's held there for good, not by a Wrap's few turns. */
+       hurt it gets balls only when it's held there for good, not by a Wrap's few turns. With none of that either, and nothing
+       safe that hurts it, what doesn't hit it passes the turns (see passMove) till its PP's spent and it's hit; with nothing of
+       the kind, the hit that could send back least, though the last one standing uses a Revive on one fainted, or a healing item
+       while it's hurt, first (it fell through to FIGHT with the first move it had, often a hit Counter or Mirror Coat sent back
+       doubled past its HP: one after another could go down, and a trapper that outlasts the party is a blackout). */
     bool boxed = !bt.trainer && noRun && (!wanted || helpless || (!bt.once && me->hp * 100 < me->maxHp * b->runAt)) && me->hp > 0 && foe->hp > 0 &&
                  bestScore * 8 < foe->hp && (danger <= 0 || lasting) && !tickRisk; /* (the guard as the catch code's own, above: a wanted
                                        one it can't weaken, or with the one out low, isn't being caught there either) (poisoned or burned
                                        and low, with healing in the bag: that first, see tickRisk) */
-    int way = -1; /* (a move that's the way out, and why) */
+    /* Waiting it out there: its PP running down is getting somewhere (a Wobbuffet's 70 PP take about 11 game minutes of turns,
+       past the 10 a stall gets: run 3's Jumpluff, Splash after Splash till its Struggle, stalled twice) */
+    static _Thread_local struct { const Bot *b; int pp; } drain;
+    int foePP = 0;
+    for (int k = 0; k < 4; k++) foePP += foe->moves[k] ? foe->pp[k] : 0;
+    if (boxed && reflect && drain.b == b && foePP < drain.pp) b->progressAt = frFrames(fr);
+    drain.b = b, drain.pp = foePP;
+    int way = -1, pass = boxed && bestScore <= 0 ? passMove(b, fr, me) : -1; /* (a move that's the way out, and why; what passes the
+                                       turn, nothing hitting it) */
     const char *wayWhy = "";
     bool dot = false;
     if (boxed && !wanted && danger <= 0 && (way = statusMove(b, fr, me, foe, 0, false, true)) >= 0)
@@ -928,8 +967,7 @@ static int battle(Bot *b, FR *fr) {
         if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
         return press(b, FR_B, 4, 8, "B");
     }
-    for (int i = 0; wearing && way < 0 && bestScore <= 0 && i < 4; i++)
-        if (raw[i] == 0) way = i, wayWhy = "it's wearing down: the turns pass with what doesn't hit it";
+    if (wearing && way < 0 && pass >= 0) way = pass, wayWhy = "it's wearing down: the turns pass with what doesn't hit it";
     if (boxed && way < 0 && !wearing && !wanted && lasting && me->level + 10 <= foe->level) {
         FRState s;
         frState(fr, &s);
@@ -942,6 +980,46 @@ static int battle(Bot *b, FR *fr) {
         }
         for (int i = 0; i < 4 && finisher; i++)
             if (raw[i] > 0 && (way < 0 || raw[i] > raw[way])) way = i, wayWhy = "with no balls, what comes back falls on this one alone, and someone else can finish it";
+    }
+    if (boxed && way < 0 && reflect && bestScore <= 0) { /* nothing safe hurts it, and none of the above (see the block's comment) */
+        if (pass >= 0) way = pass, wayWhy = "what doesn't hit it sends nothing back, and its PP runs down";
+        double least = 0;
+        maxHit = true;
+        for (int i = 0; i < 4 && pass < 0; i++) { /* (the least a hit could do: the least to come back doubled, or to knock out one
+                                       that's bonded; never Selfdestruct) */
+            double most = raw[i] > 0 && !botExplodes(fr, me->moves[i]) ? botExpectedDamage(fr, me, foe, i) : 0;
+            if (most > 0 && (way < 0 || most < least)) least = most, way = i, wayWhy = "nothing else to do but hit it: the hit that could send back least";
+        }
+        maxHit = false;
+        if (pass < 0 && way >= 0) { /* the last one standing: a Revive on one fainted, else a healing item while it's hurt, first */
+            FRState s;
+            frState(fr, &s);
+            int fallen = -1, up = 0, item = 0, revive = frItemId(fr, "MAX REVIVE");
+            for (int i = 0; i < s.partyCount; i++)
+                if (i != bt.partySlot && s.party[i].speciesId && !eggIn(fr, i)) {
+                    if (s.party[i].hp > 0) up++;
+                    else if (fallen < 0) fallen = i;
+                }
+            if (!frItemCount(fr, revive)) revive = frItemId(fr, "REVIVE");
+            if (!up && fallen >= 0 && frItemCount(fr, revive)) item = revive;
+            for (int k = HEAL_KINDS - 1; k >= 0 && !up && item != revive && me->hp < me->maxHp; k--) { /* (the smallest that makes up
+                                       what's missing, else the strongest) */
+                int heal = frItemId(fr, HEALS[k]);
+                if (frItemCount(fr, heal) && (!item || HEALS_HP[k] >= me->maxHp - me->hp)) item = heal;
+            }
+            uint32_t key = (uint32_t)(bt.turn << 16 ^ bt.foeSlot << 8 ^ bt.partySlot) | 1u << 31;
+            b->healItem = b->healSpecies = 0;
+            if (item && !(b->itemKey == key && b->itemTries >= 2)) { /* (back on the same turn twice: it didn't take, as in the plan's) */
+                char name[16];
+                frItemName(fr, item, name);
+                b->healItem = item, b->planKey = key, b->throwing = false;
+                if (item == revive) b->healSpecies = s.party[fallen].speciesId, b->healLevel = s.party[fallen].level;
+                snprintf(b->goal, sizeof b->goal, "Use a %s on %s", name, item == revive ? s.party[fallen].species : me->name);
+                because(b, "Trapped, the last one standing, and any hit could come back to knock it out");
+                if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 1, "BAG");
+                return press(b, FR_B, 4, 8, "B");
+            }
+        }
     }
     if (way >= 0) {
         b->bestMove = way;
