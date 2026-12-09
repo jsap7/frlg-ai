@@ -3443,11 +3443,23 @@ static bool personInReach(FR *fr, int here, int x, int y, int depth, int map, ui
     }, r);
 }
 
+/* The errand (getErrand's pick) is a one-off battle after the Hall of Fame, and it's off for balls to throw at it with none in
+   the bag: that trip sticks to it, on any map, till it has them, ahead of the raise and the rest (see atOneOff) and of nearer
+   errands. Run 2 (FireRed, Squirtle), off from the Power Plant for Zapdos's balls, came into Cerulean City, where the Jynx trade
+   was as near (and first, by number), and the raise had Kabuto back in the Power Plant to train before the Mart. */
+static bool oneOffTrip(Bot *b, FR *fr, int here) {
+    if (!frFlag(fr, 0x82C) || b->mission != BOT_PLAY || !b->wantBalls || ballsHeld(b, fr) || b->getNational <= 0 || b->getNational > DEX_KANTO ||
+        frOwned(fr, b->getNational) || frMoney(fr) < 1000 || (b->getNational == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL"))))
+        return false; /* (the errand's own terms for the trip: the money for five, and not Mewtwo with the Master Ball kept for it) */
+    DexEntry e = errandEntry(b, fr);
+    return e.action == DEX_GET && e.how == DEX_STATIC && e.script && e.map >= 0 && !skipped(b, fr, e.script) && !staticGone(fr, e.map, e.script, here);
+}
+
 /* A Pokémon someone hands over or trades for (the plan's GET by a gift or an in-game trade), open now and reachable: its
    national number, or 0. A trade only with what they want in the party. Before the Hall of Fame, only one a few doors
    off (not a detour from the story); after it, any. Worked out every 5 game seconds. */
 static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
-    if (frFrames(fr) - b->getAt < 300) return b->getNational;
+    if (frFrames(fr) - b->getAt < 300 || oneOffTrip(b, fr, here)) return b->getNational;
     b->getAt = frFrames(fr), b->getNational = 0, b->getGift = -1;
     const DexPlan *p = dexNow(fr);
     int depth = frFlag(fr, 0x82C) ? 24 : 3;
@@ -3537,8 +3549,14 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
 /* On a one-off battle's map after the Hall of Fame, the plan's Pokémon still there (not set aside) and the way to it open (no
    puzzle left: see boulderPuzzle): it comes first, before the team's training, the League, and the team jobs' rest. Run 4,
    on Mt. Ember's summit with its boulders done, put Lickitung first to train and Lapras first for Moltres in turn, till its
-   team jobs rested, then left to train for the League, which put the boulders back, over and over. */
-static bool atOneOff(const Bot *b, FR *fr, const FRState *s) {
+   team jobs rested, then left to train for the League, which put the boulders back, over and over.
+   So does the errand's trip off that map for balls to throw, with none in the bag, till it has them (oneOffTrip): off the map
+   it was one errand among the rest, and the raise came first. Run 2 (FireRed, Squirtle), its Champion out of balls, put
+   Blastoise first in the Power Plant for Electrode and set off for balls; on Route 10 the raise put Kabuto (or a Caterpie)
+   first again, to train in the Power Plant, its best grass, and in it went, Blastoise first, and out, a door's width apart
+   for ten minutes at a time: three stalls (PowerPlant (5,38) "Put BLASTOISE first in the party", Route10 (7,42) "Close the
+   menus"). */
+static bool atOneOff(Bot *b, FR *fr, const FRState *s) {
     if (!frFlag(fr, 0x82C) || b->mission != BOT_PLAY || boulderPuzzle(fr, s)) return false;
     int here = s->mapGroup << 8 | s->mapNum;
     const DexPlan *p = dexNow(fr);
@@ -3548,7 +3566,7 @@ static bool atOneOff(const Bot *b, FR *fr, const FRState *s) {
             !staticGone(fr, here, e->script, here))
             return true;
     }
-    return false;
+    return oneOffTrip(b, fr, here);
 }
 
 /* ---- Breeding at Four Island's Day Care ----
@@ -3830,6 +3848,15 @@ static int decide(Bot *b, FR *fr) {
                                       not battles (crossing grass back and forth between two goals meets plenty, all run from) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
+    /* ...and every ball thrown in a battle (the bag's balls going down in one, its bag screen too: each is spent for good): a
+       one-off's catch can take fifty at one a quarter-minute, past the 10 minutes a stall gets (Zapdos, 3 in 255, at 26% HP with
+       nothing to put it to sleep: "No progress in 10 minutes: Catch ZAPDOS: throw a Poké Ball", from run 2's Power Plant saves
+       once it had its balls) */
+    static _Thread_local struct { const Bot *b; int held; long count; } thrown;
+    if (thrown.b != b) thrown.b = b, thrown.held = -1, thrown.count = 0;
+    int ballsNow = ballsHeld(b, fr);
+    if ((s.battle || b->inBattle) && thrown.held > ballsNow) thrown.count += thrown.held - ballsNow;
+    thrown.held = ballsNow, progress += thrown.count;
     if (progress != b->progress || !s.partyCount || b->tradeReady) {
         if (progress - b->progress != (b->explored / 8 - b->exploredWas)) memset(b->tilesSeen, 0, sizeof b->tilesSeen); /* (real progress:
                                        the ground's new again; new ground alone keeps what it's seen, so a loop runs out of it) */
@@ -4736,8 +4763,13 @@ static int decide(Bot *b, FR *fr) {
                 b->recentObject[1] = b->recentObject[0], b->recentObject[0] = e->script;
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
-            if (e->how == DEX_STATIC && here == e->map && !s.locked) { /* there: who leads into it, a strong one that can put it to
-                                       sleep or paralyze it (run 6 led with a Lv 30 Electrode, down before Zapdos was) */
+            bool sure = b->getNational == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")); /* (Mewtwo: the Master Ball, kept for it, as
+                                       the story's step has it: on replay, run 4, its Poké Balls spent on Zapdos, went off to buy more,
+                                       "Buy balls for MEWTWO", and stalled twice) */
+            if (e->how == DEX_STATIC && here == e->map && !s.locked && (sure || ballsHeld(b, fr))) { /* there, with balls to throw (with
+                                       none it's off for them first, below, and the lead's put first on coming back): who leads into it,
+                                       a strong one that can put it to sleep or paralyze it (run 6 led with a Lv 30 Electrode, down
+                                       before Zapdos was) */
                 static const char *CALM[9] = {"SPORE", "SLEEP POWDER", "HYPNOSIS", "SING", "LOVELY KISS", "GRASSWHISTLE", "STUN SPORE", "THUNDER WAVE", "GLARE"};
                 int lead = -1, leadScore = -1;
                 for (int i = 0; i < s.partyCount; i++) {
@@ -4755,9 +4787,6 @@ static int decide(Bot *b, FR *fr) {
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
             WorldRoute mart;
-            bool sure = b->getNational == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")); /* (Mewtwo: the Master Ball, kept for it, as
-                                       the story's step has it: on replay, run 4, its Poké Balls spent on Zapdos, went off to buy more,
-                                       "Buy balls for MEWTWO", and stalled twice) */
             if (e->how == DEX_STATIC && !sure && ballsHeld(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
                 (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) && /* (what's kept back stays: see shop) */
                 (!ballsHeld(b, fr) || (here != e->map &&
