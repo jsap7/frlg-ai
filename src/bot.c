@@ -1835,51 +1835,61 @@ static int ferryRows(FR *fr, int from, int rows[12]) {
     return n;
 }
 
-/* A way by sea to `destination`, which no walk from here reaches: the nearest port with a sailing to one it can be walked to
-   from. Returns the port (r: the way there) and sets the row to choose (b->choiceRow, of b->sailRows) and where to (b->sailTo);
-   -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see the choice list in decide). Which ports walk there is
-   worked out once a game minute. */
+/* A way by sea to `destination` (or, kindOf, the nearest map whose label ends so: a Mart), which no walk from here reaches: the
+   nearest port with a sailing to one it can be walked to from. Returns the port (r: the way there) and sets the row to choose
+   (b->choiceRow, of b->sailRows) and where to (b->sailTo); -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see
+   the choice list in decide). Which ports walk there is worked out once a game minute, for each of the last 4 places asked
+   after (a side job's check, then the story's, in one plan). */
 static int flyer(FR *fr, const FRState *s);
 static bool onSevii(FR *fr, int map);
-static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, WorldRoute *r) {
-    static _Thread_local struct { FR *fr; int destination; long at; int maps[8], goes; } c; /* goes: bit p, port p's landing walks there */
-    if (!sevii() || frFrames(fr) < b->ferryRest) return -1;
-    if (c.fr != fr || c.destination != destination || frFrames(fr) - c.at > 3600 || frFrames(fr) < c.at) {
-        c.fr = fr, c.destination = destination, c.at = frFrames(fr), c.goes = 0;
+static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, const char *kindOf, WorldRoute *r) {
+    static _Thread_local struct { FR *fr; int destination; const char *kindOf; long at; int maps[8], goes; } cache[4]; /* goes: bit p,
+                                       port p's landing walks there */
+    if (!sevii() || frFrames(fr) < b->ferryRest || (destination < 0 && !kindOf)) return -1;
+    if (kindOf) destination = -1;
+    int slot = 0;
+    for (int i = 0; i < 4; i++) {
+        if (cache[i].fr == fr && cache[i].destination == destination && cache[i].kindOf == kindOf) { slot = i; break; }
+        if (cache[i].at < cache[slot].at) slot = i;
+    }
+    typeof(cache[0]) *c = &cache[slot];
+    if (c->fr != fr || c->destination != destination || c->kindOf != kindOf || frFrames(fr) - c->at > 3600 || frFrames(fr) < c->at) {
+        c->fr = fr, c->destination = destination, c->kindOf = kindOf, c->at = frFrames(fr), c->goes = 0;
         FRState st;
         frState(fr, &st);
-        bool flies = flyer(fr, &st) >= 0 && !onSevii(fr, destination); /* (landed in Kanto, it flies the rest: run 1 on Kindle Road saw no
-                                       way to the Indigo Plateau, Victory Road's boulders walling the walk as the ROM has them) */
+        bool flies = !kindOf && flyer(fr, &st) >= 0 && !onSevii(fr, destination); /* (landed in Kanto, it flies the rest: run 1 on Kindle
+                                       Road saw no way to the Indigo Plateau, Victory Road's boulders walling the walk as the ROM has them) */
         for (int p = 0, g, n; p < 8; p++) {
             WorldRoute t;
-            c.maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
-            if (c.maps[p] >= 0 && ((flies && !onSevii(fr, c.maps[p])) ||
-                                   worldRoute(fr, c.maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) { return map == destination; }, &t)))
-                c.goes |= 1 << p;
+            c->maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
+            if (c->maps[p] >= 0 && ((flies && !onSevii(fr, c->maps[p])) || worldRoute(fr, c->maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) {
+                    return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination;
+                }, &t)))
+                c->goes |= 1 << p;
         }
     }
     int rows[8][12], count[8], sails = 0; /* sails: bit p, port p has a sailing there */
     for (int p = 0; p < 8; p++) {
-        count[p] = c.maps[p] >= 0 ? ferryRows(fr, p, rows[p]) : 0;
-        for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c.goes >> rows[p][k] & 1) << p;
+        count[p] = c->maps[p] >= 0 ? ferryRows(fr, p, rows[p]) : 0;
+        for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c->goes >> rows[p][k] & 1) << p;
     }
     const int from = sails;
     if (!sails) return -1;
     if (!worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
             for (int p = 0; p < 8; p++)
-                if (map == c.maps[p] && from >> p & 1) return true;
+                if (map == c->maps[p] && from >> p & 1) return true;
             return false;
         }, r)) { /* a sailing there, but no walk to its port from here (the Indigo Plateau, Victory Road's boulders as the ROM has
                     them): -2, and the port in r->map, to fly to (run 1 stood outside the Plateau wanting Mt. Ember) */
         for (int p = 0; p < 8; p++)
-            if (from >> p & 1) return r->map = c.maps[p], -2;
+            if (from >> p & 1) return r->map = c->maps[p], -2;
         return -1;
     }
     int port = 0;
-    while (port < 7 && c.maps[port] != r->map) port++;
+    while (port < 7 && c->maps[port] != r->map) port++;
     bool paged = frVar(fr, 0x4076) >= 5;
     for (int k = 0; k < count[port]; k++)
-        if (rows[port][k] >= 0 && c.goes >> rows[port][k] & 1) { /* (the second page's: OTHER first, see the choice list) */
+        if (rows[port][k] >= 0 && c->goes >> rows[port][k] & 1) { /* (the second page's: OTHER first, see the choice list) */
             bool second = paged && k >= FERRY_PAGE;
             return b->choiceRow = second ? k - FERRY_PAGE : k, b->sailRows = paged ? (second ? count[port] - FERRY_PAGE : FERRY_PAGE) : count[port],
                    b->sailTo = rows[port][k], port;
@@ -3452,6 +3462,34 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
     return b->stoneItem != 0;
 }
 
+/* A side job's place in reach: a walk of so many doors, or a sail away by the Seagallop, as the story goes (see seagallop: a
+   way, not just the map; the sailing's row isn't kept, the job's plan works it out again). */
+static bool farReach(Bot *b, FR *fr, int here, int x, int y, int depth, int destination) {
+    WorldRoute r;
+    if (destination < 0) return false;
+    if (here == destination || worldRoute(fr, here, x, y, depth, ^bool(int map, int area) { return map == destination; }, &r)) return true;
+    int row = b->choiceRow, rows = b->sailRows, to = b->sailTo;
+    bool sails = seagallop(b, fr, here, x, y, destination, NULL, &r) >= 0;
+    b->choiceRow = row, b->sailRows = rows, b->sailTo = to;
+    return sails;
+}
+
+/* A stone job's way to its stone, where it'll go for it: Celadon's store for one it sells, or (after the Hall of Fame) where one
+   it doesn't is hidden. It looked for either, then went to the store: run 5 on One Island, a Fire Stone hidden on Mt. Ember in
+   reach and Bill not home yet (the Seagallop lists no Vermilion till then), stood in One Island's Center and at its harbor, "Buy
+   a FIRE STONE in Celadon (no way there from here)", two minutes each (stuck-05-1-3/4). Unreachable, the job waits, the story
+   and the rest go on. */
+static bool stoneWay(Bot *b, FR *fr, int here, int x, int y, int stone, int storeMap) {
+    static const char *SOLD[4] = {"FIRE STONE", "WATER STONE", "THUNDERSTONE", "LEAF STONE"};
+    char item[16];
+    bool sold = false;
+    frItemName(fr, stone, item);
+    for (int j = 0; j < 4; j++) sold |= !strcmp(item, SOLD[j]);
+    int hm, hx, hy;
+    if (!sold) return frFlag(fr, 0x82C) && hiddenItem(fr, stone, &hm, &hx, &hy) && farReach(b, fr, here, x, y, 48, hm);
+    return farReach(b, fr, here, x, y, frFlag(fr, 0x82C) ? 48 : 12, storeMap);
+}
+
 /* The Old Amber, not yet in the bag: Pewter's museum, where a scientist at the back gives it (-1 for any other fossil). */
 static int amberMap(FR *fr, int item) {
     char name[16];
@@ -4392,7 +4430,6 @@ static int decide(Bot *b, FR *fr) {
         bool breeding = false; /* the Day Care's errand (see breedJob) */
         Breeding breed;
         int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1, stoneSlot = -1, stone = 0, storeMap = -1;
-        WorldRoute stoneRoute;
         if (frFindMap(fr, "CeladonCity_DepartmentStore_4F", &g, &n)) storeMap = g << 8 | n;
         Areas destArea = {0};
         for (int i = 0; i < s.partyCount; i++) hp += s.party[i].hp, maxHp += s.party[i].maxHp;
@@ -4803,10 +4840,7 @@ static int decide(Bot *b, FR *fr) {
             if (b->cornerPerson == SLOT_MACHINE) because(b, "Porygon (%d coins of %d): the clerk sells no more past 9950", frCoins(fr), b->cornerPrice);
             else because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !boulderPuzzle(fr, &s) && !oneOff && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
-                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) {
-                       int hm, hx, hy; /* (the store, or where one's hidden) */
-                       return map == storeMap || (frFlag(fr, 0x82C) && hiddenItem(fr, stone, &hm, &hx, &hy) && map == hm);
-                   }, &stoneRoute))) {
+                   (frHasItem(fr, stone) || stoneWay(b, fr, here, s.x, s.y, stone, storeMap))) { /* (where it'll go for it: see stoneWay) */
             char item[16];
             frItemName(fr, stone, item);
             static _Thread_local char stoneText[64];
@@ -5261,12 +5295,15 @@ static int decide(Bot *b, FR *fr) {
                 return map == destination && near;
             }, &r);
         }
-        if (!found && !hunt && !kindOf && destination >= 0 && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
-                                       Kanto from one: by the Seagallop (its sailor, and the row: see the choice list) */
-            int port = seagallop(b, fr, here, s.x, s.y, destination, &r);
+        if (!found && !hunt && (destination >= 0 || kindOf) && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
+                                       Kanto from one: by the Seagallop (its sailor, and the row: see the choice list); a Mart too (a
+                                       one-off's balls: One Island has none, and Mt. Ember's summit, Moltres's boulders pushed, went
+                                       "no way there from here, later" and out to wait, which put them back, and up again, for good) */
+            int port = seagallop(b, fr, here, s.x, s.y, destination, kindOf, &r);
             static _Thread_local char sail[96];
             if (port >= 0) {
-                found = true, person = PORTS[port].sailor, destArea.count = 0;
+                found = true, person = PORTS[port].sailor, destArea.count = 0, shop = pc = false; /* (the sailor's words aren't a Mart's
+                                       clerk's, nor a PC) */
                 snprintf(sail, sizeof sail, "Sail from %s to %s", PORTS[port].name, PORTS[b->sailTo].name);
                 what = sail;
                 because(b, "No walking there: the Seagallop sails to %s", PORTS[b->sailTo].name);
@@ -5299,7 +5336,7 @@ static int decide(Bot *b, FR *fr) {
                     return press(b, 0, 0, 20, "wait");
                 }
                 found = worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &r);
-                person = NULL, what = "The Seagallop rests a while: to a Pokémon Center to wait";
+                person = NULL, shop = pc = false, what = "The Seagallop rests a while: to a Pokémon Center to wait";
             }
         }
         if (found && train && b->mission == BOT_PLAY && r.map != here && r.doors >= 6 && s.overworld && !s.locked) { /* far: flown to */
