@@ -4381,6 +4381,20 @@ static int decide(Bot *b, FR *fr) {
                                 Hideout's lift that was the floor list, its cursor on the floor it was already on, and run 3 picked that
                                 over and over, "Done shopping", through four stalls) */
         b->breedStep = BREED_NONE, b->breedStore = false; /* (breedJob says, below) */
+        /* A story step done, wherever it comes in the story and whatever this plan's stage: what was shut may be open now, so the
+           ways given up on, what was set aside and the scenes counted get another look, as when the steps done from the first move
+           on (below). Three Island's bikers stand in the way to Bond Bridge till they're beaten, and the way, given up on while
+           they stood there, stayed shut half an hour after: the steps done from the first were held at the Rock Smash lesson still
+           to come, and run 3, back from the Center for PP, stood "no way there from here" for Berry Forest till a stall's repair
+           forgot it. */
+        int stepsDone = 0;
+        for (int k = 0; k < STORY_COUNT; k++) stepsDone += stepDone(fr, &s, k);
+        if (stepsDone > b->stepsDone) {
+            worldForget(fr);
+            memset(b->skipUntil, 0, sizeof b->skipUntil);
+            memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
+        }
+        b->stepsDone = stepsDone;
         bool oneOff = atOneOff(b, fr, &s); /* at a one-off battle with the way open: its errand, nothing else here (see atOneOff) */
         bool hurtNow = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt; /* (as the stage's own hurt, below) */
         for (int i = 0; i < s.partyCount; i++) hurtNow |= s.party[i].hp > 0 && poisoned(&s.party[i]);
