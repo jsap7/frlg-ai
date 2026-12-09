@@ -7,7 +7,8 @@
 #   ./mini.sh stop      stop the runs; each saves first, and picks up from there on the next start (the saves and
 #                       the lessons stay on the mini, in states/fleet and states/lessons.txt)
 #   ./mini.sh restart   stop, copy the latest code over, build and start again where the runs left off
-# RUNS=n and SPEED=s (1, 2, 4, 0 for flat out) set how many runs and how fast; MINI=host uses another Mac.
+# RUNS=n and SPEED=s (1, 2, 4, 0 for flat out) set how many runs and how fast; MINI=host uses another Mac; ONLY=1,2,3,5 plays
+# just those runs (the rest hold where they are, so those get the fast cores).
 set -e
 cd "$(dirname "$0")"
 MINI=${MINI:-Joshs-Mac-Mini.local}
@@ -30,7 +31,7 @@ start() {
         --exclude /build/mgba/CMakeFiles --include '/third_party/mgba/include/***' --exclude '/third_party/mgba/*' ./ "$MINI:$DIR/"
     ssh "$MINI" "cd $DIR && ./build.sh"
     # caffeinate keeps the mini awake while the runs play; nohup lets them outlive this SSH session.
-    ssh "$MINI" "cd $DIR && nohup caffeinate -is ./fr serve --runs $RUNS ${SPEED:+--speed $SPEED} >> \$HOME/$LOG 2>&1 < /dev/null &"
+    ssh "$MINI" "cd $DIR && nohup caffeinate -is env ${ONLY:+FR_ONLY=$ONLY} ./fr serve --runs $RUNS ${SPEED:+--speed $SPEED} >> \$HOME/$LOG 2>&1 < /dev/null &"
     sleep 4
     if running; then
         echo "Playing $RUNS runs on $MINI. Watch them with ./mini.sh watch"

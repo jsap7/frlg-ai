@@ -890,6 +890,16 @@ static void *runLoop(void *arg) {
     Fleet *f = r->fleet;
     int index = r->index;
     double last = now(), owed = 0, published = 0;
+    const char *only = getenv("FR_ONLY"); /* FR_ONLY=1,2,3,5: only those runs play, the rest hold where they are (a trial's
+                                             runs get the fast cores: with six, some played on the slow ones) */
+    bool held = false;
+    for (const char *p = only; p && *p;) {
+        held = true;
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end != p && n == index + 1) { held = false; break; }
+        p = end != p ? end : p + 1;
+    }
     for (;;) {
         double t = now();
         if (f->stopping) callOff(f, index, "the fleet stopped", 0); /* (parked, it frees itself; once linked, runPair puts both
@@ -905,9 +915,10 @@ static void *runLoop(void *arg) {
         }
         if (t - r->savedAt > 60) saveRun(f, r, index); /* a minute's play at most is lost to a crash */
         if (f->newGame[index]) f->newGame[index] = 0, newGame(f, r, index), publish(f, r, index);
-        if (f->paused) {
+        if (f->paused || held) {
             last = t;
-            usleep(10000);
+            if (held && t - published > 1) publish(f, r, index), published = t; /* (still shown, standing still) */
+            usleep(held ? 100000 : 10000);
             continue;
         }
         int frames = due(f, &last, &owed);
