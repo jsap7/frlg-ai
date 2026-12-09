@@ -37,7 +37,7 @@ bool teamPlan(FR *fr, const FRState *s, int trainer, int cap, int lead, TeamPlan
    the one out stays or someone else comes in and takes their hit; TEAM_STAY, the one out stays. lead and answer are
    indexes into ours. cap: ours at that level or over count a third less for each of theirs they take down (their EXP
    would take them past it), so others take them where they can; 101 for any fight that has to be won (a gym's). bag:
-   ours to heal with in this fight (HP each, 999 for all of it and a status; strongest first), or none. */
+   ours to heal with in this fight (HP each: 999 for all of it, 1999 a status cured too; strongest first), or none. */
 enum { TEAM_FREE, TEAM_SWITCH, TEAM_STAY };
 void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer, int out0, int out1, int mode, int cap,
                      const int *bag, int bagCount, TeamPlan *out);
@@ -52,6 +52,12 @@ bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, Team
                                                                                          an earlier run (0: none) */
 bool teamWins(FR *fr, const FRState *s, int trainer, int tough); /* the party, healed, beats them with no one down, if not with
                                                                    HP to spare (the bag's the margin) */
+/* A run of fights with no Center between (the League): the least level, from the party's lowest up to `most`, that everyone
+   under it raised to (as the bot would raise them) has the team plan beat each of them, healed, with no one down and each
+   answer keeping `spare` of its HP (TOUGH_SPARE against tough[k], a species that beat an earlier run; 0 for none), with
+   `bag` to heal with in each fight (as teamPlanAgainst's). `most` if none under it does. The team comes up together to
+   it: no one carry. */
+int teamFloor(FR *fr, const FRState *s, const int *trainers, const int *tough, int count, int most, double spare, const int *bag, int bagCount);
 int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap); /* of what we have, who'd beat that one of
                                                     the trainer's (by species) one on one at the cap, best; -1 if no one */
 

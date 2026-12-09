@@ -40,6 +40,10 @@ typedef struct {
     int stockUp;                     /* ...at least this many: a once-only catch is next (Snorlax) */
     int healFor;                     /* ...and healing items, after the balls */
     long healShopAt;                 /* when it last went shopping (it tries for healing items now and then) */
+    bool leagueStock;                /* ...this trip's for the League's stock (see leagueNeed); its menu last up then; words with the */
+    long leagueShopAt;               /*    clerk for it since that never got there */
+    int leagueTalks;
+    long leagueFrom;                 /* when the League became the next step, everything else done (0: not yet): see LEAGUE_PREP */
     long teachRetry;                 /* an HM no one can learn: tried again from then */
     long huntAfter;                  /* nowhere to hunt from where it was: not again till then */
     int blank;                       /* frames in a row it decided nothing */
@@ -144,8 +148,13 @@ typedef struct {
                                    the party screen shows the party reordered: the one out first) */
     int switchSpecies, switchLevel, switchTries; /* tries: picks of it on the party screen (trapped by Wrap, it won't go) */
     bool switched;
+    int foeHeals, foeHealHp;    /* healing items on the one out against the one of theirs out now, and theirs's HP then (per
+                                   thousand) at the first: see battle's stalemate */
+    bool reswitched;            /* ...and a second switch allowed against it, taken */
     int offered;                /* a trainer's next one (its party slot + 1) the switch question was answered for */
     uint32_t planKey;           /* the turn the plan was last worked out for (it's once a turn) */
+    uint32_t itemKey;           /* ...and an item from the bag: the turn it was last picked there, how often (back on the same */
+    int itemTries;              /*    turn, it didn't take: "It won't have any effect") */
     int healSpecies, healLevel; /* a Revive in battle: on which one */
     int forget;                 /* learning a move: which of the four to forget for it, -1 not to learn it */
     int moveTried, refused;     /* the move it picked this turn, and (bits) moves the game wouldn't take this turn */
@@ -188,7 +197,8 @@ typedef struct {
     bool pcRound;                        /* at the field's menus (the PC's, START's) or A at the PC since the field last
                                             planned: a team job taken up after that is another go at it, not the walk there */
     long quietUntil;                     /* after a stall: the side jobs rest till then */
-    bool healCure;                       /* the item being used cures poison: done once it's cured */
+    bool healCure;                       /* the item being used cures a status: done once it's cured */
+    bool healPP;                         /* ...or restores PP (an Elixir): done once there's one fewer */
     long walledAt;                       /* the Mansion: when the live map last had no way the world saw */
     int tookSpecies;                     /* the last one taken out of the PC, and when: the six leave it be a while */
     long tookAt;

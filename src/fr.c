@@ -1194,7 +1194,7 @@ bool frMoveInfo(FR *fr, int move, FRMove *out) {
     if (!fr->moveData || move <= 0 || move > 354) return false;
     uint32_t a = fr->moveData + 12 * move;
     out->effect = frRead(fr, a, 1), out->power = frRead(fr, a + 1, 1), out->type = frRead(fr, a + 2, 1);
-    out->accuracy = frRead(fr, a + 3, 1), out->pp = frRead(fr, a + 4, 1);
+    out->accuracy = frRead(fr, a + 3, 1), out->pp = frRead(fr, a + 4, 1), out->priority = (int8_t)frRead(fr, a + 7, 1);
     decode(fr, fr->moveNames + 13 * move, 12, out->name);
     return true;
 }
