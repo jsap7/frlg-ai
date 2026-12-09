@@ -311,6 +311,36 @@ bool botExplodes(FR *fr, int move) {
     return frMoveInfo(fr, move, &m) && m.effect == EFFECT_EXPLOSION;
 }
 
+/* What a hit can bring back on the one that lands it, in a wild battle (wild Pokémon pick their moves at random, so any hit
+   can): bit 1, Counter (twice a physical hit's damage back), bit 2, Mirror Coat (twice a special one's), with PP left and not
+   asleep past this turn; bit 4, Destiny Bond, its last move (the one that knocks it out goes down with it). A wild Wobbuffet
+   has those and Safeguard, nothing else, and its 292 HP outlast any one hit of run 3's: Lapras's Surf (~177) or Raticate's
+   Hyper Fang (~142), sent in once the Butterfree it trapped fainted, came back doubled would knock out either (288, 208 HP). */
+static int reflects(FR *fr, const FRBattle *bt) {
+    const FRBattler *foe = &bt->mon[1];
+    int r = 0;
+    for (int k = 0; k < 4 && !bt->trainer && (foe->status & 7) < 2; k++) {
+        FRMove m;
+        if (foe->moves[k] && foe->pp[k] && foe->moves[k] != foe->disabled && frMoveInfo(fr, foe->moves[k], &m))
+            r |= (m.effect == EFFECT_COUNTER ? 1 : 0) | (m.effect == EFFECT_MIRROR_COAT ? 2 : 0);
+    }
+    return r | (!bt->trainer && foe->status2 & 0x2000000 ? 4 : 0); /* (STATUS2_DESTINY_BOND) */
+}
+
+/* A hit that isn't safe against what reflects (see reflects): what could come back would knock the one that lands it out,
+   short of its least roll surely knocking the foe out first (a miss brings nothing back), or it might knock out one that's
+   bonded. */
+static bool unsafeHit(FR *fr, const FRBattler *me, const FRBattler *foe, int i, int reflect) {
+    FRMove m;
+    if (!reflect || !me->moves[i] || !me->pp[i] || !me->power[i] || !frMoveInfo(fr, me->moves[i], &m)) return false;
+    maxHit = true;
+    double most = botExpectedDamage(fr, me, foe, i);
+    maxHit = false;
+    bool back = me->moveType[i] < TYPE_MYSTERY ? reflect & 1 : me->moveType[i] > TYPE_MYSTERY && reflect & 2; /* (physical, special) */
+    double least = most * (m.effect == EFFECT_MULTI_HIT ? 0.4 : 1) * 0.85;
+    return most > 0 && ((back && least < foe->hp && 2 * fmin(most, foe->hp - 1) >= me->hp) || (reflect & 4 && most >= foe->hp));
+}
+
 /* One step of a 2 x 2 menu cursor toward a target (0 1 / 2 3), or A once it's there. */
 static int pickInGrid(Bot *b, int cursor, int target, const char *what);
 static int pickRow(Bot *b, int cursor, int target, const char *what);
@@ -320,10 +350,11 @@ static int pickRow(Bot *b, int cursor, int target, const char *what);
    2 turns at most, or half the turns the one out would (stayTurns: a battle there's no running from, else 0), and can
    take the free hit the foe gets while they switch in. Those under the cap first: one at it only steps in when no one else
    can (its share of the EXP takes it past). -1 if no one. Run 6's Vaporeon, Quick Attack for 7 a turn, fought Pokémon
-   Tower's Marowak (85 HP) alone till it fainted, Alakazam and Charmeleon on the bench. */
+   Tower's Marowak (85 HP) alone till it fainted, Alakazam and Charmeleon on the bench. Against one that turns hits back (see
+   reflects), by the hits that are safe for each (see unsafeHit). */
 static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int cap, double stayTurns) {
     const FRBattler *foe = &bt->mon[1];
-    int best = -1;
+    int best = -1, reflect = reflects(fr, bt);
     double bestTurns = 1e9;
     for (int capped = 0; capped < 2 && best < 0; capped++)
         for (int i = 0; i < s->partyCount; i++) {
@@ -333,6 +364,14 @@ static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int 
                              Geodude for a Zubat in training, and ran, so the Zubat never got its EXP) */
             for (int k = 0; k < 4; k++) moves[k] = m->pp[k] ? m->moves[k] : 0;
             double taken, hit = teamHit(fr, m->speciesId, m->level, moves, foe, &taken), turns = hit > 0 ? ceil(foe->hp / hit) : 1e6;
+            if (reflect) { /* (its own stats and HP: what comes back is by them) */
+                FRBattler c;
+                teamBattler(fr, m, &c);
+                hit = 0;
+                for (int k = 0; k < 4; k++)
+                    if (!unsafeHit(fr, &c, foe, k, reflect)) hit = fmax(hit, botExpectedDamage(fr, &c, foe, k));
+                turns = hit > 0 ? ceil(foe->hp / hit) : 1e6;
+            }
             if (!forced && ((turns > 2 && turns * 2 > stayTurns) || m->hp <= taken * (turns + 1))) continue;
             if (turns < bestTurns || (turns == bestTurns && m->hp > s->party[best].hp)) best = i, bestTurns = turns;
         }
@@ -509,8 +548,12 @@ static void catchTry(Bot *b, FR *fr, int national, double odds, bool counts, boo
    quarter of its turns), Leech Seed and poison (HP every turn). Worth a turn only in a fight that'll go on: 3 or more of
    its best hits (4 for poison), or one being caught (asleep or paralyzed, the ball's odds go up). Twice per foe at most:
    one can miss, and an ability (Insomnia, Limber, Immunity) can make it never work. The best first: sleep, paralysis,
-   Leech Seed, poison. Bulbasaur's Leech Seed, Sleep Powder and PoisonPowder went unused while it Tackled its way along. */
-static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe, double best, bool catching) {
+   Leech Seed, poison. Bulbasaur's Leech Seed, Sleep Powder and PoisonPowder went unused while it Tackled its way along.
+   Worn down (wear: one that can't hurt it, and turns its hits back: see reflects), only what takes HP from it a turn at a
+   time, poison, then Leech Seed, then sleep (it reflects nothing asleep), unless a hit knocks it out now: paralysis does
+   nothing there, and keeps poison off (run 3's Butterfree, trapped by a wild Wobbuffet, Stun Spored it, and had nothing else
+   that hurt it once Tackle's PP was gone). Nothing while Safeguard's up on its side. */
+static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe, double best, bool catching, bool wear) {
     static const char *SLEEP[] = {"SPORE", "SLEEP POWDER", "LOVELY KISS", "HYPNOSIS", "SING", "GRASSWHISTLE"};
     static const char *PARALYZE[] = {"THUNDER WAVE", "STUN SPORE", "GLARE"};
     static const char *POISON[] = {"TOXIC", "POISONPOWDER", "POISON GAS"};
@@ -518,8 +561,9 @@ static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe,
     if (key != b->statusFoe) b->statusFoe = key, b->statusTries = 0;
     if (catching && frBattlerStatus(fr, 1) & 0x47) b->statusTries = 0; /* (asleep or paralyzed: it took, so once it wears off it's
                                        tried again; a one-off's catch goes on for dozens of balls, a sleep for a few turns) */
-    if (b->statusTries >= 2 || me->hp <= 0 || foe->hp <= 0) return -1;
+    if (b->statusTries >= 2 || me->hp <= 0 || foe->hp <= 0 || frRead(fr, frSym(fr, "gSideStatuses") + 2, 2) & 0x20) return -1; /* (SIDE_STATUS_SAFEGUARD) */
     double turns = best > 0 ? ceil(foe->hp / best) : 99;
+    if (wear) turns = turns >= 2 ? 99 : 0;
     bool statused = frBattlerStatus(fr, 1) & 0xFF, seeded = frBattlerSeeded(fr, 1);
     bool is[18] = {0};
     is[foe->types[0] % 18] = is[foe->types[1] % 18] = true;
@@ -529,17 +573,18 @@ static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe,
         const char *name = me->moveNames[i];
         int r = 9;
         for (int k = 0; k < 6; k++)
-            if (!strcmp(name, SLEEP[k]) && !statused && (turns >= 3 || catching)) r = 0;
+            if (!strcmp(name, SLEEP[k]) && !statused && (turns >= 3 || catching)) r = wear ? 2 : 0;
         for (int k = 0; k < 3; k++)
-            if (!strcmp(name, PARALYZE[k]) && !statused && !(k == 0 && is[TYPE_GROUND]) && ((turns >= 3 && foe->speed > me->speed) || catching)) r = 1;
-        if (!strcmp(name, "LEECH SEED") && !seeded && !is[TYPE_GRASS] && turns >= 3 && !catching) r = 2;
+            if (!strcmp(name, PARALYZE[k]) && !statused && !(k == 0 && is[TYPE_GROUND]) && ((turns >= 3 && foe->speed > me->speed) || catching) && !wear) r = 1;
+        if (!strcmp(name, "LEECH SEED") && !seeded && !is[TYPE_GRASS] && turns >= 3 && !catching) r = wear ? 1 : 2;
         for (int k = 0; k < 3; k++)
-            if (!strcmp(name, POISON[k]) && !statused && !is[TYPE_POISON] && !is[TYPE_STEEL] && turns >= 4 && !catching) r = 3;
+            if (!strcmp(name, POISON[k]) && !statused && !is[TYPE_POISON] && !is[TYPE_STEEL] && turns >= 4 && !catching) r = wear ? 0 : 3;
         if (r < rank) rank = r, pick = i;
     }
     return pick;
 }
 
+static bool eggIn(FR *fr, int slot);
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
     frBattle(fr, &bt);
@@ -564,15 +609,30 @@ static int battle(Bot *b, FR *fr) {
     if (!bt.trainer && frEnemyParty(fr, wild) > 0 && wild[0].speciesId) foeSpecies = wild[0].speciesId;
     double danger = 0; /* the foe's strongest hit on it, on a high roll */
     for (int k = 0; k < 4; k++) danger = fmax(danger, botExpectedDamage(fr, foe, me, k) * 1.25);
+    /* Trapped, as the game has it: no running (Shadow Tag on theirs, Arena Trap unless it flies or floats, Magnet Pull on a
+       Steel one; Mean Look, Spider Web or Block on it, a Wrap, Bind, Fire Spin or Clamp still holding it, its own Ingrain), and
+       no switching out, Run Away or not. RUN only learned it by failing four times, a turn each, and a switch by the party
+       screen refusing it (run 3's Butterfree, held by a wild Wobbuffet's Shadow Tag, tried both, over and over). */
+    bool flies = me->types[0] == TYPE_FLYING || me->types[1] == TYPE_FLYING, steel = me->types[0] == TYPE_STEEL || me->types[1] == TYPE_STEEL;
+    bool tagged = foe->ability == 23 || (foe->ability == 71 && !flies && me->ability != FR_LEVITATE) || (foe->ability == 42 && steel); /* (Shadow
+                                       Tag, Arena Trap, Magnet Pull) */
+    bool held = me->status2 & 0x4000000 || frRead(fr, frSym(fr, "gStatuses3"), 4) & 0x400; /* (STATUS2_ESCAPE_PREVENTION; STATUS3_ROOTED) */
+    bool wrapped = me->status2 & 0xE000; /* (STATUS2_WRAPPED: for a few turns) */
+    bool lasting = !bt.trainer && me->hp > 0 && (tagged || held), penned = lasting || (!bt.trainer && me->hp > 0 && wrapped); /* (no switching) */
+    bool noRun = b->cantRun || (penned && (held || wrapped || me->ability != 50)); /* (Run Away gets away from what an ability holds) */
+    int reflect = reflects(fr, &bt);
+    double raw[4]; /* (each move's damage, whatever comes back of it) */
     b->bestMove = 0;
     for (int i = 0; i < 4; i++) { /* (Selfdestruct only to take the foe down with it, when it's going down anyway) */
         bool usable = me->moves[i] && me->pp[i] && me->moves[i] != me->disabled && !(b->refused >> i & 1);
-        b->moveScore[i] = usable ? botExpectedDamage(fr, me, foe, i) : -1;
+        b->moveScore[i] = raw[i] = usable ? botExpectedDamage(fr, me, foe, i) : -1;
         if (usable && botExplodes(fr, me->moves[i]) && !(danger >= me->hp && b->moveScore[i] * 2 * 0.85 >= foe->hp)) b->moveScore[i] = 0;
+        if (usable && unsafeHit(fr, me, foe, i, reflect)) b->moveScore[i] = 0; /* (what comes back would knock it out: see reflects) */
         if (b->moveScore[i] > b->moveScore[b->bestMove]) b->bestMove = i;
     }
     double bestScore = b->moveScore[b->bestMove];
-    int hinder = statusMove(b, fr, me, foe, bestScore, false), bestPick = b->bestMove; /* (bestMove changes below to weaken one
+    bool wear = reflect & 3 && danger <= 0; /* (nothing hurts it but what it sends back: see statusMove) */
+    int hinder = statusMove(b, fr, me, foe, bestScore, false, wear), bestPick = b->bestMove; /* (bestMove changes below to weaken one
                                                                                      being caught: then it's that, not this) */
     if (me->name[0] && foe->name[0] && (foe->hp || bt.outcome)) snprintf(b->goal, sizeof b->goal, "%s: %s vs %s", bt.trainer ? "Battle" : "Wild battle", me->name, foe->name);
     if (foe->name[0] && bt.active) {
@@ -759,7 +819,7 @@ static int battle(Bot *b, FR *fr) {
            throws early (Zapdos took 13 balls at 87%, thrown as soon as Electrode was hurt) */
         int hurtAt = bt.once ? 20 : b->runAt;
         bool ready = weaken < 0 || foe->hp * (bt.once && !tick ? 8 : 3) <= foe->maxHp; /* weakened as far as it goes */
-        int calm = ready && !flees && me->hp * 100 >= me->maxHp * hurtAt ? statusMove(b, fr, me, foe, bestScore, true) : -1;
+        int calm = ready && !flees && me->hp * 100 >= me->maxHp * hurtAt ? statusMove(b, fr, me, foe, bestScore, true, false) : -1;
         if (calm >= 0) { /* asleep the ball's odds double, paralyzed half again */
             b->bestMove = calm;
             snprintf(b->goal, sizeof b->goal, "Catch %s: %s first", foe->name, me->moveNames[calm]);
@@ -799,7 +859,7 @@ static int battle(Bot *b, FR *fr) {
        battle), and runs or fights from there. Run 4's Lv 23 Slugma, on Six Island's Water Path and in Ruin Valley (Lv 40s),
        fainted and walked back to the Center again and again, and never got to Ruin Valley's door to Cut it open. */
     if (!bt.trainer && !wanted && !stay && b->passing && !b->switched && b->switchTo < 0 && frFlag(fr, 0x82C) && bt.phase == FR_CHOOSE_ACTION &&
-        me->hp > 0 && foe->hp > 0 && me->speed < foe->speed && bestScore * 3 < foe->hp) {
+        me->hp > 0 && foe->hp > 0 && me->speed < foe->speed && bestScore * 3 < foe->hp && !penned) {
         FRState s;
         frState(fr, &s);
         b->switchTo = bench(fr, &s, &bt, false, b->cap, 0);
@@ -821,7 +881,7 @@ static int battle(Bot *b, FR *fr) {
     for (int i = 0, n = bt.trainer && tickHp ? frEnemyParty(fr, theirParty) : 0; i < n; i++) theirLeft += theirParty[i].speciesId && theirParty[i].hp > 0;
     bool lastFoe = !bt.trainer || theirLeft <= 1; /* (knocking it out ends the battle: no turn's end after) */
     bool tickRisk = !bt.trainer && !wanted && tickHp && me->hp > 0 && me->hp <= tickHp * 2 && me->speed < foe->speed && healsHeld(fr) > 0;
-    if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0 &&
+    if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !noRun && me->hp > 0 && foe->hp > 0 &&
         !tickRisk && (b->switchTo < 0 || spent || !frFlag(fr, 0x82C))) { /* (not with that one on the way in) (a
                                        one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
                                        one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
@@ -838,17 +898,56 @@ static int battle(Bot *b, FR *fr) {
        Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down (a Full Restore wakes it); four Potions on Kadabra
        against Mr. Mime only gave Mr. Mime free turns. healItem: the item, while it's on its way (the bag and the party
        screen below use it); switchTo: who's coming in. */
-    /* Trapped (Shadow Tag, Arena Trap: no running, and no switching) where neither side can hurt the other: a wild Wobbuffet
-       (Counter, Mirror Coat) against one with no damaging PP left Hardened for 10 game minutes a battle in Cerulean Cave,
-       Struggle only once every move's PP was gone. Balls end it (a catch it doesn't want, as it's the only way out). */
-    if (!bt.trainer && b->cantRun && (!wanted || helpless || (!bt.once && me->hp * 100 < me->maxHp * b->runAt)) && me->hp > 0 && foe->hp > 0 &&
-        bestScore <= 0 && danger <= 0 && ballsHeld(b, fr) && b->throws < 30) { /* (the guard as the catch code's own, above: a wanted
-                                       one it can't weaken, or with the one out low, isn't being caught there either) */
+    /* Trapped (no running: see penned) with nothing that hurts it safely in 8 turns, or nothing at all to hit with. Run 3's Lv 18
+       Butterfree, in training in Cerulean Cave with no balls in the bag, met wild Wobbuffets (Shadow Tag; Counter, Mirror Coat and
+       Destiny Bond its only damage), Stun Spored them (which kept poison off), Tackled till Tackle's PP was gone, and passed the
+       turns with String Shot, PoisonPowder and Stun Spore till Wobbuffet's own PP ran out and its Struggle ended it: 10 game
+       minutes and more a battle, two stalls. This block, balls only and only after four failed RUNs, never came into it. Out, in
+       order: poison or Leech Seed on it (it wears itself down, nothing comes back, and the turns after pass with a safe hit or
+       what doesn't hit it: no balls spent then); balls (a catch it doesn't want, as it's the only way out); a switch to whoever
+       finishes it if one's allowed (below, as for one outmatched); and, held there for good with none of those, one far under
+       it hits anyway while someone else standing has a safe way to finish it: what comes back falls on it alone. One that can
+       hurt it gets balls only when it's held there for good, not by a Wrap's few turns. */
+    bool boxed = !bt.trainer && noRun && (!wanted || helpless || (!bt.once && me->hp * 100 < me->maxHp * b->runAt)) && me->hp > 0 && foe->hp > 0 &&
+                 bestScore * 8 < foe->hp && (danger <= 0 || lasting); /* (the guard as the catch code's own, above: a wanted one it can't
+                                       weaken, or with the one out low, isn't being caught there either) */
+    int way = -1; /* (a move that's the way out, and why) */
+    const char *wayWhy = "";
+    bool dot = false;
+    if (boxed && !wanted && danger <= 0 && (way = statusMove(b, fr, me, foe, 0, false, true)) >= 0)
+        dot = true, wayWhy = "it loses some every turn now, and nothing comes back";
+    bool wearing = boxed && danger <= 0 && (foe->status & 0x98 || frBattlerSeeded(fr, 1)); /* (poisoned, burned or seeded) */
+    if (boxed && way < 0 && !wearing && ballsHeld(b, fr) && b->throws < 30) {
         b->throwing = true, b->activity = BOT_CATCHING;
         snprintf(b->goal, sizeof b->goal, "Catch %s: no way out", foe->name);
-        because(b, "Trapped, and neither can hurt the other: a ball ends it");
+        because(b, "Trapped, and nothing hits it safely: a ball ends it");
         if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
         return press(b, FR_B, 4, 8, "B");
+    }
+    for (int i = 0; wearing && way < 0 && bestScore <= 0 && i < 4; i++)
+        if (raw[i] == 0) way = i, wayWhy = "it's wearing down: the turns pass with what doesn't hit it";
+    if (boxed && way < 0 && !wearing && !wanted && lasting && me->level + 10 <= foe->level) {
+        FRState s;
+        frState(fr, &s);
+        bool finisher = false;
+        for (int i = 0; i < s.partyCount && !finisher; i++) {
+            FRBattler c;
+            if (i == bt.partySlot || !s.party[i].speciesId || s.party[i].hp <= 0 || eggIn(fr, i)) continue;
+            teamBattler(fr, &s.party[i], &c);
+            for (int k = 0; k < 4; k++) finisher |= !unsafeHit(fr, &c, foe, k, reflect) && botExpectedDamage(fr, &c, foe, k) > 0;
+        }
+        for (int i = 0; i < 4 && finisher; i++)
+            if (raw[i] > 0 && (way < 0 || raw[i] > raw[way])) way = i, wayWhy = "with no balls, what comes back falls on this one alone, and someone else can finish it";
+    }
+    if (way >= 0) {
+        b->bestMove = way;
+        snprintf(b->goal, sizeof b->goal, "No way out from %s: %s", foe->name, me->moveNames[way]);
+        because(b, "Trapped: %s", wayWhy);
+        if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 0, "FIGHT");
+        if (bt.phase != FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
+        if (dot && bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
+        if (bt.moveCursor == way) b->moveTried = way;
+        return pickInGrid(b, bt.moveCursor, way, me->moveNames[way]);
     }
     if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer, b->foeHeals = 0, b->reswitched = false;
     /* A wild one there's no running from and that isn't to be caught (Pokémon Tower's Marowak) is fought as a trainer's is:
@@ -959,7 +1058,7 @@ static int battle(Bot *b, FR *fr) {
        its own last: one down gets nothing, and walks back to heal). Once per battle. */
     double toKnockOut = bestScore > 0 ? ceil(foe->hp / bestScore) : 99, hitsTaken = me->speed > foe->speed ? toKnockOut - 1 : toKnockOut;
     bool outmatched = bestScore * 3 < foe->hp || danger / 1.25 * 1.1 * hitsTaken >= me->hp;
-    if ((!wanted || helpless) && !bt.trainer && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
+    if ((!wanted || helpless) && !bt.trainer && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched && !penned) {
         FRState s;
         frState(fr, &s);
         b->switchTo = bench(fr, &s, &bt, !attackPP, b->cap, stay ? ceil(foe->hp / fmax(bestScore, 0.1)) : 0); /* nothing to hit with (a
@@ -978,7 +1077,7 @@ static int battle(Bot *b, FR *fr) {
         if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, 2, "POKéMON");
         return press(b, FR_B, 4, 8, "B");
     }
-    if (!bt.trainer && !stay && !b->cantRun && me->maxHp && me->hp > 0 && (me->hp * 100 < me->maxHp * b->runAt || (me->species && !attackPP))) { /* hurt, or nothing left to hit
+    if (!bt.trainer && !stay && !noRun && me->maxHp && me->hp > 0 && (me->hp * 100 < me->maxHp * b->runAt || (me->species && !attackPP))) { /* hurt, or nothing left to hit
                                                                                                                 with, in a wild fight: get
                                                                                                                 out (RUN is bottom right) */
         snprintf(b->goal, sizeof b->goal, attackPP ? "Run away: %s is hurt" : "Run away: %s is out of PP", me->name);
