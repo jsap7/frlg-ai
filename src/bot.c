@@ -727,7 +727,20 @@ static int battle(Bot *b, FR *fr) {
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
     bool spent = bt.once && foeSpecies && !frOwned(fr, national) && !ballsHeld(b, fr); /* a one-off out of balls: away, and back with
                                        more (run 6 fought on, and knocked out Zapdos at 11%) */
-    if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0) { /* (a
+    /* After the Hall of Fame the one put first can be one raised for the Pokédex, far under the wild ones where the story goes:
+       slower and outmatched, running fails turn after turn, each a free hit. Someone who'd win quickly comes in first (once a
+       battle), and runs or fights from there. Run 4's Lv 23 Slugma, on Six Island's Water Path and in Ruin Valley (Lv 40s),
+       fainted and walked back to the Center again and again, and never got to Ruin Valley's door to Cut it open. */
+    if (!bt.trainer && !wanted && !stay && b->passing && !b->switched && b->switchTo < 0 && frFlag(fr, 0x82C) && bt.phase == FR_CHOOSE_ACTION &&
+        me->hp > 0 && foe->hp > 0 && me->speed < foe->speed && bestScore * 3 < foe->hp) {
+        FRState s;
+        frState(fr, &s);
+        b->switchTo = bench(fr, &s, &bt, false, b->cap, 0);
+        b->switched = b->switchTo >= 0;
+        if (b->switchTo >= 0) b->switchSpecies = s.party[b->switchTo].speciesId, b->switchLevel = s.party[b->switchTo].level;
+    }
+    if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0 &&
+        (b->switchTo < 0 || spent || !frFlag(fr, 0x82C))) { /* (not with that one on the way in) (a
                                        one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
                                        one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
@@ -1447,12 +1460,15 @@ static const struct {
        the second time (down to B1F, as world.c links it), then B1F's sliding ice and the ladder at its far end. With Waterfall
        (the Volcano Badge) up the Entrance's falls, round by 1F to the Back: Lorelei and the poachers, a battle as you step up
        to them (0x8E). That moves Ruin Valley's scientist (Six Island) off the tile its door is cut open from: Cut from the party
-       menu there, facing north (0x2E3). Then down the Dotted Hole's holes to the Sapphire, which a thief takes (0x2D8). */
+       menu there, facing north (0x2E3). Then down the Dotted Hole's holes to the Sapphire, which a thief takes (0x2D8). Each
+       waits on the one before (after): set aside by its stalls, the next has no way there (run 4 stood on Six Island, "Dotted
+       Hole, the Sapphire (no way there from here)", for an hour, its door never cut open). */
     {STEP_TALK, "Sevii · Icefall Cave, HM07", "FourIsland_IcefallCave_1F", {"_EventScript_ItemHM07"}, 0, "HM07"},
     {STEP_TEACH, "Teach Waterfall", NULL, {NULL}, 0, "HM07", "WATERFALL"},
     {STEP_GO, "Sevii · Icefall Cave, Lorelei", "FourIsland_IcefallCave_Back", {"_EventScript_LoreleiRocketsScene"}, 0, NULL, NULL, {0}, 0x8E},
-    {STEP_FIELD, "Sevii · Ruin Valley, Cut the door open", "SixIsland_RuinValley", {NULL}, 0, NULL, "CUT", {0}, 0x2E3, 0, 24, 25},
-    {STEP_TALK, "Sevii · Dotted Hole, the Sapphire", "SixIsland_DottedHole_SapphireRoom", {"_EventScript_Sapphire"}, 0, NULL, NULL, {0}, 0x2D8},
+    {STEP_FIELD, "Sevii · Ruin Valley, Cut the door open", "SixIsland_RuinValley", {NULL}, 0, NULL, "CUT", {0}, 0x2E3, 0, 24, 25, 0, 0, 0x8E},
+    {STEP_TALK, "Sevii · Dotted Hole, the Sapphire", "SixIsland_DottedHole_SapphireRoom", {"_EventScript_Sapphire"}, 0, NULL, NULL, {0}, 0x2D8,
+     0, 0, 0, 0, 0, 0x2E3},
     /* Sevii: the Sapphire and Mewtwo. Once the Sapphire's stolen in Dotted Hole (0x2D8), Five Isle Meadow's warehouse door opens
        to a word with it (no password then: 0x2D6). Inside, past the spin tiles and the Rockets, Gideon has it (0x2DC); Celio in One
        Island's Center takes it, which sends Cerulean Cave's guard home (his flag, 0x5C; see dex.c and worldObstacle). Then Mewtwo
@@ -4764,7 +4780,10 @@ static int decide(Bot *b, FR *fr) {
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
             WorldRoute mart;
-            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
+            bool sure = b->getNational == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")); /* (Mewtwo: the Master Ball, kept for it, as
+                                       the story's step has it: on replay, run 4, its Poké Balls spent on Zapdos, went off to buy more,
+                                       "Buy balls for MEWTWO", and stalled twice) */
+            if (e->how == DEX_STATIC && !sure && ballsHeld(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
                 (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) && /* (what's kept back stays: see shop) */
                 (!ballsHeld(b, fr) || (here != e->map &&
                 worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)))) { /* (whatever

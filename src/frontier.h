@@ -15,6 +15,7 @@ typedef struct {
     uint32_t script;   /* trainers and items: the object's script, which finds it on its map */
     int trainer;       /* a trainer's id */
     char name[32];
+    int flag;          /* trainers and items: the flag that hides the object (0 if none): set, it's gone for good */
 } FrontierItem;
 
 typedef struct {
@@ -24,5 +25,6 @@ typedef struct {
 
 void frontierScan(FR *fr, int map, int x, int y, int depth, Frontier *out);
 /* What an earlier scan (from elsewhere) found still to do that this one doesn't reach, added back: once seen, a trainer
-   or an item stays a goal until it's done, so plans don't flip as the scan's horizon moves with the player. */
+   or an item stays a goal until it's done, so plans don't flip as the scan's horizon moves with the player; or until its
+   object's hidden for good (its flag set: the Rocket Warehouse's grunts, once its second admin's beaten). */
 void frontierKeep(FR *fr, const Frontier *before, Frontier *now);

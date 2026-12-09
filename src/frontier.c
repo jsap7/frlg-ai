@@ -80,7 +80,7 @@ void frontierScan(FR *fr, int map, int x, int y, int depth, Frontier *out) {
             FrontierItem item = {0, false, m, placed.templates[t].x, placed.templates[t].y};
             int trainer = frTrainerId(fr, placed.templates[t].script), ball = frScriptItem(fr, placed.templates[t].script);
             const char *sym = frSymName(fr, placed.templates[t].script);
-            item.script = placed.templates[t].script, item.trainer = trainer;
+            item.script = placed.templates[t].script, item.trainer = trainer, item.flag = placed.templates[t].flag;
             if (trainer > 0) {
                 frTrainerName(fr, trainer, item.name);
                 if (!strncmp(item.name, "LEADER", 6)) continue;
@@ -129,6 +129,8 @@ void frontierKeep(FR *fr, const Frontier *before, Frontier *now) {
         for (int j = 0; j < now->count && !seen; j++) seen = same(&it, &now->items[j]);
         if (seen || it.done) continue;
         if (it.kind == FRONTIER_TRAINER && frTrainerBeaten(fr, it.trainer)) continue;
+        if (it.kind != FRONTIER_CATCH && it.flag && frFlag(fr, it.flag)) continue; /* (hidden for good since: run 3 stood at the Rocket
+                                       Warehouse's door wanting a grunt its second admin's defeat had sent away, 0x88) */
         if (it.kind == FRONTIER_CATCH && (frOwned(fr, it.species) || !dexWanted(dexNow(fr), it.species))) continue;
         add(now, it);
     }
