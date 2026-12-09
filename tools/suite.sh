@@ -2,15 +2,14 @@
 # tools/suite.sh [name...]: the regression suite (tools/suite.txt), every scenario in parallel, then a PASS/FAIL table.
 # Each is a save that once showed a bug (states/suite/) and what must hold from it now. Logs go to out/suite/<name>.log.
 #   tools/suite.sh                  all of them, here
-#   MINI=host tools/suite.sh        on another Mac (the mini): copies the code and saves to ~/Development/frlg-test there,
-#                                   builds, runs, and prints the table here (never touches the fleet's own folder)
+#   MINI=host tools/suite.sh        on another Mac (the mini): copies the code and saves to ~/Development/frlg-test there
+#                                   (MINIDIR=... for another folder), builds, runs, and prints the table here (never touches
+#                                   the fleet's own folder)
 #   JOBS=n                          how many at once (default 6)
 cd "$(dirname "$0")/.."
-if [ -n "$MINI" ]; then
-    rsync -a --exclude /.git --exclude /out --exclude /fr --exclude /fleet.sock --exclude /states/fleet --exclude /tools/bin --exclude /exams \
-        --exclude '/states/old*' --exclude /build/mgba/CMakeFiles --include '/third_party/mgba/include/***' --exclude '/third_party/mgba/*' \
-        ./ "$MINI:Development/frlg-test/" || exit 1
-    exec ssh "$MINI" "cd Development/frlg-test && JOBS=${JOBS:-6} tools/suite.sh $*"
+if [ -n "$MINI" ]; then # (its own folder there: MINIDIR, default Development/frlg-test; see tools/remote.sh)
+    export TOOLS="play e4"
+    exec tools/remote.sh "JOBS=${JOBS:-6} tools/suite.sh $*"
 fi
 tools/mk.sh play e4 >/dev/null || exit 1
 mkdir -p out/suite
