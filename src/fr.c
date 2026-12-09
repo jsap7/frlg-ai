@@ -486,6 +486,17 @@ bool frMap(FR *fr, FRMap *m) {
     return true;
 }
 
+bool frSomeoneAt(FR *fr, int group, int num, int x, int y) { /* (frMap's live objects, for one tile, without the whole map) */
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    if (!inRAM(sb1) || frRead(fr, sb1 + 4, 1) != (uint32_t)(group & 255) || frRead(fr, sb1 + 5, 1) != (uint32_t)(num & 255)) return false;
+    int player = frRead(fr, fr->playerAvatar + 5, 1);
+    for (int i = 0; i < 16; i++) {
+        uint32_t o = fr->objectEvents + 0x24 * i;
+        if (i != player && (frRead(fr, o, 1) & 1) && (int16_t)frRead(fr, o + 0x10, 2) - 7 == x && (int16_t)frRead(fr, o + 0x12, 2) - 7 == y) return true;
+    }
+    return false;
+}
+
 static uint32_t headerOf(FR *fr, int group, int num);
 
 /* A layout's own grid (at 0xC) has no margin. */

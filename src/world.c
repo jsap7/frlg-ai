@@ -576,17 +576,31 @@ static int search(FR *fr, int map, int x, int y, int maxDepth, bool (^accept)(in
     Place *start = load(fr, map);
     int from = areaNear(start, x, y);
     if (!from) return -1;
+    /* Standing on a tile of no area: a warp pad or a door, where any side of it's a start (Silph 5F's pad opens onto two
+       rooms); or where a boulder started (the areas go by where they start), pushed off it, where any side is but the one
+       it's on now. Run 4 stood on Mt. Ember's (17,46), its boulder pushed a tile west onto (16,46): the grass past it was
+       in reach that way, and it hunted Magmar into the boulder for days. */
+    bool door = false;
+    for (int i = 0; i < start->doorCount; i++) door |= start->doors[i][0] == x && start->doors[i][1] == y;
+    bool (^beside)(int) = ^bool(int d) {
+        int a = areaAt(start, x + DX[d], y + DY[d]);
+        return a && x >= 0 && y >= 0 && x < start->width && y < start->height &&
+               frLevels(start->level[y * start->width + x], start->level[(y + DY[d]) * start->width + x + DX[d]]) &&
+               (door || !frSomeoneAt(fr, map >> 8, map & 255, x + DX[d], y + DY[d]));
+    };
+    for (int d = 0; !areaAt(start, x, y) && !door && d < 4; d++) /* (the boulder's side first in line: not that one) */
+        if (beside(d)) {
+            from = areaAt(start, x + DX[d], y + DY[d]);
+            break;
+        }
     static _Thread_local int seen[MAX_NODES], done[MAX_NODES], queue[2 * MAX_NODES], round;
     round++;
     __block int head = MAX_NODES, tail = MAX_NODES;
     int found = -1, s = start->base + from;
     seen[s] = round, dist[s] = 0, parent[s] = -1, queue[tail++] = s;
-    for (int d = 0; !areaAt(start, x, y) && d < 4; d++) { /* standing on a warp pad or a door: any side of it's a start (Silph
-                                                             5F's pad opens onto two rooms) */
+    for (int d = 0; !areaAt(start, x, y) && d < 4; d++) {
         int a = areaAt(start, x + DX[d], y + DY[d]), t = start->base + a;
-        if (a && seen[t] != round && x >= 0 && y >= 0 && x < start->width && y < start->height &&
-            frLevels(start->level[y * start->width + x], start->level[(y + DY[d]) * start->width + x + DX[d]]))
-            seen[t] = round, dist[t] = 0, parent[t] = -1, queue[tail++] = t;
+        if (seen[t] != round && beside(d)) seen[t] = round, dist[t] = 0, parent[t] = -1, queue[tail++] = t;
     }
     void (^relax)(int, Link) = ^(int c, Link l) {
         int t = W->places[l.map]->base + l.toArea, nd = dist[c] + (l.exit != LEDGE);
