@@ -2311,8 +2311,11 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into; /* (any box:
                                                                                                  the PC turns them) */
         int at = frEvolution(fr, species, &into);
-        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep) || (party && eggIn(fr, i)))
-            continue; /* (not past the cap; nor into what another run has: that comes by trade; nor an egg, that can't fight) */
+        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep) || (party && eggIn(fr, i)) ||
+            (frNational(fr, into) > 151 && kantoOwned(fr) < 150))
+            continue; /* (not past the cap; nor into what another run has: that comes by trade; nor an egg, that can't fight; nor into a
+                         Johto one till the Kanto 150 are done: run 4 raised Sentret, Ledyba, Spinarak and Natu after the Hall of Fame, the story
+                         untouched) */
         FRSpecies sp;
         frSpeciesInfo(fr, species, &sp);
         uint32_t exp = at > level ? frExperience(fr, sp.growth, at) - frExperience(fr, sp.growth, level) : 0;
