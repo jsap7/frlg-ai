@@ -119,12 +119,12 @@ void botInit(Bot *b, int starter, int mission) {
     b->mission = mission;
     b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
     b->todoAt = -100000, b->healShopAt = b->leagueShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
-    b->walledAt = b->uniqueAt = -100000; /* (0 read as walled in the Mansion for a bot's first 20 game seconds) */
+    b->walledAt = -100000; /* (0 read as walled in the Mansion for a bot's first 20 game seconds) */
     b->breedAt = -100000, b->breedX = -1;
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
-    b->cap = 100;
+    b->cap = 101; /* no level cap (the user's rules): team.h reads 101 as none */
     snprintf(b->goal, sizeof b->goal, "Start the game");
 }
 
@@ -339,8 +339,6 @@ static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int 
     return best;
 }
 
-static const char *REPELS[3] = {"MAX REPEL", "SUPER REPEL", "REPEL"};
-
 /* Healing items, weakest first, and what each restores: 999 all of it, 1999 all of it and a status cured (a Full Restore).
    Max Potion wasn't one: every League loss went in with four of them unused (run 5's Lapras at 8 HP to the Champion). */
 enum { HEAL_KINDS = 5, RESTORE_KIND = 4 };
@@ -487,8 +485,6 @@ static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe,
     }
     return pick;
 }
-
-static bool takenFamily(const Bot *b, FR *fr, int national); /* (the League's rule: below) */
 
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
@@ -647,14 +643,13 @@ static int battle(Bot *b, FR *fr) {
     /* Not one the fleet has already, before the Hall of Fame (it comes by trade after), unless the plan wants it (the team) */
     int national = frNational(fr, foeSpecies);
     bool fleetHas = !frFlag(fr, 0x82C) && dexFleetHas(national) && !dexWanted(dexNow(fr), national);
-    bool unique = b->wantUnique && !frOwned(fr, national) && !takenFamily(b, fr, national); /* (for the League's rule) */
     /* In Victory Road before the Plateau's been reached, none but a shiny is caught: weakening Onix and Geodude wore the lead
        down till it walked back to Viridian to heal, which sets the boulders back, and again (FireRed, from run 2's team, with
        Potions); they're a walk from the Plateau after (see boulderPuzzle) */
     FRState at;
     bool walled = !bt.trainer && !shiny && !frFlag(fr, 0x82C) && !frFlag(fr, 0x899) && (frState(fr, &at), !strncmp(frMapLabel(fr, at.mapGroup, at.mapNum), "VictoryRoad_", 12));
     bool wanted = !walled && (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
-                  (((!frOwned(fr, national) || dexWanted(dexNow(fr), national)) && (!fleetHas || unique)) || shiny) && ballsHeld(b, fr) &&
+                  (((!frOwned(fr, national) || dexWanted(dexNow(fr), national)) && !fleetHas) || shiny) && ballsHeld(b, fr) &&
                   (b->throws < 8 || bt.once || shiny); /* (one caught before, wanted again: an in-game trade's bait, see dex.c) */
     /* Mewtwo: the Master Ball, kept for it, on the first turn. 3 in 255 at full HP, it outspeeds and outhits the team, and
        Recovers; weakening it is the fight that knocks it out (one Hydro Pump's critical hit did, from full HP). */
@@ -940,9 +935,12 @@ static int sell(Bot *b, FR *fr, const FRShop *sh) {
 /* The League's stock, from the Plateau's Mart before the Elite Four: inside there's no Mart and no Center till the Champion's
    beaten, and a loss is a new game. Every lost League went in with four Max Potions and two or three Revives, and ₽130,000
    to ₽250,000 unspent. A tier at a time, so money that's short goes on some of each: Revives, healing items (Hyper Potion
-   and up: a Full Restore while the money's there for those still wanted, else a Max Potion), Full Heals. */
-static const struct { const char *item; int count; } LEAGUE_STOCK[6] = { /* (NULL: healing items) */
-    {"REVIVE", 5}, {NULL, 12}, {"FULL HEAL", 3}, {NULL, 20}, {"REVIVE", 10}, {"FULL HEAL", 5}};
+   and up: a Full Restore while the money's there for those still wanted, else a Max Potion), Full Heals. Run 3 went in with
+   at most 10 Revives and 20 healing items, had none left for the Champion (Parasect fainted going in) and ₽160,000 unspent:
+   while the money lasts, 30 and 15. */
+enum { LEAGUE_TIERS = 8 };
+static const struct { const char *item; int count; } LEAGUE_STOCK[LEAGUE_TIERS] = { /* (NULL: healing items) */
+    {"REVIVE", 5}, {NULL, 12}, {"FULL HEAL", 3}, {NULL, 20}, {"REVIVE", 10}, {"FULL HEAL", 5}, {NULL, 30}, {"REVIVE", 15}};
 static int leagueKeep(FR *fr) { return frFlag(fr, 0x82C) ? 10000 : 3000; } /* (after the Hall of Fame, balls for what's left) */
 static int leagueHas(FR *fr, const char *item) {
     if (!item) return frItemCount(fr, frItemId(fr, "HYPER POTION")) + frItemCount(fr, frItemId(fr, "MAX POTION")) + frItemCount(fr, frItemId(fr, "FULL RESTORE"));
@@ -951,7 +949,7 @@ static int leagueHas(FR *fr, const char *item) {
 }
 /* The first tier that's short and the money buys one of: the item, and how many (want); 0 if none. */
 static int leagueNeed(FR *fr, int *want) {
-    for (int t = 0; t < 6; t++) {
+    for (int t = 0; t < LEAGUE_TIERS; t++) {
         int have = leagueHas(fr, LEAGUE_STOCK[t].item), item = frItemId(fr, LEAGUE_STOCK[t].item ? LEAGUE_STOCK[t].item : "FULL RESTORE");
         if (have >= LEAGUE_STOCK[t].count) continue;
         if (!LEAGUE_STOCK[t].item && frMoney(fr) - leagueKeep(fr) < frItemPrice(fr, item) * (LEAGUE_STOCK[t].count - have)) item = frItemId(fr, "MAX POTION");
@@ -1012,11 +1010,6 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         for (int i = 0; i < sh->itemCount && (!item || want <= 0) && antidotes < 2; i++) /* and two Antidotes (see fieldHeal) */
             if (sh->items[i] == frItemId(fr, "ANTIDOTE") && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
                 row = i, item = sh->items[i], want = 2 - antidotes;
-        int repels = 0; /* and with everyone at the cap, Repels (the strongest sold) */
-        for (int k = 0; k < 3; k++) repels += frItemCount(fr, frItemId(fr, REPELS[k]));
-        for (int k = 0; k < 3 && b->capped && (!item || want <= 0) && repels < 5; k++)
-            for (int i = 0; i < sh->itemCount && (!item || want <= 0); i++)
-                if (sh->items[i] == frItemId(fr, REPELS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i], want = 5 - repels;
     }
     int price = item ? frItemPrice(fr, item) : 0, afford = price ? (frMoney(fr) - keep) / price : 0;
     if (price && item == b->ball && balls < 5 && afford < 5 - balls) /* the five always carried (a shiny can come any time): out of
@@ -2391,36 +2384,18 @@ static int trainersAhead(FR *fr, int gym, int trainers[4]) {
     return ahead;
 }
 
-/* The six for the road to the next gym (team.h's teamChoose) from the party and every PC box, at the cap: whoever beats
-   the leader best, someone for each field move the way needs (Cut, Surf, Strength), and a spare: one that evolves by
-   level, at or under the cap, into a species the Pokédex lacks (the least EXP away). Worked out again when the badges,
-   the party or the PC change. True if one of them's in the PC: b->fetch, the highest such; storeSpecies and storeLevel,
-   who in the party makes room: only one at most SWAP_GAP levels above it, since nothing grinds it up to the cap after
-   (a Lv 18 Charmeleon stored for a Lv 3 Pikachu left a team of Lv 3-12 for Mt. Moon, and a blackout). A swap that hasn't
-   gone through in 3 game minutes is let be till something changes. From the 5th badge the League's three unique ones
-   (planUnique) are in it whatever, first out of the PC, at any level (the band trains them up: see planFighter), and the
-   spare isn't (room for the field moves); none from a family another run has claimed for its own. */
+/* The six for the road to the next gym (team.h's teamChoose) from the party and every PC box: whoever beats the leader
+   best (or before the League, the Elite Four and the Champion: the strongest that wins), everyone sized up at the fight's
+   level (fightLevel: not a ceiling, there's no level cap), someone for each field move the way needs (Cut, Surf, Strength),
+   and after the Hall of Fame a spare: one that evolves by level into a species the Pokédex lacks (the least EXP away; none
+   before, nothing's raised just for the Pokédex till then). Worked out again when the badges, the party or the PC change.
+   True if one of them's in the PC: b->fetch, the highest such; storeSpecies and storeLevel, who in the party makes room:
+   only one at most SWAP_GAP levels above it, since nothing grinds it up after (a Lv 18 Charmeleon stored for a Lv 3 Pikachu
+   left a team of Lv 3-12 for Mt. Moon, and a blackout). A swap that hasn't gone through in 3 game minutes is let be till
+   something changes. */
 enum { SWAP_GAP = 5 };
-static void planUnique(Bot *b, FR *fr, const FRState *s);
-static bool familyBit(const uint8_t *bits, int fam);
-static bool claimedHere(const Bot *b, int fam);
-/* The League's rule: at least 3 of the six from evolution families no other run has won it with or carries now (taken). */
-static bool takenFamily(const Bot *b, FR *fr, int national) {
-    int fam = dexFamily(fr, national);
-    return fam > 0 && fam < 387 && b->taken[fam >> 3] >> (fam & 7) & 1;
-}
-static int uniqueCount(const Bot *b, FR *fr, const FRState *s, int *weakest) { /* weakest: the lowest-level one that isn't */
-    int fams[6], n = 0;
-    *weakest = -1;
-    for (int i = 0; i < s->partyCount; i++) {
-        int nat = frNational(fr, s->party[i].speciesId), fam = dexFamily(fr, nat);
-        bool again = false;
-        for (int k = 0; k < n; k++) again |= fams[k] == fam;
-        if (nat && !takenFamily(b, fr, nat) && !again) fams[n++] = fam;
-        else if (i > 0 && (*weakest < 0 || s->party[i].level < s->party[*weakest].level)) *weakest = i;
-    }
-    return n;
-}
+static int fightLevel(FR *fr, const FRState *s);
+static int leagueTrainers(const Bot *b, FR *fr, int trainers[5]);
 
 /* Whether the party could do without one of its own (out) for another (incoming, a species): each field move it knows that
    the story keeps someone knowing (an HM in the bag: its teaching step fetches a learner from the PC otherwise, and round
@@ -2445,8 +2420,6 @@ static bool spareFromField(FR *fr, const FRState *s, int out, int incoming) {
 }
 
 static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
-    if (STORY[gym].map && !strncmp(STORY[gym].map, "PokemonLeague_", 14) && !rematching) return false; /* (before the League the six
-                                                                     are the unique rule's: see decide; a rematch, the strongest) */
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
     int count = frStored(fr, stored, 420), n = 0, out[6], keep = -1, hms[5] = {15, 57, 70}; /* Cut, Surf, Strength, and Fly once it has
@@ -2454,11 +2427,8 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     int hmCount = 3;
     if (frHasItem(fr, frItemId(fr, "HM02"))) hms[hmCount++] = 19;
     if (frHasItem(fr, frItemId(fr, "HM06"))) hms[hmCount++] = 249;
-    planUnique(b, fr, s);
     uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym), least = UINT32_MAX;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
-    for (int k = 0; k < 3; k++) key = key * 131 + (uint32_t)b->claim[k];
-    for (int i = 0; i < 49; i++) key = key * 7 + b->claimed[i];
     if (key == b->sixKey) return b->sixSwap = b->sixSwap && frFrames(fr) - b->sixAt < 3 * 3600;
     for (int i = 0; i < s->partyCount; i++) have[n++] = s->party[i];
     for (int i = 0; i < count; i++) {
@@ -2467,10 +2437,10 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
         m->speciesId = stored[i].speciesId, m->level = stored[i].level;
         memcpy(m->moves, stored[i].moves, sizeof m->moves), memcpy(m->species, stored[i].species, sizeof m->species);
     }
-    for (int i = 0; i < n; i++) { /* the spare */
+    for (int i = 0; i < n && frFlag(fr, 0x82C); i++) { /* the spare (after the Hall of Fame) */
         int into, at = frEvolution(fr, have[i].speciesId, &into);
         FRSpecies sp;
-        if (!at || at > b->cap || frOwned(fr, frNational(fr, into)) || !frSpeciesInfo(fr, have[i].speciesId, &sp)) continue;
+        if (!at || frOwned(fr, frNational(fr, into)) || !frSpeciesInfo(fr, have[i].speciesId, &sp)) continue;
         uint32_t exp = at > have[i].level ? frExperience(fr, sp.growth, at) - frExperience(fr, sp.growth, have[i].level) : 0;
         if (exp < least) least = exp, keep = i;
     }
@@ -2479,46 +2449,24 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     for (int i = 0; i < n && answer > 0; i++) /* ...unless a lesson says what answers this leader: that, or what grows into it */
         for (int sp = have[i].speciesId, d = 0, into; sp && d < 3 && answer > 0; d++, sp = frEvolution(fr, sp, &into) ? into : 0)
             if (sp == answer) keep = i, answer = -1;
-    int keeps[4], keepCount = 0, unique[3], uniques = 0;
-    static _Thread_local bool barred[426];
-    for (int k = 0; k < 3; k++) { /* the League's unique ones: the best of each claimed family at hand, the party's first */
-        int best = -1;
-        for (int i = 0; b->claim[k] && !(b->uniqueWild >> k & 1) && i < n; i++)
-            if (dexFamily(fr, frNational(fr, have[i].speciesId)) == b->claim[k] &&
-                (best < 0 || (i < s->partyCount && best >= s->partyCount) || ((i < s->partyCount) == (best < s->partyCount) && have[i].level > have[best].level)))
-                best = i;
-        if (best >= 0) keeps[keepCount++] = unique[uniques++] = best;
-    }
-    if (keep >= 0 && (!uniques || answer < 0)) keeps[keepCount++] = keep; /* (the spare, while there are none; a lesson's answer always) */
-    for (int i = 0; i < n; i++) { /* none of another run's claimed families */
-        int fam = dexFamily(fr, frNational(fr, have[i].speciesId));
-        barred[i] = familyBit(b->claimed, fam) && !claimedHere(b, fam);
-    }
-    int trainers[4], ahead = trainersAhead(fr, gym, trainers);
-    int chosen = teamChoose(fr, have, n, s->partyCount, trainers, ahead, b->cap < 100 ? b->cap : 0, hms, hmCount, keeps, keepCount, barred, out), fetch = -1, store = -1;
-    bool in[6] = {0}, uniqueFetch = false;
+    int keeps[4], keepCount = 0;
+    if (keep >= 0) keeps[keepCount++] = keep;
+    bool league = STORY[gym].map && !strncmp(STORY[gym].map, "PokemonLeague_", 14);
+    int trainers[5], ahead = league ? leagueTrainers(b, fr, trainers) : trainersAhead(fr, gym, trainers);
+    int chosen = teamChoose(fr, have, n, s->partyCount, trainers, ahead, fightLevel(fr, s), hms, hmCount, keeps, keepCount, NULL, out), fetch = -1, store = -1;
+    bool in[6] = {0};
     for (int c = 0; c < chosen; c++) {
-        bool u = false;
-        for (int k = 0; k < uniques; k++) u |= unique[k] == out[c];
         if (out[c] < s->partyCount) in[out[c]] = true;
-        else if (fetch < 0 || (u && !uniqueFetch) || (u == uniqueFetch && have[out[c]].level > have[fetch].level)) fetch = out[c], uniqueFetch = u;
+        else if (fetch < 0 || have[out[c]].level > have[fetch].level) fetch = out[c];
     }
     for (int i = 0; i < s->partyCount; i++) { /* (not one just taken out for something else, to teach or evolve or train: the six put
                                               it back, that took it out again, and on round the PC) */
-        int stronger = 0; /* (with the League's three planned, the three strongest of the rest stay, as the plan has them: run 3's six
-                             for Blaine took Snorlax 30, Vaporeon 29 and Lapras 25 out for Charizard 48, Alakazam 46 and Fearow 42;
-                             and one of the three comes in for the weakest past them, whoever the six for the road had: it had Beedrill
-                             and Lickitung, and they never did) */
-        for (int j = 0; uniques && j < s->partyCount; j++)
-            stronger += j != i && s->party[j].speciesId && !claimedHere(b, dexFamily(fr, frNational(fr, s->party[j].speciesId))) &&
-                        (s->party[j].level > s->party[i].level || (s->party[j].level == s->party[i].level && j < i));
-        bool out = uniqueFetch ? !claimedHere(b, dexFamily(fr, frNational(fr, s->party[i].speciesId))) && stronger >= 3 : !in[i] && (!uniques || stronger >= 3);
-        if (out && !(s->party[i].speciesId == b->tookSpecies && frFrames(fr) - b->tookAt < 20 * 3600) &&
+        if (!in[i] && !(s->party[i].speciesId == b->tookSpecies && frFrames(fr) - b->tookAt < 20 * 3600) &&
             (fetch < 0 || spareFromField(fr, s, i, have[fetch].speciesId)) && (store < 0 || s->party[i].level < s->party[store].level))
             store = i;
     }
     b->sixKey = key, b->sixAt = frFrames(fr);
-    b->sixSwap = fetch >= 0 && (s->partyCount < 6 || (store >= 0 && (uniqueFetch || s->party[store].level <= have[fetch].level + SWAP_GAP)));
+    b->sixSwap = fetch >= 0 && (s->partyCount < 6 || (store >= 0 && s->party[store].level <= have[fetch].level + SWAP_GAP));
     if (b->sixSwap) {
         const FRStored *st = &stored[fetch - s->partyCount];
         b->fetch = (TeamPick){true, -1, st->box, st->slot, st->speciesId, st->level, st->level, 0, ""};
@@ -2528,51 +2476,17 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     return b->sixSwap;
 }
 
-/* Not ready for them (luck against it too: see team.c's readyAt), and no one alone gets it there (teamTrainee found no one):
-   the plan's fighters (who take theirs down) up to the cap, the lowest first; once they're there, in. The cap's a ceiling,
-   and no one but them trains for it. Run 6 went into Misty with Pikachu 20, Paras 21 and Charmeleon 25 (cap 23), a team the
-   plan on averages called ready, and lost at 2 timings of 24. True if one's to train (out: who, to the cap). */
-static bool fightersToCap(const Bot *b, FR *fr, const FRState *s, int trainer, TeamPick *out) {
-    TeamPlan plan;
-    int low = -1;
-    if (b->cap >= 100 || trainer <= 0) return false;
-    teamPlan(fr, s, trainer, 101, -1, &plan);
-    for (int j = 0; j < 6; j++) {
-        int i = plan.answer[j];
-        if (i < 0 || i >= s->partyCount || !s->party[i].speciesId || s->party[i].level >= b->cap) continue;
-        if (teamFighting(fr, s->party[i].speciesId, s->party[i].level, s->party[i].moves, b->cap) <= s->party[i].level) continue;
-        if (low < 0 || s->party[i].level < s->party[low].level) low = i;
-    }
-    if (low < 0) return false;
-    const FRMon *m = &s->party[low];
-    *out = (TeamPick){true, low, 0, 0, m->speciesId, m->level, b->cap, 0, ""};
-    memcpy(out->name, m->species, sizeof out->name);
-    return true;
-}
-
 /* Sized up with the team plan (team.h): ready if the party, healed, would beat their team with an answer for each of
-   theirs and HP to spare (half its HP against one that beat an earlier run), luck against it too. If not, who's to train
-   for them, and to what level (teamTrainee); if no one alone gets it there, its fighters to the cap first (fightersToCap),
-   then in, as long as it'd win on averages with no one down. */
+   theirs and HP to spare (half its HP against one that beat an earlier run), luck against it too: a blackout starts the
+   game over, so every trainer's fight is a near-certain win before it starts. If not, who's to train for them, and to
+   what level (teamTrainee: one of them, or the bench grown together, whichever's the least EXP; no level cap). If nothing
+   gets it there, not ready (the one that comes closest trains, as far as it goes). Run 6 (LeafGreen, Charmander) went into
+   Brock with Charmeleon at the old cap of 16, Metapod 4 and Spearow 8, a team that won on averages but not with luck
+   against it, and lost (19 timings of 24 win). */
 static bool readyAgainst(const Bot *b, FR *fr, const FRState *s, int trainer, TeamPick *trainee) {
     int tough = lostTo(b, trainer, NULL);
-    if (teamTrainee(fr, s, trainer, b->cap, tough, trainee)) return trainee->need <= s->party[trainee->partySlot].level;
-    if (!teamWins(fr, s, trainer, tough)) return false; /* (it'd lose: the one that comes closest trains, as far as it goes) */
-    return !fightersToCap(b, fr, s, trainer, trainee);
-}
-
-/* A fight that needn't be won, that those under the cap couldn't win by themselves (healed, with no one down): the
-   capped would fight it, and its EXP only takes them past the cap, so it can wait (the S.S. Anne's cabins took a
-   Charmeleon from 25 to 30 at a cap of 26, with a Rattata leading). */
-static bool pastCap(const Bot *b, FR *fr, const FRState *s, int trainer) {
-    static _Thread_local FRState under;
-    bool any = false;
-    if (b->cap >= 100 || mustWin(fr, trainer)) return false;
-    under = *s;
-    for (int i = 0; i < under.partyCount; i++)
-        if (under.party[i].level >= b->cap) under.party[i].speciesId = 0;
-        else any |= under.party[i].speciesId != 0;
-    return !any || !teamWins(fr, &under, trainer, 0);
+    if (teamTrainee(fr, s, trainer, 100, tough, trainee)) return trainee->need <= s->party[trainee->partySlot].level;
+    return false;
 }
 
 /* Ready for a trainer whose scene starts on a step (a rival), as for any trainer. Worked out again when the party
@@ -2586,29 +2500,30 @@ static bool ambushReady(Bot *b, FR *fr, const FRState *s, int trainer) {
     return b->ambushReady || b->rush;
 }
 
-/* The level cap: no one above the next gym leader's top level + 2 (their team as the ROM has it; the same in both games);
-   none once the 8 badges are in. Soft: never trained past, but a level over from a fight that couldn't be avoided is
-   fine. */
-static int levelCap(FR *fr, const FRState *s) {
+/* The level the next gym's fight is at: its leader's top level + 2 (their team as the ROM has it; the same in both games), 0
+   once the 8 badges are in. Not a ceiling (there's no level cap: training is only as far as readiness asks): what the six
+   for the road (teamChoose) and the team's wants (teamAnswer) size everyone up at, raised to it as the bot would raise
+   them, so one from the PC or the wild counts for what it'd be by the fight. */
+static int fightLevel(FR *fr, const FRState *s) {
     int gym = nextGym(fr, s), species[6], levels[6], top = 0;
-    if (gym < 0 || !STORY[gym].badge) return 100;
+    if (gym < 0 || !STORY[gym].badge) return 0;
     for (int i = 0, n = frTrainerParty(fr, storyTrainer(fr, gym), species, levels); i < n; i++) top = levels[i] > top ? levels[i] : top;
-    return top ? top + 2 : 100;
+    return top ? top + 2 : 0;
 }
 
-/* Who leads into the road's trainers while no one's training for the gym (see open): the lowest under the cap, so the
-   EXP on the way evens the team out (it stays first for the wild ones after). One that can't knock things out itself
-   still leads: whoever comes in for it shares the EXP. -1 if everyone's at the cap. */
-static int roadLead(const FRState *s, int cap) {
+/* Who leads into the road's trainers while no one's training for the gym (see open): the lowest, so the EXP on the way
+   evens the team out (it stays first for the wild ones after). One that can't knock things out itself still leads:
+   whoever comes in for it shares the EXP. */
+static int roadLead(const FRState *s) {
     int low = -1;
     for (int i = 0; i < s->partyCount; i++)
-        if (s->party[i].speciesId && s->party[i].hp > 0 && s->party[i].level < cap && (low < 0 || s->party[i].level < s->party[low].level)) low = i;
+        if (s->party[i].speciesId && s->party[i].hp > 0 && (low < 0 || s->party[i].level < s->party[low].level)) low = i;
     return low;
 }
 
 /* What the team wants that the Pokédex lacks (dex.h's `team`, so caught now, rare or not): for each Pokémon of the
-   trainers ahead that nothing we have (party and PC) answers one on one at the cap (teamAnswer), the likeliest met of
-   what's wild somewhere open now, at or under the cap, that would. Worked out again when the badges, the party, the PC or
+   trainers ahead that nothing we have (party and PC) answers one on one at the fight's level (fightLevel; teamAnswer), the
+   likeliest met of what's wild somewhere open now, at or under it, that would. Worked out again when the badges, the party, the PC or
    the Pokédex change. */
 static void teamWants(Bot *b, FR *fr, const FRState *s) {
     static _Thread_local struct { FR *fr; uint32_t key; long at; } seen;
@@ -2616,24 +2531,16 @@ static void teamWants(Bot *b, FR *fr, const FRState *s) {
     static _Thread_local FRMon have[426];
     if (seen.fr == fr && frFrames(fr) >= seen.at && frFrames(fr) - seen.at < 120) return; /* (looked at every 2 seconds) */
     seen.at = frFrames(fr);
-    int gym = nextGym(fr, s), count = frStored(fr, stored, 420), n = 0, cap = levelCap(fr, s);
+    int gym = nextGym(fr, s), count = frStored(fr, stored, 420), n = 0, cap = fightLevel(fr, s) ? fightLevel(fr, s) : 100;
     uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym) * 131 + cap;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
     for (int i = 1; i <= DEX_KANTO; i++) key = key * 3 + frOwned(fr, i);
     static const char *HMS[4] = {"HM01", "HM02", "HM03", "HM04"}; /* Cut, Fly, Surf, Strength */
     for (int h = 0; h < 4; h++) key = key * 2 + frHasItem(fr, frItemId(fr, HMS[h]));
-    for (int k = 0; k < 3; k++) key = key * 131 + (uint32_t)(b->uniqueWild >> k & 1 ? b->uniqueSpecies[k] : 0);
     if (seen.fr == fr && seen.key == key) return;
     seen.fr = fr, seen.key = key;
     bool team[DEX_SPECIES] = {0};
     if (gym < 0) return dexTeam(team);
-    for (int k = 0; k < 3; k++) /* the League's unique ones planned from the wild (planUnique): caught first */
-        if (b->claim[k] && b->uniqueWild >> k & 1) {
-            int sp = frNational(fr, b->uniqueSpecies[k]);
-            for (int d = 0; d < 3 && sp > 0 && sp < DEX_SPECIES && !dexOpenWild(fr, sp, NULL); d++) sp = dexTable(fr)->parent[sp]; /* (a stone's: the one
-                                                                                                                 caught) */
-            if (sp > 0 && sp < DEX_SPECIES) team[sp] = true;
-        }
     for (int i = 0; i < s->partyCount; i++) have[n++] = s->party[i];
     for (int i = 0; i < count; i++) {
         FRMon *m = &have[n++];
@@ -2705,12 +2612,12 @@ static bool open(Bot *b, FR *fr, const FRState *s, int trainer, const char *name
     if (b->openFor != trainer || b->openParty != party || frFrames(fr) - b->openAt > 1800) {
         TeamPlan plan;
         bool must = mustWin(fr, trainer);
-        teamPlan(fr, s, trainer, must ? 101 : b->cap, -1, &plan);
+        teamPlan(fr, s, trainer, 101, -1, &plan);
         b->openFor = trainer, b->openParty = party, b->openAt = frFrames(fr); /* openSlot: the opener's species (it's found by that) */
         b->openSlot = plan.lead >= 0 && plan.lead < s->partyCount ? s->party[plan.lead].speciesId : 0;
-        int t = training(b, s) ? b->pick.partySlot : roadLead(s, b->cap);
-        if (!must && t >= 0 && t < s->partyCount && s->party[t].hp > 0 && s->party[t].level < b->cap) {
-            teamPlan(fr, s, trainer, b->cap, t, &plan);
+        int t = training(b, s) ? b->pick.partySlot : roadLead(s);
+        if (!must && t >= 0 && t < s->partyCount && s->party[t].hp > 0) {
+            teamPlan(fr, s, trainer, 101, t, &plan);
             if (plan.win && !plan.fainted) b->openSlot = s->party[t].speciesId;
         }
     }
@@ -2730,12 +2637,13 @@ static void whyTrain(Bot *b, const char *name, int need, const char *leader, con
 }
 
 /* Who trains for a gym's leader (b->pick), worked out again when the party changes, and now and then: whoever'd get the
-   team ready for them for the least EXP (teamTrainee), up to the cap, one that can knock things out itself first. If no
-   one gets it there alone and it'd lose, the one that comes closest, as far as it goes, then the next; if it'd win with
-   no one down, the bag's the margin (Charmeleon at the cap of 16 beats Brock with 13% to spare, and the rest of a Viridian
-   Forest team is weak to Rock). No one once it's ready as it stands. It leads while it trains; once it's there, the
-   plan's opener leads into the fight (see open). The rest of the team's EXP comes from the road (roadLead), not a grind:
-   raising the whole six to the cap before every gym kept a new game from Brock's badge for 400k frames. */
+   team ready for them for the least EXP (teamTrainee: with HP to spare and luck against it), one that can knock things
+   out itself first, or the bench grown together if that's less; no level cap. If nothing gets it there, the one that
+   comes closest, as far as it goes, then it's worked out again: a fight it'd only win on averages waits (Charmeleon at
+   16 beats Brock with 13% to spare, and lost to him at 5 timings of 24). No one once it's ready as it stands. It leads
+   while it trains; once it's there, the plan's opener leads into the fight (see open). The rest of the team's EXP comes
+   from the road (roadLead), not a grind: raising the whole six before every gym kept a new game from Brock's badge for
+   400k frames. */
 /* A rematch with the League (after the Hall of Fame: it brings back a legendary knocked out) goes ahead only when the plan
    beats each of the Elite Four with no one down, and everyone's within 4 levels of the Champion's (who has no plan of its
    own here): a loss would end the run (run 6's replays, without, lost to Bruno and to the Champion). failing: the first it
@@ -2796,13 +2704,15 @@ static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, in
 }
 
 /* The League the first time: everyone at least the level (team.h's teamFloor) at which the plan beats each of the Elite Four
-   and the Champion, healed, with no one down, each fight with LEAGUE_BAG Full Restores of the stock it goes in with (see
-   leagueNeed; fewer if the bag and the money won't run to them); up to the Champion's strongest + LEAGUE_ABOVE. It was the
-   plan against Lorelei alone and the lead at 64: run 2 went in with five of its six at 60 and lost to Lance (this has them
-   at 66). The team comes up together, the lowest first. Worked out again as levels change (planFighter). At most
-   LEAGUE_PREP game hours of it once the League's next with everything else done (leagueFrom), then in with the bag: a
-   level at 60 takes Victory Road about a quarter of an hour, and a weak team could have wanted 30. */
-enum { LEAGUE_ABOVE = 5, LEAGUE_BAG = 3, LEAGUE_PREP = 20 }; /* (3 sent run 6 in with five of its six at 44-46 to lose to the Champion: teams reach the 8th badge in the 40s, under the cap, and 15 levels each is hours of Victory Road, minutes at the fleet's speed; a loss throws away a 40-hour game) */
+   and the Champion, healed, with no one down, HP to spare (TEAM_SPARE), and still with no one down when luck goes against
+   it, each fight with LEAGUE_BAG Full Restores of the stock it goes in with (see leagueNeed; fewer if the bag and the money
+   won't run to them). A blackout starts the game over, so there's no ceiling and no time limit: in only when it wins all
+   five with margin. It was the plan with no margin, three Full Restores a fight, up to the Champion's strongest + 5 and 20
+   game hours at most: run 3 (FireRed, Charmander) went in with Lapras 55, Parasect 56, Exeggutor 55, Gyarados 54, Golem 56
+   and Charizard 56, spent every Revive and healing item on the Elite Four, came to the Champion with Parasect fainted, and
+   lost to Pidgeot (2 timings of 14 win from the battle's start). The team comes up together, the lowest first. Worked out
+   again as levels change (planFighter). */
+enum { LEAGUE_BAG = 2 };
 static int leagueFloor(const Bot *b, FR *fr, const FRState *s) {
     int trainers[5], tough[5], count = 0;
     for (int k = 0; k < STORY_COUNT && count < 4; k++)
@@ -2811,55 +2721,13 @@ static int leagueFloor(const Bot *b, FR *fr, const FRState *s) {
     trainers[count] = championTrainer(b, fr), tough[count] = lostTo(b, trainers[count], NULL), count++;
     int money = frMoney(fr) - leagueKeep(fr), heals = leagueHas(fr, NULL) + (money > 0 ? money / 3000 : 0), bag[LEAGUE_BAG];
     for (int k = 0; k < LEAGUE_BAG; k++) bag[k] = 1999;
-    return teamFloor(fr, s, trainers, tough, count, trainerTop(fr, trainers[count - 1]) + LEAGUE_ABOVE, 0, bag, heals / count < LEAGUE_BAG ? heals / count : LEAGUE_BAG);
+    return teamFloor(fr, s, trainers, tough, count, 100, TEAM_SPARE, bag, heals / count < LEAGUE_BAG ? heals / count : LEAGUE_BAG);
 }
 
-/* The League's rule, planned ahead: from the 5th badge (UNIQUE_FROM) to the Hall of Fame, the six it raises (swapFor) hold 3
-   from families free for it: no other run won the League with them, carries them, or has claimed them. Of what it has (the
-   party, every PC box, as a stone it can get would evolve them) and, before the 8th badge, what's common wild somewhere open
-   (UNIQUE_ODDS), the three that with the party's strongest of the rest make the six that takes the least EXP to get ready for
-   the League: everyone at the least level at which the plan beats each of the Elite Four and the Champion with no one down
-   (team.h's teamUnique, the League's floor as leagueFloor has it). Those planned already count UNIQUE_STICK thousand EXP less,
-   and once in the party they're kept (so it doesn't change its mind under a team being raised); one to catch counts
-   UNIQUE_CATCH thousand more. Their families are its
-   claim: the fleet keeps the other runs off them (fleet.c), so the three are still free when it gets to the League. It used to
-   be left to the League itself, where only what was boxed was at hand: run 1 came to its 8th badge with Alakazam 57, Exeggutor
-   49, Venusaur 48 and Fearow 47, two other runs had won with three of those families, and the rule took Koffing 33 and Seaking
-   33 out of the PC: a team the plan couldn't get ready below Lv 68 (with Magneton and Lapras from its PC in place of Seaking
-   and Clefable, 60). Worked out again when who's in the party or the PC or the fleet's families change, at most every 10 game
-   minutes, and every hour for their levels. */
-enum { UNIQUE_FROM = 5, UNIQUE_LEVEL = 58, UNIQUE_ODDS = 10, UNIQUE_WAIT = 30 }; /* UNIQUE_WAIT: game minutes it holds off the League for
-                                       one of its own another run has out (see decide), then it takes another from the PC */
-#define UNIQUE_STICK 150.0
-#define UNIQUE_KEPT 1e6 /* (planned and in the party: kept to the League, the six raised round it; a swap changes the rest of the
-                           party, and with it the sums: run 1 took Dratini out, then planned Magneton in its place) */
-#define UNIQUE_CATCH 15.0
-static bool familyBit(const uint8_t *bits, int fam) { return fam > 0 && fam < 387 && bits[fam >> 3] >> (fam & 7) & 1; }
-static bool claimedHere(const Bot *b, int fam) {
-    for (int k = 0; k < 3; k++)
-        if (fam > 0 && b->claim[k] == fam) return true;
-    return false;
-}
-static bool familyFree(const Bot *b, int fam) { /* (one another run carries now that this run claimed first: they're to put it away) */
-    return fam > 0 && fam < 387 && !familyBit(b->won, fam) && !familyBit(b->claimed, fam) && (!familyBit(b->taken, fam) || claimedHere(b, fam));
-}
-
-/* What stones it can get would evolve that species into (sold in Celadon, or in the bag): up to 3 (Eevee's), as species ids. */
-static int stoneInto(FR *fr, int species, int into[3]) {
-    static const char *SOLD[4] = {"FIRE STONE", "WATER STONE", "THUNDERSTONE", "LEAF STONE"};
-    const DexTable *t = dexTable(fr);
-    int from = frNational(fr, species), n = 0;
-    for (int k = 0; k < t->count && n < 3; k++) {
-        const DexSource *e = &t->sources[k];
-        if (e->how != DEX_EVOLVE || e->method != 7 || e->from != from) continue;
-        char item[16];
-        bool sold = false;
-        frItemName(fr, e->param, item);
-        for (int j = 0; j < 4; j++) sold |= !strcmp(item, SOLD[j]);
-        if ((sold || frHasItem(fr, e->param)) && e->species > 0 && e->species <= 251) into[n++] = e->species; /* (the national number is
-                                                                                                    the species' own up to 251) */
-    }
-    return n;
+int botLeagueFloor(Bot *b, FR *fr) { /* for tests */
+    FRState s;
+    frState(fr, &s);
+    return leagueFloor(b, fr, &s);
 }
 
 static int leagueTrainers(const Bot *b, FR *fr, int trainers[5]) { /* the Elite Four's and the Champion's, as fought now */
@@ -2868,81 +2736,6 @@ static int leagueTrainers(const Bot *b, FR *fr, int trainers[5]) { /* the Elite 
         if (STORY[k].kind == STEP_GYM && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14)) trainers[count++] = leagueTrainer(fr, k);
     trainers[count++] = championTrainer(b, fr);
     return count;
-}
-
-static void planUnique(Bot *b, FR *fr, const FRState *s) {
-    static _Thread_local FRStored stored[420];
-    static _Thread_local FRMon have[600];
-    static _Thread_local int fam[600];
-    static _Thread_local double bonus[600];
-    int badges = __builtin_popcount(s->badges & 255);
-    if (badges < UNIQUE_FROM || frFlag(fr, 0x82C) || !s->partyCount) {
-        if (b->claim[0] || b->claim[1] || b->claim[2]) memset(b->claim, 0, sizeof b->claim), b->uniqueWild = 0;
-        return;
-    }
-    static _Thread_local struct { FR *fr; long at; } looked; /* (looked at every 2 game seconds) */
-    if (looked.fr == fr && frFrames(fr) >= looked.at && frFrames(fr) - looked.at < 120 && b->uniqueAt > -100000) return;
-    looked.fr = fr, looked.at = frFrames(fr);
-    int count = frStored(fr, stored, 420), n = 0;
-    uint32_t key = (uint32_t)(badges * 7919 + count * 31 + s->partyCount); /* (who, not their levels: those only every hour) */
-    for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)s->party[i].speciesId;
-    for (int i = 0; i < count; i++) key = key * 31 + (uint32_t)stored[i].speciesId;
-    for (int i = 0; i < 49; i++) key = key * 131 + b->taken[i] * 7 + b->won[i] * 3 + b->claimed[i];
-    if (badges < 8)
-        for (int i = 1; i <= DEX_KANTO; i++) key = key * 3 + frOwned(fr, i);
-    long since = frFrames(fr) - b->uniqueAt;
-    if ((key == b->uniqueKey && since < 60 * 3600 && since >= 0) || (since < 10 * 3600 && since >= 0 && (b->claim[0] || key == b->uniqueKey)))
-        return; /* (about a second's thinking: once every 10 game minutes at most, every hour for their levels) */
-    b->uniqueKey = key, b->uniqueAt = frFrames(fr);
-    /* the party (free or not: the rest of a six comes from it), then the free ones in the PC, as a stone it can get would evolve
-       them (stoneJob does, party or PC) */
-    for (int i = 0; i < s->partyCount + count && n < 420; i++) {
-        bool party = i < s->partyCount;
-        FRMon m = party ? s->party[i] : (FRMon){0};
-        if (!party) {
-            const FRStored *st = &stored[i - s->partyCount];
-            m.speciesId = st->speciesId, m.level = st->level;
-            memcpy(m.moves, st->moves, sizeof m.moves), memcpy(m.species, st->species, sizeof m.species);
-        }
-        int f = m.speciesId ? dexFamily(fr, frNational(fr, m.speciesId)) : 0, into[3];
-        bool free = familyFree(b, f);
-        if (!party && !free) continue;
-        if (stoneInto(fr, m.speciesId, into)) m.speciesId = into[0];
-        have[n] = m, fam[n] = free ? f : 0, bonus[n++] = !free || !claimedHere(b, f) ? 0 : party ? UNIQUE_KEPT : UNIQUE_STICK;
-    }
-    int fromWild = n;
-    for (int sp = 1, level; badges < 8 && sp <= DEX_KANTO && n < 600; sp++) { /* common ones open in the wild, to catch */
-        int f = dexFamily(fr, sp), into[3];
-        if (frOwned(fr, sp) || !familyFree(b, f) || dexOpenWild(fr, sp, &level) < UNIQUE_ODDS || level > b->cap) continue;
-        have[n] = (FRMon){.speciesId = sp, .level = level}, fam[n] = f;
-        teamWildMoves(fr, sp, level, have[n].moves);
-        if (stoneInto(fr, sp, into)) have[n].speciesId = into[0];
-        bonus[n++] = (claimedHere(b, f) ? UNIQUE_STICK : 0) - UNIQUE_CATCH;
-    }
-    int trainers[5], out[6], bag[LEAGUE_BAG], floor, count5 = leagueTrainers(b, fr, trainers), most = trainerTop(fr, trainers[count5 - 1]) + LEAGUE_ABOVE;
-    for (int k = 0; k < LEAGUE_BAG; k++) bag[k] = 1999;
-    for (int i = 0; i < count5; i++) /* the hardest first: a six that can't is found out sooner */
-        for (int j = i + 1; j < count5; j++)
-            if (trainerTop(fr, trainers[j]) > trainerTop(fr, trainers[i])) {
-                int t = trainers[i];
-                trainers[i] = trainers[j], trainers[j] = t;
-            }
-    bool stays[6] = {0}; /* (one whose field move no one else in the party knows or could learn: it's in the six whatever) */
-    for (int i = 0; i < s->partyCount && i < 6; i++) stays[i] = s->party[i].speciesId && !spareFromField(fr, s, i, 0);
-    int chosen = teamUnique(fr, have, n, s->partyCount, fam, bonus, stays, trainers, count5, UNIQUE_LEVEL, most, bag, LEAGUE_BAG, 3, out, &floor);
-    memset(b->claim, 0, sizeof b->claim), b->uniqueWild = 0;
-    for (int c = 0; c < chosen; c++) {
-        b->claim[c] = (int16_t)fam[out[c]], b->uniqueSpecies[c] = (int16_t)have[out[c]].speciesId, b->uniqueLevel[c] = (int16_t)have[out[c]].level;
-        if (out[c] >= fromWild) b->uniqueWild |= 1 << c;
-    }
-    b->uniqueFloor = floor;
-}
-
-void botPlanUnique(Bot *b, FR *fr) { /* for tests: planUnique now */
-    FRState s;
-    frState(fr, &s);
-    b->cap = levelCap(fr, &s), b->uniqueKey = 0, b->uniqueAt = -100000;
-    planUnique(b, fr, &s);
 }
 
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
@@ -2965,7 +2758,7 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         int failing, low, need;
         memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
         if (!leagueReady(b, fr, s, &failing, &low, &need)) {
-            if (failing > 0) teamTrainee(fr, s, failing, 101, lostTo(b, failing, NULL), &b->pick), b->pick.found = b->pick.partySlot >= 0;
+            if (failing > 0) teamTrainee(fr, s, failing, 100, lostTo(b, failing, NULL), &b->pick), b->pick.found = b->pick.partySlot >= 0;
             if (!b->pick.found && low >= 0) {
                 const FRMon *m = &s->party[low];
                 b->pick = (TeamPick){true, low, 0, 0, m->speciesId, m->level, need, 0, "", true};
@@ -2982,8 +2775,7 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         return;
     }
     if (STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) { /* the League, the first time: see leagueFloor */
-        bool late = b->leagueFrom && frFrames(fr) - b->leagueFrom > LEAGUE_PREP * 216000L;
-        int floor = late ? 0 : leagueFloor(b, fr, s), low = -1;
+        int floor = leagueFloor(b, fr, s), low = -1;
         for (int i = 0; i < s->partyCount; i++)
             if (s->party[i].speciesId && s->party[i].level < floor && (low < 0 || s->party[i].level < s->party[low].level)) low = i;
         const FRMon *m = &s->party[low >= 0 ? low : 0]; /* (no one under it: ready, the lead at its level) */
@@ -2992,28 +2784,14 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = (int)party;
         return;
     }
-    teamTrainee(fr, s, leader, b->cap, tough, &b->pick);
-    if (!b->pick.found) fightersToCap(b, fr, s, leader, &b->pick);
-    if (!b->pick.found && b->pick.partySlot >= 0 && b->pick.need > b->pick.level && !teamWins(fr, s, leader, tough)) b->pick.found = true;
-    /* A balanced team all the way, not one carry: no one that can fight falls more than BAND levels behind the strongest
-       (the cap holds that one). The one furthest behind trains first, ready or not (runs reached the League with a Lv 68
-       Alakazam and the rest at 33-37, then had everything left to train). */
-    enum { BAND = 8 };
-    int top = 0, behind = -1;
-    if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) return; /* (no training in the League: run 2
-                                                                                  waited in Bruno's room to raise Venomoth one level) */
-    for (int i = 0; i < s->partyCount; i++) top = s->party[i].speciesId && s->party[i].level > top ? s->party[i].level : top;
-    int floor = (top < b->cap ? top : b->cap) - BAND;
-    for (int i = 0; i < s->partyCount; i++) {
-        const FRMon *m = &s->party[i];
-        if (!m->speciesId || m->level >= floor || teamFighting(fr, m->speciesId, m->level, m->moves, floor) < floor) continue;
-        if (behind < 0 || m->level < s->party[behind].level) behind = i;
-    }
-    if (behind >= 0) {
-        const FRMon *m = &s->party[behind];
-        b->pick = (TeamPick){true, behind, 0, 0, m->speciesId, m->level, floor, 0, "", true};
-        memcpy(b->pick.name, m->species, sizeof b->pick.name);
-    }
+    teamTrainee(fr, s, leader, 100, tough, &b->pick);
+    /* nothing gets it ready: the one that comes closest trains as far as it goes, then it's worked out again (a blackout starts
+       the game over: a fight it'd only win on averages waits) */
+    if (!b->pick.found && b->pick.partySlot >= 0 && b->pick.need > b->pick.level) b->pick.found = true;
+    /* (No balanced-team band any more, no one kept within 8 levels of the strongest whatever the fight ahead: with no cap the
+       strongest only climbs, and the band had the bench grinding. From the same three new games' Brock saves, with it Mt.
+       Moon came at 200k-340k frames, without it at 60k. Readiness grows the bench where that's the cheaper way to a sure
+       win, and the League's floor brings everyone up together.) */
     b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = (int)party;
 }
 
@@ -3169,7 +2947,7 @@ static int trainingSpot(Bot *b, FR *fr, const FRState *s, int here, int x, int y
             continue;
         FRWild wild[16];
         int n = frWild(fr, map >> 8, map & 255, FR_LAND, wild, 16);
-        double rate = teamTrainRate(fr, s, 0, wild, n, frWildRate(fr, map >> 8, map & 255, FR_LAND), b->cap);
+        double rate = teamTrainRate(fr, s, 0, wild, n, frWildRate(fr, map >> 8, map & 255, FR_LAND), 101);
         if (rate <= 0) continue;
         double byWalk = walk[i] >= 0 ? walk[i] * SPOT_DOOR : 1e18, byAir = fly[i] >= 0 ? SPOT_FLY + fly[i] * SPOT_DOOR : 1e18;
         double cost = (fmin(byWalk, byAir) + need / rate) * (map == here ? 0.85 : map == c.last ? 0.9 : 1); /* (where it is, or was
@@ -3410,9 +3188,6 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
     for (int i = 0; i < s->partyCount + stored && !b->stoneItem; i++) { /* the party, then the PC (a gift that went there) */
         bool party = i < s->partyCount;
         int from = frNational(fr, party ? s->party[i].speciesId : st[i - s->partyCount].speciesId), best = 0, bestScore = -1;
-        if (!party && (b->claim[0] || b->claim[1] || b->claim[2]) && !claimedHere(b, dexFamily(fr, from)))
-            continue; /* (with the League's three planned, only those come out of the PC for one: run 3 took two Poliwhirls out for
-                         Water Stones, putting Alakazam and Exeggutor away, the plan's three coming up behind them) */
         for (int k = 0; k < t->count; k++) {
             const DexSource *e = &t->sources[k];
             if (e->how != DEX_EVOLVE || e->method != 7 || e->from != from || (party && s->party[i].hp <= 0)) continue;
@@ -3848,7 +3623,7 @@ static int decide(Bot *b, FR *fr) {
     if (frFlag(fr, 0x82C)) b->healAt = b->healAt < 70 ? 70 : b->healAt, b->runAt = b->runAt < 50 ? 50 : b->runAt;
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
     ghostsHidden = !frHasItem(fr, b->scopeItem);
-    if (s.partyCount && b->mission == BOT_PLAY && s.overworld && !s.battle) planUnique(b, fr, &s), teamWants(b, fr, &s);
+    if (s.partyCount && b->mission == BOT_PLAY && s.overworld && !s.battle) teamWants(b, fr, &s);
     if (s.partyCount && frFrames(fr) - b->dexAt > 120) b->dex = *dexNow(fr), b->dexAt = frFrames(fr); /* the plan, for showing */
     storyFrom = b->storyFrom;
     if (!b->storyDone && b->mission == BOT_PLAY && s.partyCount) /* where the story's at from the start (the window shows the next
@@ -3876,7 +3651,7 @@ static int decide(Bot *b, FR *fr) {
                 m->speciesId = stored[i].speciesId, m->level = stored[i].level;
                 memcpy(m->moves, stored[i].moves, sizeof m->moves), memcpy(m->species, stored[i].species, sizeof m->species);
             }
-            int a = teamAnswer(fr, have, n, b->foeTrainer, b->foeSpecies, b->cap < 100 ? b->cap : 0);
+            int a = teamAnswer(fr, have, n, b->foeTrainer, b->foeSpecies, fightLevel(fr, &s));
             b->lostNow[0] = b->foeTrainer, b->lostNow[1] = b->foeSpecies, b->lostNow[2] = a >= 0 ? have[a].speciesId : 0;
             frSpeciesName(fr, b->foeSpecies, theirs);
             if (a >= 0) snprintf(answer, sizeof answer, "%s", have[a].species);
@@ -4398,8 +4173,6 @@ static int decide(Bot *b, FR *fr) {
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
                when it's outmatched), rather than only once everything else is done. */
             int gym = nextGym(fr, &s), done = 0;
-            b->cap = levelCap(fr, &s), b->capped = b->cap < 100;
-            for (int i = 0; i < s.partyCount; i++) b->capped &= !s.party[i].speciesId || s.party[i].level >= b->cap;
             if (gym >= 0) planFighter(b, fr, &s, gym);
             while (done < STORY_COUNT && stepDone(fr, &s, done)) done++;
             if (done != b->storyDone) { /* the story moved on (a ticket, a badge): what was shut may be open now */
@@ -4414,9 +4187,9 @@ static int decide(Bot *b, FR *fr) {
             /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
                meanwhile; the gym's fighter takes over again once it's evolved. */
             b->raising = false;
-            bool leagueNext = __builtin_popcount(s.badges) >= 8 && !frFlag(fr, 0x82C); /* (8 badges: the League, nothing for the
-                                       Pokédex till the Hall of Fame; run 1 raised Weedles, Caterpies and a Goldeen through the PC for
-                                       27 game hours there, its League team untrained) */
+            bool leagueNext = !frFlag(fr, 0x82C); /* (nothing raised just for the Pokédex till the Hall of Fame: the user's rules; run 1
+                                       raised Weedles, Caterpies and a Goldeen through the PC for 27 game hours before the League, its
+                                       League team untrained) */
             if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !leagueNext && !boulderPuzzle(fr, &s) && /* (not in a boulder
                                        puzzle, where leaving for the PC sets the boulders back: runs 4 and 5 went from Mt. Ember's
                                        boulders to the PC for a Paras and back, over and over) */
@@ -4427,8 +4200,8 @@ static int decide(Bot *b, FR *fr) {
                 }, &near) ? near.map : -1;
                 /* One being raised stays the job for 20 game minutes (judged from another spot, the cost can come out
                    different, and it'd flip between that and something else at a map's edge) */
-                bool keep = b->raiseUntil > frFrames(fr) && b->raise.found && raiseCandidate(fr, &s, wild, b->raise.species, b->cap, &b->raise);
-                if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, b->cap, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
+                bool keep = b->raiseUntil > frFrames(fr) && b->raise.found && raiseCandidate(fr, &s, wild, b->raise.species, 100, &b->raise);
+                if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, 100, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
                 b->raising |= keep;
             }
             bool lineup = gym >= 0 && !hurt && !quiet && !b->raising && !oneOff && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
@@ -4476,7 +4249,7 @@ static int decide(Bot *b, FR *fr) {
                 kindOf = "_PokemonCenter_1F", pc = true;
                 snprintf(text, sizeof text, "Take %s out of the PC", b->fetch.name);
                 what = text;
-                because(b, "%s is one of the six for the road to %s (Lv %d cap)", b->fetch.name, STORY[gym].name, b->cap);
+                because(b, "%s is one of the six for the road to %s", b->fetch.name, STORY[gym].name);
             } else if (lineup) {
                 const char *leader = strstr(STORY[gym].name, "· ") ? strstr(STORY[gym].name, "· ") + 3 : STORY[gym].name;
                 b->teamOp = b->pick.partySlot < 0 ? TEAM_FETCH : TEAM_LEAD;
@@ -4503,10 +4276,6 @@ static int decide(Bot *b, FR *fr) {
                 /* Ready by the team plan (see readyAgainst); if not, whoever'd get the team there trains (leading). */
                 if (b->readyFor != trainer->trainer || b->readyParty != s.party[0].speciesId * 8 + s.partyCount || frFrames(fr) - b->readyAt > 1800) {
                     b->ready = readyAgainst(b, fr, &s, trainer->trainer, &b->readyPick);
-                    bool room = false; /* (they can wait, while there's room to put them off: more than that and they'd
-                                              push each other out and back, and it'd never move: Routes 24 and 25) */
-                    for (int i = 0; i < 8; i++) room |= b->skipUntil[i] <= frFrames(fr);
-                    if (b->ready && room && pastCap(b, fr, &s, trainer->trainer)) b->ready = b->readyPick.found = false;
                     b->readyFor = trainer->trainer, b->readyParty = s.party[0].speciesId * 8 + s.partyCount, b->readyAt = frFrames(fr);
                 }
                 const TeamPick *t = &b->readyPick;
@@ -4721,11 +4490,10 @@ static int decide(Bot *b, FR *fr) {
             char item[16];
             frItemName(fr, stone, item);
             static _Thread_local char stoneText[64];
-            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party (not one of the League's
-                                       planned unique ones: run 3 put Vaporeon away for a Poliwhirl) */
+            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party */
                 int weakest = -1;
                 for (int i = 1; i < s.partyCount; i++)
-                    if (!claimedHere(b, dexFamily(fr, frNational(fr, s.party[i].speciesId))) && (weakest < 0 || s.party[i].level < s.party[weakest].level)) weakest = i;
+                    if (weakest < 0 || s.party[i].level < s.party[weakest].level) weakest = i;
                 b->fetch = b->stonePick, b->teamOp = TEAM_FETCH, b->swapping = true;
                 if (weakest >= 0) b->storeSpecies = s.party[weakest].speciesId, b->storeLevel = s.party[weakest].level;
                 snprintf(stoneText, sizeof stoneText, "Take %s out of the PC: a %s for it", b->stonePick.name, item);
@@ -4960,93 +4728,13 @@ static int decide(Bot *b, FR *fr) {
                 planFighter(b, fr, &s, step);
                 const TeamPick *p = &b->pick;
                 b->teamOp = !p->found || p->partySlot == 0 ? TEAM_NONE : p->partySlot < 0 ? TEAM_FETCH : training(b, &s) ? TEAM_LEAD : TEAM_NONE;
-                b->trainTo = p->found ? p->need : b->cap < 100 ? 0 : STORY[step].levels[b->starter];
-                b->trainTo = b->trainTo < b->cap ? b->trainTo : b->cap;
+                b->trainTo = p->found ? p->need : 0; /* (only as far as readiness asks: no level cap, no set levels) */
                 /* The League: once in, there's no leaving till it's won (or lost), so all the training's done before, to
                    the level the hardest still ahead (up to the Champion) asks; inside, none, and healing's from the bag. */
                 bool league = STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14);
                 bool inLeague = league && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
-                if (league && !inLeague && !b->leagueFrom) b->leagueFrom = frFrames(fr) | 1; /* (see LEAGUE_PREP) */
-                for (int k = step; league && !inLeague && !p->found && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
-                    if (STORY[k].levels[b->starter] > b->trainTo) b->trainTo = STORY[k].levels[b->starter];
 
-                bool uniqueFetch = false;
                 int stockWant = 0;
-                static _Thread_local char uniqueText[80];
-                b->wantUnique = false;
-                int weakest, unique = league && !inLeague && !frFlag(fr, 0x82C) ? uniqueCount(b, fr, &s, &weakest) : 3, held = 0; /* (not for
-                                                                                                                         a rematch) */
-                bool holdLeague = false;
-                if (unique < 3) { /* short of unique families: one planned (planUnique), else the strongest of one, from the PC, in place
-                                     of one that isn't */
-                    static _Thread_local FRStored st[420];
-                    int count = frStored(fr, st, 420), pick = -1;
-                    planUnique(b, fr, &s);
-                    for (int i = 0; i < s.partyCount; i++) { /* planned ones in the party that another run has out now: it's to put them
-                                                                away (the fleet keeps the others off this run's claim) */
-                        int fam = dexFamily(fr, frNational(fr, s.party[i].speciesId));
-                        held += claimedHere(b, fam) && familyBit(b->taken, fam) && !familyBit(b->won, fam);
-                    }
-                    if (!held) b->uniqueHeldAt = 0;
-                    else if (!b->uniqueHeldAt) b->uniqueHeldAt = frFrames(fr) | 1;
-                    holdLeague = held && unique + held >= 3 && frFrames(fr) - b->uniqueHeldAt < UNIQUE_WAIT * 3600L;
-                    for (int i = 0; i < count && !holdLeague; i++) {
-                        int nat = frNational(fr, st[i].speciesId), fam = dexFamily(fr, nat);
-                        bool inParty = false, planned = claimedHere(b, fam), was = pick >= 0 && claimedHere(b, dexFamily(fr, frNational(fr, st[pick].speciesId)));
-                        for (int k = 0; k < s.partyCount; k++) inParty |= dexFamily(fr, frNational(fr, s.party[k].speciesId)) == fam;
-                        if (!takenFamily(b, fr, nat) && !inParty && (pick < 0 || (planned && !was) || (planned == was && st[i].level > st[pick].level))) pick = i;
-                    }
-                    if (holdLeague) because(b, "The League wants 3 families no other run carries: another run has one of this run's out now");
-                    else if (pick >= 0 && weakest >= 0) {
-                        b->fetch = (TeamPick){true, -1, st[pick].box, st[pick].slot, st[pick].speciesId, st[pick].level, st[pick].level, 0, ""};
-                        memcpy(b->fetch.name, st[pick].species, sizeof b->fetch.name);
-                        b->storeSpecies = s.party[weakest].speciesId, b->storeLevel = s.party[weakest].level;
-                        b->teamOp = TEAM_FETCH, b->swapping = true, uniqueFetch = true;
-                        snprintf(uniqueText, sizeof uniqueText, "Take %s out of the PC: unique for the League", st[pick].species);
-                        because(b, "The League wants 3 families no other run won with or carries: %d so far", unique);
-                    } else { /* none in the PC: catch new families (any met in the grass round here) */
-                        b->wantUnique = true;
-                        because(b, "The League wants 3 families no other run won with or carries: catching new ones (%d so far)", unique);
-                    }
-                } else b->uniqueHeldAt = 0;
-                if (unique >= 3 && league && !inLeague && !frFlag(fr, 0x82C) && s.partyCount == 6) { /* enough, but not the ones planned
-                                       (planUnique): those from the PC, in place of the weakest of the rest past those the plan keeps
-                                       (the strongest, and one whose field move no one else could know); run 1 had Koffing, Seaking
-                                       and Clefable for the rule, and Magneton and Lapras in its PC made a six the plan had ready 8
-                                       levels sooner */
-                    static _Thread_local FRStored st[420];
-                    int count = frStored(fr, st, 420), pick = -1, out = -1;
-                    planUnique(b, fr, &s);
-                    for (int k = 0; k < 3 && out < 0; k++) {
-                        bool in = !b->claim[k] || b->uniqueWild >> k & 1;
-                        int best = -1, stay = 0;
-                        for (int i = 0; i < s.partyCount && !in; i++) in = dexFamily(fr, frNational(fr, s.party[i].speciesId)) == b->claim[k];
-                        for (int i = 0; i < count && !in; i++)
-                            if (dexFamily(fr, frNational(fr, st[i].speciesId)) == b->claim[k] && (best < 0 || st[i].level > st[best].level)) best = i;
-                        bool rest[6] = {0}; /* the rest of the party, past those whose field move it'd need (see spareFromField) */
-                        for (int i = 0; i < s.partyCount && best >= 0 && i < 6; i++) {
-                            rest[i] = s.party[i].speciesId && !claimedHere(b, dexFamily(fr, frNational(fr, s.party[i].speciesId)));
-                            if (rest[i] && !spareFromField(fr, &s, i, st[best].speciesId)) rest[i] = false, stay++;
-                        }
-                        for (int i = 1; i < s.partyCount && best >= 0 && i < 6; i++) { /* the lowest past the strongest the plan keeps */
-                            int stronger = 0;
-                            if (!rest[i] || (s.party[i].speciesId == b->tookSpecies && frFrames(fr) - b->tookAt < 20 * 3600) ||
-                                (out >= 0 && s.party[i].level >= s.party[out].level))
-                                continue;
-                            for (int j = 0; j < s.partyCount && j < 6; j++)
-                                stronger += j != i && rest[j] && (s.party[j].level > s.party[i].level || (s.party[j].level == s.party[i].level && j < i));
-                            if (stronger >= 3 - stay) out = i, pick = best;
-                        }
-                    }
-                    if (pick >= 0 && out >= 0) {
-                        b->fetch = (TeamPick){true, -1, st[pick].box, st[pick].slot, st[pick].speciesId, st[pick].level, st[pick].level, 0, ""};
-                        memcpy(b->fetch.name, st[pick].species, sizeof b->fetch.name);
-                        b->storeSpecies = s.party[out].speciesId, b->storeLevel = s.party[out].level;
-                        b->teamOp = TEAM_FETCH, b->swapping = true, uniqueFetch = true;
-                        snprintf(uniqueText, sizeof uniqueText, "Take %s out of the PC: unique for the League", st[pick].species);
-                        because(b, "One of the League's three planned: with it, the plan has the team ready at Lv %d", b->uniqueFloor);
-                    }
-                }
                 if (inLeague) { /* the whole team fights each of them: everyone back up, cured, and near full while the bag's deep
                                    (healing here costs no turn; in there, each item gives them a free hit) */
                     b->trainTo = 0;
@@ -5056,11 +4744,7 @@ static int decide(Bot *b, FR *fr) {
                     }
                 }
                 destination = -1; /* until it's ready */
-                if (uniqueFetch) {
-                    kindOf = "_PokemonCenter_1F", pc = true, what = uniqueText;
-                } else if (b->wantUnique) {
-                    hunt = train = true, depth = 4, what = "Catch a family no other run has, for the League";
-                } else if (b->teamOp == TEAM_FETCH) {
+                if (b->teamOp == TEAM_FETCH) {
                     kindOf = "_PokemonCenter_1F", pc = true;
                     snprintf(text, sizeof text, "Take %s out of the PC", p->name);
                     what = text;
@@ -5096,13 +4780,12 @@ static int decide(Bot *b, FR *fr) {
                     const int room = destination;
                     WorldRoute held;
                     if (league && !inLeague && room >= 0 && frFindMap(fr, "IndigoPlateau_PokemonCenter_1F", &g, &n) &&
-                        (holdLeague || !worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return map == room; }, &held))) {
+                        !worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return map == room; }, &held)) {
                         /* the League's held (its rooms aren't linked: see world.c): wait at the Plateau's Center, rather than
-                           try every door on Victory Road's floors (run 5, between 2F and 3F); or one of its unique ones is
-                           out in another run's party a while (see holdLeague) */
+                           try every door on Victory Road's floors (run 5, between 2F and 3F) */
                         destination = g << 8 | n;
                         what = "Wait at the Indigo Plateau: the League is held";
-                        if (!holdLeague) because(b, "No challenging the Elite Four until the team can win it");
+                        because(b, "No challenging the Elite Four until the team can win it");
                         if (here == destination) b->movedAt = b->progressAt = frFrames(fr); /* waiting there on purpose: not stuck */
                     } else {
                     person = STORY[step].targets[0], gymStep = true;
@@ -5188,7 +4871,7 @@ static int decide(Bot *b, FR *fr) {
                 if (odds > best) best = odds;
             });
         int lv = s.partyCount ? s.party[0].level : 0, foundPass = -1; /* training: the one leading */
-        if (train && !found && !b->wantUnique && b->mission == BOT_PLAY && s.partyCount && s.party[0].speciesId) { /* where it gets its EXP
+        if (train && !found && b->mission == BOT_PLAY && s.partyCount && s.party[0].speciesId) { /* where it gets its EXP
                                        soonest (see trainingSpot) */
             FRSpecies sp;
             int to = b->pick.found && b->pick.need > lv ? b->pick.need : b->trainTo > lv ? b->trainTo : lv + 1, town;
@@ -5399,17 +5082,6 @@ static int decide(Bot *b, FR *fr) {
         b->passing = b->mission == BOT_PLAY && !train && !(b->pick.found && b->pick.partySlot == 0 && lead->level < b->pick.need); /* the
                      fighter in training fights on the way; hunting, the rest are run from (a Lv 80 lead knocking out every Zubat
                      in Mt. Moon only runs out of PP and walks back to the Center) */
-        /* Everyone at the cap, and nothing to catch or train for here: a Repel, so wild Pokémon keep away (their EXP would
-           only take someone past it). VAR_REPEL_STEP_COUNT (0x4020): its steps left. */
-        int repel = 0;
-        for (int k = 0; k < 3 && !repel; k++) repel = frItemCount(fr, frItemId(fr, REPELS[k])) ? frItemId(fr, REPELS[k]) : 0;
-        if (repel && b->mission == BOT_PLAY && b->capped && !hunt && !train && !frVar(fr, 0x4020) && worldGrass(fr, here, 0)) { /* (where
-                                                                                                    they turn up) */
-            b->healing = true, b->healItem = repel, b->healTarget = -1, b->healFrom = frItemCount(fr, repel);
-            snprintf(b->goal, sizeof b->goal, "Use a Repel");
-            because(b, "Everyone's at the cap (Lv %d): wild Pokémon would only take them past it", b->cap);
-            return press(b, FR_START, 4, 12, "START");
-        }
         if (hunt) {
             char name[64];
             worldPretty(place, name, sizeof name);

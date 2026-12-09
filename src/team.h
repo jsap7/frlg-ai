@@ -45,43 +45,35 @@ void teamPlanAgainst(FR *fr, const FRBattler *ours, int n, const FRBattler *thei
 void teamBattler(FR *fr, const FRMon *mon, FRBattler *out); /* a party Pokémon as a battler: its own stats, HP, PP, status */
 
 /* Who to train for a trainer's fight, and how far: of the party (as it'd stand healed), the one whose levels make the
-   team plan ready for the least EXP, each raised as the bot would (teamGrow) up to `cap`: first those that can train
-   themselves (teamFighting), as far as they can; only if none of them does it, those that can't (a Metapod: it leads,
-   and whoever comes in for it shares the EXP, so it counts double). found: someone does it (need:
-   the level; ready already: the lead, at its level); else partySlot is whoever comes closest, need as high as it goes. */
-bool teamTrainee(FR *fr, const FRState *s, int trainer, int cap, int tough, TeamPick *out); /* tough: a species of theirs that beat
-                                                                                         an earlier run (0: none) */
+   team plan ready (readyAt: HP to spare, and no one down with luck against it) for the least EXP, each raised as the bot
+   would (teamGrow), up to `most` (100: no level cap) and MAX_CLIMB levels at a time: first those that can train themselves
+   (teamFighting), as far as they can, and those that can't (a Metapod: it leads, and whoever comes in for it shares the
+   EXP, so it counts double). Or the bench grown together (everyone under a level raised to it,
+   the lowest training first), if that's less EXP. found: one of those does it (need: the level; ready already: the lead,
+   at its level); else partySlot is whoever comes closest, need as high as it goes. */
+bool teamTrainee(FR *fr, const FRState *s, int trainer, int most, int tough, TeamPick *out); /* tough: a species of theirs that beat
+                                                                                          an earlier run (0: none) */
 bool teamWins(FR *fr, const FRState *s, int trainer, int tough); /* the party, healed, beats them with no one down, if not with
                                                                    HP to spare (the bag's the margin) */
 /* A run of fights with no Center between (the League): the least level, from the party's lowest up to `most`, that everyone
    under it raised to (as the bot would raise them) has the team plan beat each of them, healed, with no one down and each
-   answer keeping `spare` of its HP (TOUGH_SPARE against tough[k], a species that beat an earlier run; 0 for none), with
-   `bag` to heal with in each fight (as teamPlanAgainst's). `most` if none under it does. The team comes up together to
-   it: no one carry. */
+   answer keeping `spare` of its HP (TOUGH_SPARE against tough[k], a species that beat an earlier run; 0 for none), and
+   still with no one down when luck goes against it (as teamTrainee's), with `bag` to heal with in each fight (as
+   teamPlanAgainst's). `most` if none under it does. The team comes up together to it: no one carry. */
 int teamFloor(FR *fr, const FRState *s, const int *trainers, const int *tough, int count, int most, double spare, const int *bag, int bagCount);
-int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap); /* of what we have, who'd beat that one of
-                                                    the trainer's (by species) one on one at the cap, best; -1 if no one */
+int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int level); /* of what we have, who'd beat that one of
+                                                    the trainer's (by species) one on one, raised to `level` (0: as they are),
+                                                    best; -1 if no one */
 
 /* The six to take on: of what we have (the party, then the PC's boxes, as FRMon: species, level, moves), those that make
-   the strongest team against the trainers ahead (the next gym's leader, the rivals on the road there: up to 4) with
-   everyone raised to the cap (the team plans' scores, summed), one at a time after: keep (one being raised, -1 for none),
-   and someone who knows each of the field moves the way needs (hms). One of a species; the first inParty of have are the
-   party's, who win a tie. keep: indexes into have that are in it whatever (keepCount of them: one being raised, the
-   League's unique ones); barred: those that aren't, whatever (NULL: none). Returns how many (out: indexes into have). */
-int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, const int *keep,
+   the strongest team against the trainers ahead (the next gym's leader, the rivals on the road there, or the Elite Four
+   and the Champion: up to 8) with everyone under `level` raised to it (the fight's level; 0: as they are; the team plans'
+   scores, summed), one at a time after: keep, and someone who knows each of the field moves the way needs (hms). One of
+   a species; the first inParty of have are the party's, who win a tie. keep: indexes into have that are in it whatever
+   (keepCount of them: a spare, a lesson's answer); barred: those that aren't, whatever (NULL: none). Returns how many (out:
+   indexes into have). */
+int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int level, const int *hms, int hmCount, const int *keep,
                int keepCount, const bool *barred, int out[6]);
-/* The League's unique ones, chosen ahead (bot.c's planUnique): of what we have (as teamChoose's, the first inParty the
-   party's; wild ones it could catch too), those with a family (family[i] > 0: free, no other run's), `want` of them (up to 3),
-   a family once, that with the rest of the party (those stays[] keeps in, NULL for none, then its strongest) make a six that
-   takes the least EXP to raise to the League's
-   floor: the least level, up to `most`, at which that six beats each of `trainers` (the Elite Four and the Champion) with no
-   one down, `bag` to heal with in each fight (as teamFloor's). Less each one's bonus, in thousands of EXP (more if it's planned
-   already). Those to choose from: of the party's and the best of each other family alone at `level`, the 10 that do best with
-   the party's strongest five. Returns how many (out: indexes into have); floor: that six's (most + 1 if it isn't ready even
-   then). */
-int teamUnique(FR *fr, const FRMon *have, int count, int inParty, const int *family, const double *bonus, const bool *stays, const int *trainers,
-               int trainerCount, int level, int most, const int *bag, int bagCount, int want, int out[6], int *floor);
-
 /* The EXP a party Pokémon (trainee: its slot) would get a frame, on average, leading in grass with those wild ones (FRWild,
    their odds) and that encounter rate, as the bot trains: it knocks out what it can in 3 turns without going down first,
    else whoever on the bench under the cap does it fastest comes in and they split the EXP (no one at the cap: it'd take

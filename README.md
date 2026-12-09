@@ -2,8 +2,8 @@
 
 A bot that plays Pokémon FireRed and LeafGreen by itself, as a fleet of six games at once, with a window to watch them
 in. It runs the games in the mGBA emulator with no screen of its own, reads what's going on straight from the game's
-memory, and decides every button press itself: the story, the gyms, catching for the Pokédex, training a balanced team
-under a level cap, and trading between games over an emulated link cable. When a run loses, it starts a new game and
+memory, and decides every button press itself: the story, the gyms, catching for the Pokédex, training a team only as
+far as each fight needs to be a near-certain win, and trading between games over an emulated link cable. When a run loses, it starts a new game and
 remembers who beat it.
 
 The fleet is six runs: FireRed and LeafGreen, each with Bulbasaur, Squirtle and Charmander.
@@ -87,7 +87,7 @@ names for things. In `src/`:
 |---|---|
 | `fr.c` | Wraps mGBA: runs frames, presses buttons, and reads the game's memory (the party, maps, battles, menus, flags) using the symbol files in `data/` |
 | `bot.c` | The bot: each frame, what it's doing and which button to press. The story steps, healing, shopping, catching, battle choices |
-| `team.c` | Battle planning: simulates our team against a trainer's, picks who leads and who trains, and the level cap |
+| `team.c` | Battle planning: simulates our team against a trainer's, picks who leads and who trains, and how far |
 | `world.c` | The game world as a graph of map areas and the doors between them, for finding routes |
 | `dex.c` | The Pokédex plan: every way to get each species, from the game's data, and what to catch now or later |
 | `frontier.c` | What's left to do within reach: items, trainers, Pokémon to catch |
