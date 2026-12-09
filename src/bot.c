@@ -4933,12 +4933,19 @@ static int decide(Bot *b, FR *fr) {
             char item[16];
             frItemName(fr, stone, item);
             static _Thread_local char stoneText[64];
-            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party */
+            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party whose field moves another
+                                       has or can learn (spareFromField, as the six's pick goes; this went by level alone, and run 4, its
+                                       Pidgeot as weak as any after the League, put away its only flyer for a Clefairy's Moon Stone: with
+                                       Teach Fly back, its trips to the PC tripped the watchdog, which rests the lessons too, and it
+                                       walked on to Bill with no flyer and stalled on Route 2, stuck-04-1-2), else the weakest */
                 int weakest = -1;
-                for (int i = 1; i < s.partyCount; i++)
-                    if (weakest < 0 || s.party[i].level < s.party[weakest].level) weakest = i;
+                for (int pass = 0; pass < 2 && weakest < 0; pass++)
+                    for (int i = 1; i < s.partyCount; i++)
+                        if ((pass || spareFromField(fr, &s, i, b->stonePick.species)) && !eggIn(fr, i) &&
+                            (weakest < 0 || s.party[i].level < s.party[weakest].level))
+                            weakest = i;
                 b->fetch = b->stonePick, b->teamOp = TEAM_FETCH, b->swapping = true;
-                if (weakest >= 0) b->storeSpecies = s.party[weakest].speciesId, b->storeLevel = s.party[weakest].level;
+                b->storeSpecies = weakest >= 0 ? s.party[weakest].speciesId : 0, b->storeLevel = weakest >= 0 ? s.party[weakest].level : 0;
                 snprintf(stoneText, sizeof stoneText, "Take %s out of the PC: a %s for it", b->stonePick.name, item);
                 kindOf = "_PokemonCenter_1F", pc = true, what = stoneText;
                 because(b, "It evolves into something stronger for the team");
@@ -5033,7 +5040,8 @@ static int decide(Bot *b, FR *fr) {
                         b->fetch = (TeamPick){true, -1, st[i].box, st[i].slot, st[i].speciesId, st[i].level, st[i].level, 0, ""}; /* (as swapFor's:
                                                     not the trainee's, which with no gym left ahead read STORY[-1]) */
                         memcpy(b->fetch.name, st[i].species, sizeof b->fetch.name);
-                        b->teamOp = TEAM_FETCH, b->swapping = true;
+                        b->teamOp = TEAM_FETCH, b->swapping = true, b->storeSpecies = 0; /* (the PC's own pick makes room, keeping field
+                                                    moves: not whoever the last job meant to put away) */
                         break;
                     }
                 kindOf = "_PokemonCenter_1F", pc = true, person = NULL, destination = -1, depth = 8, destArea.count = 0;
