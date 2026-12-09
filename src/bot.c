@@ -5353,6 +5353,13 @@ static int decide(Bot *b, FR *fr) {
                     }
                     kindOf = "_PokemonCenter_1F", what = "Post-game: to a Pokémon Center to wait", depth = 24;
                     because(b, "Nothing left it can get itself now: trades come there");
+                } else if (!ballsHeld(b, fr) && frMoney(fr) >= 200 && dexNow(fr)->counts[DEX_CATCH] + dexNow(fr)->counts[DEX_HUNT] + dexNow(fr)->counts[DEX_NEED] &&
+                           martWay(b, fr, here, s.x, s.y)) { /* out of balls with something to catch: a Mart first, sailed to if need be
+                                       (the catching stage's own check went by a Mart a walk away: run 4, its balls spent, hunted Haunter in
+                                       Five Island's Lost Cave and ran from every one, "On the way somewhere") */
+                    snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
+                    kindOf = "_Mart", person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true, depth = 24;
+                    because(b, "Out of Poké Balls, with ₽%d to spend: nothing's caught without", frMoney(fr));
                 } else {
                 snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
                 hunt = true, depth = 24, b->activity = BOT_HUNT;
