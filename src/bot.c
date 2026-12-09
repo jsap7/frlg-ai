@@ -3563,17 +3563,23 @@ static int legendPast(const Bot *b, FR *fr, int step) {
     return !summit && leafGreen && wanted(126) ? 126 : 0;
 }
 
+/* No balls to throw and none to be had now (short of money, or no Mart a walk or a sail away: the Seagallop resting after a
+   loop), after the Hall of Fame: worked out as each plan starts (see decide), for legendAside */
+static _Thread_local bool ballsOut;
+
 /* A legendary's boulder puzzle (Seafoam's, Mt. Ember's: see legendPast) with nothing left it's for now: what's still to get
    there set aside by a long catch's tally (two game hours), or counted gone, so the boulders wait too (had or fought, they're
-   done already). After a knock-out's soft reset, Moltres counted gone by the errand (it went on the list as it was knocked out,
-   and stayed when the reset brought it back), run 6 pushed the summit's four again (the reset put them back), found nothing to
-   do there, went off to wait at a Center, and the summit's steps had it straight back up to push them, for good. */
+   done already); or nothing to throw at it and no balls to be had (pushed for nothing, they'd only be pushed again: the errand
+   finds no balls to go for, out it goes, and back up). After a knock-out's soft reset, Moltres counted gone by the errand (it
+   went on the list as it was knocked out, and stayed when the reset brought it back), run 6 pushed the summit's four again
+   (the reset put them back), found nothing to do there, went off to wait at a Center, and the summit's steps had it straight
+   back up to push them, for good. */
 static bool legendAside(const Bot *b, FR *fr, int step) {
     const char *map = STORY[step].map;
     if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map ||
         (strncmp(map, "SeafoamIslands_", 15) && strcmp(map, "MtEmber_Summit") && strcmp(map, "MtEmber_Exterior")))
         return false;
-    return !legendPast(b, fr, step);
+    return !legendPast(b, fr, step) || ballsOut;
 }
 
 /* The Old Amber, not yet in the bag: Pewter's museum, where a scientist at the back gives it (-1 for any other fossil). */
@@ -3984,6 +3990,8 @@ static int decide(Bot *b, FR *fr) {
                 if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
             }
     }
+    if (s.overworld && !s.battle && s.partyCount) /* (see ballsOut: the walk and the sail to a Mart only with none in the bag) */
+        ballsOut = frFlag(fr, 0x82C) && !ballsHeld(b, fr) && (frMoney(fr) < 1000 || !martWay(b, fr, s.mapGroup << 8 | s.mapNum, s.x, s.y));
     rematching = false; /* (only once it's ready for all of them: see leagueReady) */
     bool shut = frFlag(fr, 0x840) && !frFlag(fr, 0x844); /* the League's shut from the National Dex till Celio's machine links with
                                        Hoenn (the Plateau's door guard: Lorelei's away), and a rematch waited at its door for good */
@@ -5108,7 +5116,8 @@ static int decide(Bot *b, FR *fr) {
                                                                                                                  : "Getting there moves the story on");
                 if (here == destination && STORY[step].targets[0]) trigger = step;
                 else if (here == destination) return press(b, 0, 0, 20, "wait");
-            } else if (STORY[step].kind == STEP_BOULDER && !ballsHeld(b, fr) && legendPast(b, fr, step) && frMoney(fr) >= 1000 && martWay(b, fr, here, s.x, s.y)) {
+            } else if (STORY[step].kind == STEP_BOULDER && !ballsHeld(b, fr) && legendPast(b, fr, step) && !ballsOut) { /* (balls to be had:
+                                       see ballsOut) */
                 /* boulders a legendary's past (Seafoam's, Mt. Ember's) with no balls to throw at it: balls first, by the Seagallop if
                    need be, since leaving for them puts the boulders back (run 6, Moltres's four pushed with only the Master Ball, set
                    off for balls; below the foot's two, put back, the puzzle came first again, and up it went, and down, for good) */
