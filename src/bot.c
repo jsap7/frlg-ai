@@ -1660,7 +1660,21 @@ static uint32_t errandScript(FR *fr, int step) {
 static bool skipped(const Bot *b, FR *fr, uint32_t script);
 static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
     return stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
-           beforeRainbow(fr, step);
+           beforeRainbow(fr, step) || (frFlag(fr, 0x82C) && skipped(b, fr, 0x80000000u + step)); /* (a post-game step its stalls set aside) */
+}
+
+/* A stall on something (see decide): counted, and from the second, set aside for 2 game hours, then 4, 6... Post-game runs
+   looped on one step for days (Mt. Ember's boulders, the Safari Zone's desk): each stall started its plans over, which
+   forgot what the last one had set aside, so it went straight back. */
+static void stalledOn(Bot *b, FR *fr, uint32_t key) {
+    if (!key) return;
+    int at = -1, oldest = 0;
+    for (int i = 0; i < 6; i++) {
+        if (b->stalled[i].key == key) at = i;
+        if (b->stalled[i].until < b->stalled[oldest].until) oldest = i;
+    }
+    if (at < 0) at = oldest, b->stalled[at].key = key, b->stalled[at].count = 0, b->stalled[at].until = 0;
+    if (++b->stalled[at].count >= 2) b->stalled[at].until = frFrames(fr) + (b->stalled[at].count - 1) * 120L * 3600;
 }
 
 static int kantoOwned(FR *fr) {
@@ -2053,7 +2067,8 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into; /* (any box:
                                                                                                  the PC turns them) */
         int at = frEvolution(fr, species, &into);
-        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || (keep && species != keep)) continue; /* (not past the cap) */
+        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep))
+            continue; /* (not past the cap; nor into what another run has: that comes by trade) */
         FRSpecies sp;
         frSpeciesInfo(fr, species, &sp);
         uint32_t exp = at > level ? frExperience(fr, sp.growth, at) - frExperience(fr, sp.growth, level) : 0;
@@ -2514,6 +2529,8 @@ static bool findSign(const FRMap *m, uint32_t script, int *x, int *y, int *side)
 static bool skipped(const Bot *b, FR *fr, uint32_t script) {
     for (int i = 0; i < 8; i++)
         if (b->skip[i] == script && frFrames(fr) < b->skipUntil[i]) return true;
+    for (int i = 0; script && i < 6; i++)
+        if (b->stalled[i].key == script && frFrames(fr) < b->stalled[i].until) return true;
     return false;
 }
 
@@ -3165,6 +3182,10 @@ static int decide(Bot *b, FR *fr) {
             story |= strstr(name, STORY[b->storyDone].targets[k]) != NULL;
         if (b->object && !story) b->skip[0] = b->object, b->skipUntil[0] = frFrames(fr) + 60 * 3600; /* but not whatever it was after: an
                                                                                     hour on, with everything else tried first */
+        /* ...and kept through what starts over: the second stall on the same thing sets it aside for hours, as does one on the
+           same post-game story step (never a step before the Hall of Fame: the story needs it) */
+        if (b->object && !story) stalledOn(b, fr, b->object);
+        else if (frFlag(fr, 0x82C) && b->storyDone < STORY_COUNT) stalledOn(b, fr, 0x80000000u + b->storyDone);
         memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
         b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000;
     }

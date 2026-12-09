@@ -114,6 +114,9 @@ typedef struct {
     int elevatorTo;             /* in an elevator: the floor (map) to pick on its panel, 0 if none */
     uint32_t skip[8];           /* ...ones it found no way to, left alone for a while */
     long skipUntil[8];
+    struct { uint32_t key; int count; long until; } stalled[6]; /* what its stalls were on (an object's script, or after the
+                                   Hall of Fame 0x80000000 + a story step), kept through the plans starting over: the second
+                                   stall on one sets it aside for 2 game hours, then 4, 6... (see decide) */
     char plan[160];             /* the whole route, for showing: "Viridian City → Route 1 → Pallet Town → ..." */
     TeamPick pick;              /* who fights the next gym (see team.h), worked out now and then */
     TeamPick raise;             /* ...or, with nothing else in reach, who's being raised to evolve into a species the Pokédex
