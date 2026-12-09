@@ -4586,7 +4586,10 @@ static int decide(Bot *b, FR *fr) {
         }
         if (stage == BOT_CATCH) {
             int balls = ballsHeld(b, fr);
-            bool down = b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first fainted (see hurt): a Center's, not a Potion */
+            bool down = b->mission == BOT_PLAY && s.party[0].hp == 0 && !inMansion(fr, here) && !boulderPuzzle(fr, &s); /* the one put
+                                       first fainted (see hurt): a Center's, not a Potion; not from the Mansion or a boulder puzzle,
+                                       where the way out is the switches or leaving sets the boulders back (run 6, its Spearow down,
+                                       waited "no way through" beside the Secret Key: the team's HP still sends it out if it's low) */
             bool sick = false;
             for (int i = 0; i < s.partyCount; i++) sick |= s.party[i].hp > 0 && poisoned(&s.party[i]);
             if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst || down || sick) { /* the team, its lead or its ace */
