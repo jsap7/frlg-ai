@@ -41,7 +41,11 @@ typedef struct {
         int species, into;      /* national numbers; into: what trading it evolves it into (0: nothing, or it holds an Everstone) */
         uint32_t personality;   /* who it is */
         bool fit;               /* it can go: not an egg, and not the party's last one able to fight */
+        bool egg;
     } party[6];
+    int breeding;               /* what its bot's breeding at the Day Care (Bot.breedFor), 0 for nothing; committed: under way (a */
+    bool committed;             /*   parent left there, or an egg in hand), not just picked */
+    bool champion;              /* past its Hall of Fame: what it lacks is wanted now (by trade), and bred if no run has one */
     bool owned[DEX_KANTO + 1];
     bool wants[DEX_KANTO + 1];  /* ...and what its Pokédex plan says to get by trading, now */
     int storedCount;            /* after the Hall of Fame: one of each Kanto species in its PC and not its party, to lend */
@@ -369,7 +373,12 @@ static void publish(Fleet *f, Run *r, int index) {
         else if (!r->owned[n] && ++r->ownedReads[n] >= STEADY) {
             char name[16];
             frSpeciesName(fr, n, name); /* the first 251 have the same species and national numbers */
-            if (had) event(f, index, EVENT_CAUGHT, n, "Caught %s · #%03d", name, n), r->stats.caught++;
+            bool hatched = false; /* (from the Day Care's egg: one in the party met at level 0) */
+            for (int i = 0; i < v->state.partyCount && !hatched; i++) {
+                FRMonData d;
+                hatched = frPartyData(fr, i, &d) && !d.egg && frNational(fr, d.speciesId) == n && !d.metLevel;
+            }
+            if (had) event(f, index, EVENT_CAUGHT, n, "%s %s · #%03d", hatched ? "Hatched" : "Caught", name, n), r->stats.caught++;
             else event(f, index, EVENT_NEWGAME, n, "Picked %s", name);
             r->owned[n] = true; /* once: a read that misses it for a moment mustn't count it twice */
         }
@@ -421,13 +430,28 @@ static void publish(Fleet *f, Run *r, int index) {
     pthread_mutex_unlock(&f->lock);
 }
 
-/* What the fleet's runs have between them, for this run's Pokédex plan (dexFleet): read from each one's published view. */
+/* What the fleet's runs have between them, for this run's Pokédex plan (dexFleet): read from each one's published view;
+   and from their cards (each run's own, every 5 game seconds), what they hold to lend, what they lack, and what they're
+   breeding (dexFleetHeld): a species every holder had evolved (the starters' first forms) showed as the fleet's, came "by
+   trade", and never did. Another run's breeding counts if it's under way and this run's isn't, or else if it's the earlier
+   run (two picking the same at once: one goes on). */
 static void shareFleet(Fleet *f, Run *r, int index) {
-    bool owned[387] = {0};
+    bool owned[387] = {0}, held[DEX_SPECIES] = {0}, breeding[DEX_SPECIES] = {0};
+    uint8_t lack[DEX_SPECIES] = {0}; /* (1: a run of this game lacks it, 2: one of the other) */
     uint8_t taken[49] = {0}; /* families the others carry or won with (bot.h) */
     pthread_mutex_lock(&f->lock);
+    bool mine = f->runs[index].card.committed, known = true; /* known: every run's card made (till then, what's held isn't) */
     for (int j = 0; j < f->count; j++) {
         for (int n = 1; n < 387; n++) owned[n] |= f->runs[j].view.owned[n];
+        const Card *c = &f->runs[j].card;
+        known &= c->count > 0;
+        for (int i = 0; i < c->count && i < 6; i++)
+            if (!c->party[i].egg && c->party[i].species > 0 && c->party[i].species < DEX_SPECIES) held[c->party[i].species] = true;
+        for (int k = 0; k < c->storedCount; k++) held[c->stored[k].species] = true;
+        for (int n = 1; c->count && c->champion && n <= DEX_KANTO; n++) /* (a Champion's: one still in its story gets its own, or
+                                       waits for the League as before) */
+            if (!c->owned[n]) lack[n] |= f->runs[j].game == r->game ? 1 : 2;
+        if (j != index && c->breeding > 0 && c->breeding < DEX_SPECIES && (c->committed != mine ? c->committed : j < index)) breeding[c->breeding] = true;
         if (j == index) continue;
         const RunView *v = &f->runs[j].view;
         for (int i = 0; i < v->state.partyCount && i < 6; i++) {
@@ -442,6 +466,7 @@ static void shareFleet(Fleet *f, Run *r, int index) {
     }
     pthread_mutex_unlock(&f->lock);
     dexFleet(owned);
+    dexFleetHeld(known ? held : NULL, known ? lack : NULL, known ? breeding : NULL);
     memcpy(r->bot.taken, taken, sizeof taken);
 }
 
@@ -574,6 +599,7 @@ static void card(Fleet *f, Run *r) {
         c.count = i + 1;
         c.party[i].species = frNational(fr, d.speciesId), c.party[i].personality = d.personality;
         c.party[i].fit = !d.egg && standing - (s.party[i].hp > 0) > 0;
+        c.party[i].egg = d.egg;
         for (int k = 0; k < table->count && d.item != everstone; k++) /* a trade evolution (method 5: no item needed) */
             if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species)
                 c.party[i].into = table->sources[k].species;
@@ -589,6 +615,7 @@ static void card(Fleet *f, Run *r) {
             c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level};
         }
     }
+    c.breeding = r->bot.breedFor, c.committed = r->bot.breedActive, c.champion = frFlag(fr, 0x82C);
     const DexPlan *plan = &r->bot.dex; /* (the bot keeps it current) */
     for (int n = 1; n <= DEX_KANTO; n++) {
         const DexEntry *e = &plan->e[n];

@@ -579,6 +579,73 @@ static void describe(FR *fr, const DexTable *t, int species, const Way *w, char 
 }
 
 static _Thread_local bool fleetOwned[DEX_SPECIES]; /* dexFleet's: what the fleet's runs have between them */
+static _Thread_local bool fleetHeld[DEX_SPECIES], fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
+static _Thread_local uint8_t fleetLack[DEX_SPECIES];
+static _Thread_local bool fleetKnown; /* ...told at all (a fleet's run, not a test's game on its own) */
+
+/* An egg its parent leaves: its family's first (Nidoran♀'s can be either Nidoran). */
+static bool eggOf(const DexTable *t, int parent, int egg) {
+    return parent > 0 && parent < DEX_SPECIES && t->breeds[parent] && parent != t->ditto && (t->egg[parent] == egg || (t->egg[parent] == 29 && egg == 32));
+}
+
+/* Over 10% somewhere in the other game's wild (after the Hall of Fame everything there is open): false without its ROM. */
+static bool commonThere(FR *fr, int species) {
+    const DexTable *o = dexOther(fr);
+    for (int i = 0; o && i < o->count; i++)
+        if (o->sources[i].species == species && dexWild(o->sources[i].how) && o->sources[i].percent > 10) return true;
+    return false;
+}
+
+int dexBreed(FR *fr, int *parent, bool *ditto) {
+    if (parent) *parent = 0;
+    if (ditto) *ditto = false;
+    const DexTable *t = dexTable(fr);
+    if (!frFlag(fr, 0x82C) || !t->ditto || (N(RAINBOW_PASS) & ~openNow(fr))) return 0; /* (Four Island's on the Rainbow Pass's sailings) */
+    /* What this run holds, and where: 3 in the Day Care, 2 the party (1 with a field move: it'd go without), 1 the PC */
+    int where[DEX_SPECIES] = {0};
+    FRState st;
+    frState(fr, &st);
+    static _Thread_local FRStored pc[420];
+    for (int i = 0, n = frStored(fr, pc, 420); i < n; i++) {
+        int s = frNational(fr, pc[i].speciesId);
+        if (s > 0 && s < DEX_SPECIES && !where[s]) where[s] = 1;
+    }
+    for (int i = 0; i < st.partyCount; i++) {
+        FRMonData d;
+        int s = frPartyData(fr, i, &d) && !d.egg ? frNational(fr, d.speciesId) : 0;
+        bool field = false;
+        for (int k = 0; k < 4; k++) field |= st.party[i].moves[k] == 15 || st.party[i].moves[k] == 19 || st.party[i].moves[k] == 57 ||
+                                             st.party[i].moves[k] == 70 || st.party[i].moves[k] == 127 || st.party[i].moves[k] == 249; /* Cut, Fly,
+                                             Surf, Strength, Waterfall, Rock Smash */
+        if (s > 0 && s < DEX_SPECIES && where[s] < (field ? 1 : 2)) where[s] = field ? 1 : 2;
+    }
+    FRDaycare dc;
+    frDaycare(fr, &dc);
+    for (int i = 0; i < 2; i++) {
+        int s = dc.species[i] ? frNational(fr, dc.species[i]) : 0;
+        if (s > 0 && s < DEX_SPECIES) where[s] = 3;
+    }
+    if (ditto) *ditto = where[t->ditto] > 0;
+    /* First the one whose parent's in the Day Care already (under way), then what this run lacks itself, then what another
+       lacks; of those, the lowest number */
+    int pick = 0, score = -1;
+    for (int e = 1; e <= DEX_KANTO; e++) {
+        if (t->egg[e] != e || !t->breeds[e] || where[e] || fleetHeld[e] || fleetBreeding[e]) continue; /* (a first form no one holds) */
+        bool self = !frOwned(fr, e);
+        if (!self && !fleetLack[e]) continue;
+        int best = 0;
+        for (int p = 1; p < DEX_SPECIES; p++)
+            if (eggOf(t, p, e) && where[p] > where[best]) best = p;
+        if (!best || (where[best] == 3 ? 4 : 0) + self * 2 <= score) continue;
+        bool wild = dexOpenWild(fr, e, NULL) > 10; /* (caught as easily: by this run, then held and lent; or by one of this game that
+                                       lacks it, see dexPlan; or of the other, if it's common there too. Not one only this game has
+                                       for a run of the other: Oddish for a LeafGreen run) */
+        if (self ? wild : !((fleetLack[e] & 1 && !wild) || (fleetLack[e] & 2 && !commonThere(fr, e)))) continue;
+        pick = e, score = (where[best] == 3 ? 4 : 0) + self * 2;
+        if (parent) *parent = best;
+    }
+    return pick;
+}
 
 void dexPlan(FR *fr, const bool *team, DexPlan *out) {
     memset(out, 0, sizeof *out);
@@ -603,9 +670,15 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (x.best[s].how == DEX_BREED && x.t->ditto) needed[x.t->ditto] = true;
     }
     for (int s = 1; team && s <= DEX_KANTO; s++) needed[s] |= team[s];
+    /* Breeding at Four Island (see dexBreed): with no Ditto in hand, one caught (again, if it's in the Pokédex) */
+    int breedParent = 0;
+    bool breedDitto = false;
+    int breed = dexBreed(fr, &breedParent, &breedDitto);
+    if (breed && !breedDitto && x.t->ditto > 0 && x.t->ditto <= DEX_KANTO) needed[x.t->ditto] = true;
     /* An in-game trade's bait already in the Pokédex but not in hand (the Abra evolved, the Spearow let go): another, caught
        again. Mr. Mime, Jynx and Farfetch'd waited on what no run would look for. */
     bool bait[DEX_SPECIES] = {0}, held[DEX_SPECIES] = {0};
+    if (breed && !breedDitto && x.t->ditto > 0) bait[x.t->ditto] = true;
     {
         FRState st;
         frState(fr, &st);
@@ -625,21 +698,29 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         const Way *best = &x.best[s], *open = &x.openWild[s], *anywhere = &x.bestWild[s];
         char how[56];
         e->need = DEX_NEEDS, e->map = -1;
+        bool unheld = fleetKnown && fleetOwned[s] && !fleetHeld[s]; /* in some run's Pokédex, but no run has one to lend */
         if (now.owned[s] && bait[s] && open->ok) { /* (caught before, wanted again: see bait) */
             e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
-            snprintf(e->text, sizeof e->text, "again, to trade or evolve: %s", how);
+            snprintf(e->text, sizeof e->text, "again, %s: %s", s == x.t->ditto && breed ? "for the Day Care" : "to trade or evolve", how);
         } else if (now.owned[s]) {
             e->action = DEX_OWNED;
             snprintf(e->text, sizeof e->text, "caught");
+        } else if (post && s == breed) { /* no run has one to lend: hatched at the Day Care from one of its family here */
+            char from[13];
+            frSpeciesName(fr, breedParent, from);
+            e->action = DEX_GET, e->how = DEX_BREED, e->from = breedParent, e->map = -1;
+            snprintf(e->text, sizeof e->text, "breed from %s at Four Island's Day Care%s", from, breedDitto ? "" : " (a Ditto first)");
         } else if (fleetOwned[s] && !post && !needed[s]) { /* another run has it: by trade after the Hall of Fame, not a hunt now */
             e->action = DEX_LATER, e->need = DEX_NEED_CHAMPION, e->map = -1;
             snprintf(e->text, sizeof e->text, "later: from the fleet (another run has it)");
-        } else if (fleetOwned[s] && !needed[s]) { /* ...and after it too: a loan from that run (its party or PC), never a hunt
-                                                     (post-game runs spent days hunting, and stuck at legendaries' puzzles, for
-                                                     what the fleet already had) */
+        } else if (fleetOwned[s] && !needed[s] && !(unheld && open->ok)) { /* ...and after it too: a loan from that run (its party or
+                                                     PC), never a hunt (post-game runs spent days hunting, and stuck at legendaries'
+                                                     puzzles, for what the fleet already had); unless no run holds one and it's in
+                                                     the wild here (then caught, below) */
             e->action = DEX_GET, e->how = DEX_RUN, e->map = -1;
-            snprintf(e->text, sizeof e->text, "by trade: another run has it");
+            snprintf(e->text, sizeof e->text, "by trade: %s", !unheld ? "another run has it" : fleetBreeding[x.t->egg[s]] ? "another run's breeding one"
+                                                                                 : "no run holds one now");
         } else if (open->ok && open->percent > 10) {
             e->action = DEX_CATCH, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, e->text, sizeof e->text);
@@ -720,6 +801,16 @@ void dexFleet(const bool *owned) {
     bool now[DEX_SPECIES] = {0};
     for (int n = 1; owned && n < DEX_SPECIES; n++) now[n] = owned[n];
     if (memcmp(fleetOwned, now, sizeof now)) memcpy(fleetOwned, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
+}
+
+void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding) {
+    bool h[DEX_SPECIES] = {0}, b[DEX_SPECIES] = {0};
+    uint8_t l[DEX_SPECIES] = {0};
+    for (int n = 1; n < DEX_SPECIES; n++) h[n] = held && held[n], l[n] = lack ? lack[n] : 0, b[n] = breeding && breeding[n];
+    bool known = held != NULL;
+    if (known != fleetKnown || memcmp(h, fleetHeld, sizeof h) || memcmp(l, fleetLack, sizeof l) || memcmp(b, fleetBreeding, sizeof b))
+        memcpy(fleetHeld, h, sizeof h), memcpy(fleetLack, l, sizeof l), memcpy(fleetBreeding, b, sizeof b), fleetKnown = known,
+            cached.teamMoved = true; /* (plan afresh) */
 }
 
 int dexFamily(FR *fr, int national) {

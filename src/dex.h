@@ -95,6 +95,16 @@ void dexTeam(const bool *team); /* what the team wants (`team` as for dexPlan), 
 void dexFleet(const bool *owned); /* what the fleet's runs have between them (by national number): not hunted before the
                                      Hall of Fame (it comes by trade after), for this thread's plans from here on */
 bool dexFleetHas(int national);   /* ...one of them */
+/* ...and by national number: held, some run (this one too) has one it could lend now (in its party, not an egg; or its PC,
+   after its Hall of Fame); lack, a run past its Hall of Fame hasn't got it in its Pokédex (1: one of this game, 2: of the
+   other); breeding, another run's breeding it (Bot.breedFor), first. For this thread's plans and dexBreed. */
+void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding);
+/* After the Hall of Fame: a Kanto species to hatch at Four Island's Day Care, 0 for none. One that no run of the fleet
+   holds to lend (every one evolved: the starters' first forms, Omanyte, Dratini) and some run lacks (this one, or one a
+   loan from this one then fills), from a parent of its family this run holds (party, PC, or the Day Care itself) and a
+   Ditto. A loan from a run that holds one beats breeding, and so does catching one this run lacks in the wild here (over
+   10%). parent: the parent's species (national); ditto: this run holds a Ditto (if not, the plan hunts one again). */
+int dexBreed(FR *fr, int *parent, bool *ditto);
 int dexFamily(FR *fr, int national); /* the first of its evolution family (Charmander for Charizard) */
 void dexForget(FR *fr); /* a new game: plan afresh */
 static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught now, by looking for it */

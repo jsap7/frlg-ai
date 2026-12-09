@@ -370,6 +370,7 @@ typedef struct {
     int metLocation, metLevel, ball; /* where it was met (a map section), its level then (0: hatched), its ball (an item id) */
     bool egg;
     char nickname[11];
+    int friendship; /* an egg's: the egg cycles left (256 steps each) till it hatches */
 } FRMonData;
 bool frPartyData(FR *fr, int slot, FRMonData *out); /* false if no one's there */
 bool frEnemyData(FR *fr, int slot, FRMonData *out); /* the other side's, in a battle */
@@ -377,6 +378,15 @@ int frStoredData(FR *fr, FRMonData *out, int max);  /* everyone in the PC, eggs 
 static inline bool frShiny(uint32_t personality, uint32_t otId) {
     return ((otId >> 16) ^ (otId & 0xFFFF) ^ (personality >> 16) ^ (personality & 0xFFFF)) < 8;
 }
+/* The Day Care (Four Island's; Route 5's keeps one of its own elsewhere): the two it's raising (species 0: an empty place),
+   the steps each has walked there, its level now (a step's a point of EXP) and her fee to take it back (₽100, and ₽100 a
+   level it's grown there), and whether an egg's waiting with the old man outside (FLAG_PENDING_DAYCARE_EGG). */
+typedef struct { int species[2]; uint32_t personality[2], steps[2]; int level[2], fee[2]; bool egg; } FRDaycare;
+bool frDaycare(FR *fr, FRDaycare *out);
+/* A script on the field waiting on its YES / NO box (msgbox ..., MSGBOX_YESNO): the question's text (frSymName names it:
+   "DayCare_Text_DoYouWantEgg"), 0 when no such box is up. */
+uint32_t frYesNoText(FR *fr);
+int frListRow(FR *fr); /* a list menu's row (the Day Care's level menu, the TM Case), -1 if none is up */
 void frMapSectionName(FR *fr, int section, char out[24]); /* a met location: "ROUTE 12", "MT. MOON" */
 int frMapSection(FR *fr, int group, int num);              /* the map's section (where it is on the town map), -1 if none */
 int frMapType(FR *fr, int group, int num);                 /* 1 town, 2 city, 3 route, 6 ocean route (outdoors: Fly works), 8 inside */
