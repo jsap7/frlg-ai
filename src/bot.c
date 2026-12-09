@@ -2252,13 +2252,16 @@ static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int
    isn't as the way needs it there. Each press changes the world's plan. */
 static bool inMansion(FR *fr, int map) { return map >= 0 && !strncmp(frMapLabel(fr, map >> 8, map & 255), "PokemonMansion_", 15); }
 
-static bool mansionStatue(FR *fr, int map, int px, int py, int *x, int *y) { /* (px, py: where the player stands) */
+static bool mansionStatue(FR *fr, int map, int px, int py, bool leaving, int *x, int *y) { /* (px, py: where the player stands;
+                                       leaving: for somewhere outside, a Center or a Mart, the key or not) */
     const char *label = frMapLabel(fr, map >> 8, map & 255);
     if (!inMansion(fr, map)) return false;
     bool on = frFlag(fr, 0x26C), key = frHasItem(fr, frItemId(fr, "SECRET KEY"));
     if (!strcmp(label + 15, "2F") && on && !key) return *x = 2, *y = 16, true;
     if (!strcmp(label + 15, "3F") && !on && !key) return *x = 12, *y = 5, true;
     if (strcmp(label + 15, "B1F")) return false;
+    key |= leaving; /* (B1F's way out is the same with the key or without: run 6 stood beside the key, its lead fainted, for a
+                       Center, and the way in said there was nothing to press, "No way through" for hours) */
     /* On, B1F's stairs (34,29) and the Secret Key's room (its ball at (5,7)) are on either side of it: with the one it wants
        on its side already, there's nothing to press, and whatever's in the way isn't the switch. (Runs 3 and 4 had pressed
        (24,29) on for the way out, then stood under it for (27,5), out of reach across the floor, the planner not seeing the
@@ -4388,6 +4391,10 @@ static int decide(Bot *b, FR *fr) {
                                        in a boulder puzzle that leaving sets back (see boulderPuzzle) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
                                                                    on with what's left */
+            if (hurt && !strcmp(label, "PokemonMansion_B1F") && !frFlag(fr, 0x1A8) && worldArea(fr, here, s.x, s.y, true) &&
+                worldArea(fr, here, s.x, s.y, true) == worldArea(fr, here, 5, 7, true))
+                hurt = false; /* the Secret Key's ball (5,7) in the same room: picked up first, a few steps, then out to heal through
+                                 the switches (run 6 stood beside it for hours, its lead fainted, for a Center the switch shut off) */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
                when it's outmatched), rather than only once everything else is done. */
             int gym = nextGym(fr, &s), done = 0;
@@ -5331,7 +5338,7 @@ static int decide(Bot *b, FR *fr) {
             }
             if (found) hunt = pc = false, person = NULL, b->object = 0;
         }
-        if (((!found && mansionWay) || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, s.x, s.y, &statueX, &statueY)) { /* a
+        if (((!found && mansionWay) || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, s.x, s.y, !inMansion(fr, destination), &statueX, &statueY)) { /* a
                                        switch first: when the world sees no way, or saw one the switch has shut (it's laid out as the
                                        ROM has it; runs 2 and 5 stood at B1F's stairs, the way the world saw walled off) */
             found = true, hunt = pc = false, person = NULL, b->object = 0, r.map = here, r.doors = 0;
