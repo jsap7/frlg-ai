@@ -119,6 +119,7 @@ void botInit(Bot *b, int starter, int mission) {
     b->mission = mission;
     b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
     b->todoAt = -100000, b->healShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
+    b->walledAt = -100000; /* (0 read as walled in the Mansion for a bot's first 20 game seconds) */
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
@@ -2041,13 +2042,19 @@ static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int
    isn't as the way needs it there. Each press changes the world's plan. */
 static bool inMansion(FR *fr, int map) { return map >= 0 && !strncmp(frMapLabel(fr, map >> 8, map & 255), "PokemonMansion_", 15); }
 
-static bool mansionStatue(FR *fr, int map, int *x, int *y) {
+static bool mansionStatue(FR *fr, int map, int px, int py, int *x, int *y) { /* (px, py: where the player stands) */
     const char *label = frMapLabel(fr, map >> 8, map & 255);
     if (!inMansion(fr, map)) return false;
     bool on = frFlag(fr, 0x26C), key = frHasItem(fr, frItemId(fr, "SECRET KEY"));
     if (!strcmp(label + 15, "2F") && on && !key) return *x = 2, *y = 16, true;
     if (!strcmp(label + 15, "3F") && !on && !key) return *x = 12, *y = 5, true;
     if (strcmp(label + 15, "B1F")) return false;
+    /* On, B1F's stairs (34,29) and the Secret Key's room (its ball at (5,7)) are on either side of it: with the one it wants
+       on its side already, there's nothing to press, and whatever's in the way isn't the switch. (Runs 3 and 4 had pressed
+       (24,29) on for the way out, then stood under it for (27,5), out of reach across the floor, the planner not seeing the
+       switch had moved.) */
+    int own = worldArea(fr, map, px, py, true);
+    if (on && own && own == worldArea(fr, map, key ? 34 : 5, key ? 29 : 7, true)) return false;
     bool far = key ? on : !on; /* (27,5): off to on on the way in, back off on the way out */
     return *x = far ? 27 : 24, *y = far ? 5 : 29, true;
 }
@@ -4298,9 +4305,16 @@ static int decide(Bot *b, FR *fr) {
                 return press(b, FR_START, 4, 12, "START");
             }
         }
-        if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) /* the story further than that (run 5: Viridian to Mr. Fuji's
+        if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) { /* the story further than that (run 5: Viridian to Mr. Fuji's
                                                                              floor, by Rock Tunnel, is 30 doors) */
-            found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) { return map == destination; }, &r);
+            bool strict = destArea.count && inMansion(fr, destination); /* (where it is, as above: the Secret Key across B1F from its
+                                       stairs was "in reach" by the map alone, and it walked into "no way") */
+            found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) {
+                bool near = !strict;
+                for (int k = 0; k < destArea.count && !near; k++) near = area == destArea.area[k];
+                return map == destination && near;
+            }, &r);
+        }
         if (!found && !hunt && !kindOf && destination >= 0 && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
                                        Kanto from one: by the Seagallop (its sailor, and the row: see the choice list) */
             int port = seagallop(b, fr, here, s.x, s.y, destination, &r);
@@ -4362,8 +4376,14 @@ static int decide(Bot *b, FR *fr) {
             snprintf(b->goal, sizeof b->goal, "Caught everything nearby! (%d new)", b->caught);
             return press(b, 0, 0, 1, "-");
         }
-        if (!found && (inMansion(fr, here) || inMansion(fr, destination))) { /* a floor further on the Mansion's way: the part of
-                                   it by its statue (3F's other stairs come up in a pocket with neither the statue nor the holes) */
+        bool mansionWay = false; /* the Mansion's switch is what's in the way: it's going somewhere in there, or it's shut in (a
+                                   way out open, it's somewhere too far for this walk: out, and flown, as from anywhere else) */
+        if (!found && (inMansion(fr, here) || inMansion(fr, destination))) {
+            WorldRoute out;
+            mansionWay = inMansion(fr, destination) || !worldRoute(fr, here, s.x, s.y, 6, ^bool(int map, int area) { return !inMansion(fr, map); }, &out);
+        }
+        if (mansionWay) { /* a floor further on the Mansion's way: the part of it by its statue (3F's other stairs come up in a
+                             pocket with neither the statue nor the holes) */
             static const struct { const char *label; int x, y; } floors[3] = {{"PokemonMansion_B1F", -1, -1}, {"PokemonMansion_3F", 12, 6},
                                                                               {"PokemonMansion_2F", 2, 17}};
             for (int i = 0; i < (frHasItem(fr, frItemId(fr, "SECRET KEY")) ? 1 : 3) && !found; i++) {
@@ -4377,7 +4397,7 @@ static int decide(Bot *b, FR *fr) {
             }
             if (found) hunt = pc = false, person = NULL, b->object = 0;
         }
-        if ((!found || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, &statueX, &statueY)) { /* a
+        if (((!found && mansionWay) || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, s.x, s.y, &statueX, &statueY)) { /* a
                                        switch first: when the world sees no way, or saw one the switch has shut (it's laid out as the
                                        ROM has it; runs 2 and 5 stood at B1F's stairs, the way the world saw walled off) */
             found = true, hunt = pc = false, person = NULL, b->object = 0, r.map = here, r.doors = 0;

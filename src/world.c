@@ -40,13 +40,19 @@ static _Thread_local World *worlds[4], *W; /* W: the run being planned for */
 static _Thread_local int worldCount;
 static _Thread_local struct { FR *fr; int map, area, exit; long until; } blocks[256]; /* ways out a run found shut, for a while */
 static _Thread_local int blockCount;
-static _Thread_local int keys[32], keyCount; /* flags the way depends on: an elevator panel's key, the Bicycle, the hide
-                                                 flag of something lying across a road (Snorlax) */
+static _Thread_local int *keys, keyCount, keyRoom; /* flags the way depends on: an elevator panel's key, the Bicycle, the hide
+                                                 flag of something lying across a road (Snorlax), what a map's ON_LOAD checks (a
+                                                 card-key door, the Mansion's switch). As many as it meets: there were 32, filled
+                                                 in a run's first game minute, and any after (Silph Co's doors, the Bicycle, the
+                                                 Mansion's switch 0x26C) went unwatched, the planner keeping a floor as it first
+                                                 saw it */
 
 static void keyFlag(int flag) {
     int k = 0;
     while (k < keyCount && keys[k] != flag) k++;
-    if (k == keyCount && keyCount < 32) keys[keyCount++] = flag;
+    if (k < keyCount) return;
+    if (keyCount == keyRoom) keys = realloc(keys, (keyRoom = keyRoom ? keyRoom * 2 : 64) * sizeof *keys);
+    keys[keyCount++] = flag;
 }
 
 static uint32_t storyOf(FR *fr) { /* FNV-1a over the badge flags, the story variables past the temporary ones, and Cut */
