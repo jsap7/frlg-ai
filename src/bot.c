@@ -3826,7 +3826,10 @@ static int decide(Bot *b, FR *fr) {
             /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
                meanwhile; the gym's fighter takes over again once it's evolved. */
             b->raising = false;
-            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
+            bool leagueNext = __builtin_popcount(s.badges) >= 8 && !frFlag(fr, 0x82C); /* (8 badges: the League, nothing for the
+                                       Pokédex till the Hall of Fame; run 1 raised Weedles, Caterpies and a Goldeen through the PC for
+                                       27 game hours there, its League team untrained) */
+            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !leagueNext && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
                 WorldRoute near; /* the grass it'd train in: here, or the nearest */
                 int wild = trainingGround(fr, here) ? here : worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
                     return worldGrass(fr, map, area) && trainingGround(fr, map);
@@ -3979,7 +3982,8 @@ static int decide(Bot *b, FR *fr) {
                                                      came back to push it again); the Plateau's Mart is on the way */
                 bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
-                stage = armed && seen && frFrames(fr) >= b->huntAfter && !boulderPuzzle(fr, &s) && !oneOff && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
+                stage = armed && seen && frFrames(fr) >= b->huntAfter && !boulderPuzzle(fr, &s) && !oneOff &&
+                        !(__builtin_popcount(s.badges) >= 8 && !frFlag(fr, 0x82C)) /* (8 badges: the League first, the Pokédex after) */ && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
                     return huntOdds(fr, map, area, NULL) >= 1; /* rare ones too (those the plan hunts) */
                 }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
             }
