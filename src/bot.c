@@ -756,6 +756,16 @@ static int battle(Bot *b, FR *fr) {
        Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down (a Full Restore wakes it); four Potions on Kadabra
        against Mr. Mime only gave Mr. Mime free turns. healItem: the item, while it's on its way (the bag and the party
        screen below use it); switchTo: who's coming in. */
+    /* Trapped (Shadow Tag, Arena Trap: no running, and no switching) where neither side can hurt the other: a wild Wobbuffet
+       (Counter, Mirror Coat) against one with no damaging PP left Hardened for 10 game minutes a battle in Cerulean Cave,
+       Struggle only once every move's PP was gone. Balls end it (a catch it doesn't want, as it's the only way out). */
+    if (!bt.trainer && b->cantRun && !wanted && me->hp > 0 && foe->hp > 0 && bestScore <= 0 && danger <= 0 && ballsHeld(b, fr) && b->throws < 30) {
+        b->throwing = true, b->activity = BOT_CATCHING;
+        snprintf(b->goal, sizeof b->goal, "Catch %s: no way out", foe->name);
+        because(b, "Trapped, and neither can hurt the other: a ball ends it");
+        if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
+        return press(b, FR_B, 4, 8, "B");
+    }
     if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer, b->foeHeals = 0, b->reswitched = false;
     /* A wild one there's no running from and that isn't to be caught (Pokémon Tower's Marowak) is fought as a trainer's is:
        the plan's switches and items (run 6's Vaporeon fainted to it with ten Potions and a Hyper Potion in the bag). */
@@ -766,7 +776,13 @@ static int battle(Bot *b, FR *fr) {
        the one out, and a second switch against it if the plan has someone better. */
     bool stalled = fights && me->hp > 0 && foe->hp > 0 &&
                    ((b->foeHeals >= 2 && foe->hp * 1000 >= b->foeHealHp * foe->maxHp) || bestScore * 8 < foe->hp);
-    if (stalled && b->switched && !b->reswitched) b->switched = false, b->reswitched = true;
+    /* Boosted against: theirs has raised what stands against the one out's best hit two stages or more (Calm Mind, Amnesia,
+       Harden; Double Team), so its hits only shrink from here: a second switch too, if the plan (which sees the stages, and
+       the boosts to come) has someone its boosts don't touch. Sabrina's Alakazam Calm Minded and Recovered against Alakazam's
+       resisted Psychic (51, 34, 25, 19, 16 a hit) and swept the rest (1 timing of 24). */
+    int guard = b->moveScore[b->bestMove] > 0 && me->moveType[b->bestMove] < 9 ? 2 : 5; /* (FRBattler.stages: Defense, Special Defense) */
+    bool boosted = fights && me->hp > 0 && foe->hp > 0 && bestScore > 0 && (foe->stages[guard] >= 8 || foe->stages[7] >= 8);
+    if ((stalled || boosted) && b->switched && !b->reswitched) b->switched = false, b->reswitched = true;
     /* Knocking it out now, for sure (the strongest hit's least roll takes the rest), before it can knock this one out (it's
        slower with no quick move that would, or this one lives through its hardest hit): no switch, no item, the hit. Run 2's
        Poliwrath, Surf for the last 64 of the Champion's Arcanine, was switched out for Alakazam, and ExtremeSpeed finished it. */
