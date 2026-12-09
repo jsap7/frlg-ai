@@ -757,6 +757,19 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
             describe(fr, x.t, s, w, how, sizeof how);
             snprintf(e->text, sizeof e->text, "later: hunt at %s%s%s%s", how, w->need ? " (" : "", w->need ? dexNeedName(e->need) : "", w->need ? ")" : "");
         }
+        /* Before the Hall of Fame nothing's caught for the Pokédex (the user's rule): only what the team wants (bot.c's
+           storyCatch, an HM's learner); the rest waits for after it, as it would have been got */
+        bool wild = e->action == DEX_CATCH || e->action == DEX_HUNT || e->action == DEX_NEED;
+        if (!post && wild && team && team[s] && e->action == DEX_CATCH)
+            describe(fr, x.t, s, open, how, sizeof how), snprintf(e->text, sizeof e->text, "for the team: %s", how);
+        else if (!post && wild && !(team && team[s]) && now.owned[s])
+            e->action = DEX_OWNED, e->map = -1, snprintf(e->text, sizeof e->text, "caught");
+        else if (!post && wild && !(team && team[s])) {
+            char was[sizeof e->text];
+            memcpy(was, e->text, sizeof was);
+            e->action = DEX_LATER, e->need = DEX_NEED_CHAMPION;
+            snprintf(e->text, sizeof e->text, "after the Hall of Fame: %s", was);
+        }
         out->counts[e->action]++;
     }
 }

@@ -7,7 +7,8 @@
 // The rule (the user's): catch now what's over 10% somewhere open, or what a trade or the team needs. One at 10% or
 // lower waits if it can be got later some other way (a better place further on, a gift, raising one, breeding at Four
 // Island, a trade from another run); one whose family has no way in but rare encounters is hunted, where the odds are best
-// (now, if what's open is within 2/3 of the best there is).
+// (now, if what's open is within 2/3 of the best there is). That's after the Hall of Fame: before it nothing's caught for the
+// Pokédex, only what the team wants (`team`: bot.c's storyCatch, an HM's learner); the rest shows as later.
 #pragma once
 #include "fr.h"
 #include <stddef.h>

@@ -76,6 +76,18 @@ int main(int argc, char **argv) {
             }
             printf(" (the League's floor with them: %d)\n", b.uniqueFloor);
         }
+        if (!quiet && f % 600 == 0) { /* WANT: what the Pokédex plan wants caught now (before the Hall of Fame: the team's), as it changes */
+            static char wantWas[400];
+            char want[400] = "";
+            const DexPlan *p = dexNow(fr);
+            for (int n = 1, used = 0; n <= DEX_KANTO && used < 380; n++)
+                if (dexWanted(p, n)) {
+                    char name[16];
+                    frSpeciesName(fr, n, name);
+                    used += snprintf(want + used, sizeof want - used, "%s%s (%s)", used ? ", " : "", name, p->e[n].text);
+                }
+            if (strcmp(want, wantWas)) printf("%8ld WANT: %s\n", f, want[0] ? want : "nothing"), strcpy(wantWas, want);
+        }
         static int money = -1; /* MONEY=1: each change of it */
         if (getenv("MONEY") && f % 30 == 0 && frMoney(fr) != money) printf("%8ld money %d\n", f, money = frMoney(fr));
         if (f % 1000 == 0) {
