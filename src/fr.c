@@ -860,6 +860,15 @@ int frWild(FR *fr, int group, int num, int habitat, FRWild *out, int max) {
     return n;
 }
 
+int frWildRate(FR *fr, int group, int num, int habitat) {
+    for (uint32_t h = fr->wildHeaders; h && frRead(fr, h, 1) != 0xFF; h += 20) {
+        if ((int)frRead(fr, h, 1) != group || (int)frRead(fr, h + 1, 1) != num) continue;
+        uint32_t info = frRead(fr, h + 4 + 4 * (habitat > FR_FISHING ? FR_FISHING : habitat), 4);
+        return inROM(info) ? (int)frRead(fr, info, 1) : 0;
+    }
+    return 0;
+}
+
 int frVar(FR *fr, int var) { /* SaveBlock1.vars, at 0x1000, from 0x4000 */
     uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
     return inRAM(sb1) && var >= 0x4000 && var < 0x4100 ? frRead(fr, sb1 + 0x1000 + 2 * (var - 0x4000), 2) : 0;

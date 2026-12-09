@@ -231,6 +231,8 @@ typedef struct {
     int species, minLevel, maxLevel, percent; /* the chance a given encounter there is this species */
 } FRWild;
 int frWild(FR *fr, int group, int num, int habitat, FRWild *out, int max); /* species merged; 0 if none */
+int frWildRate(FR *fr, int group, int num, int habitat); /* the map's encounter rate there (a step meets one rate x 16 in 1600
+                                                            times, about), 0 if none */
 
 /* A single battle, from memory. Battler 0 is yours, battler 1 the opponent's. */
 enum { FR_WATCHING, FR_CHOOSE_ACTION, FR_CHOOSE_MOVE, FR_LEARN_MOVE, FR_STOP_LEARNING, FR_CHOOSE_TARGET, FR_YES_NO }; /* learning: "Make

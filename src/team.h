@@ -15,7 +15,8 @@ typedef struct {
 
 /* Team against team: theirs played out against ours, a duel at a time, HP and PP carried over, theirs coming out as the
    game's AI sends them and ours as the plan answers them (see team.c). Ready: ours win, none of ours goes down, and each
-   answer still has TEAM_SPARE of its HP when its foe's down. */
+   answer still has TEAM_SPARE of its HP when its foe's down (sizing up a fight to come, teamTrainee: and with luck against
+   it, theirs hitting a third harder and ours a tenth softer, it still wins with no one down). */
 enum { TEAM_SPARE_PERCENT = 25 };
 #define TEAM_SPARE (TEAM_SPARE_PERCENT / 100.0)
 #define TOUGH_SPARE 0.5 /* ...or against one that beat an earlier run (a lesson), half its HP */
@@ -65,9 +66,28 @@ int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int c
    the strongest team against the trainers ahead (the next gym's leader, the rivals on the road there: up to 4) with
    everyone raised to the cap (the team plans' scores, summed), one at a time after: keep (one being raised, -1 for none),
    and someone who knows each of the field moves the way needs (hms). One of a species; the first inParty of have are the
-   party's, who win a tie. Returns how many (out: indexes into have). */
-int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, int keep,
-               int out[6]);
+   party's, who win a tie. keep: indexes into have that are in it whatever (keepCount of them: one being raised, the
+   League's unique ones); barred: those that aren't, whatever (NULL: none). Returns how many (out: indexes into have). */
+int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, const int *keep,
+               int keepCount, const bool *barred, int out[6]);
+/* The League's unique ones, chosen ahead (bot.c's planUnique): of what we have (as teamChoose's, the first inParty the
+   party's; wild ones it could catch too), those with a family (family[i] > 0: free, no other run's), `want` of them (up to 3),
+   a family once, that with the rest of the party (those stays[] keeps in, NULL for none, then its strongest) make a six that
+   takes the least EXP to raise to the League's
+   floor: the least level, up to `most`, at which that six beats each of `trainers` (the Elite Four and the Champion) with no
+   one down, `bag` to heal with in each fight (as teamFloor's). Less each one's bonus, in thousands of EXP (more if it's planned
+   already). Those to choose from: of the party's and the best of each other family alone at `level`, the 10 that do best with
+   the party's strongest five. Returns how many (out: indexes into have); floor: that six's (most + 1 if it isn't ready even
+   then). */
+int teamUnique(FR *fr, const FRMon *have, int count, int inParty, const int *family, const double *bonus, const bool *stays, const int *trainers,
+               int trainerCount, int level, int most, const int *bag, int bagCount, int want, int out[6], int *floor);
+
+/* The EXP a party Pokémon (trainee: its slot) would get a frame, on average, leading in grass with those wild ones (FRWild,
+   their odds) and that encounter rate, as the bot trains: it knocks out what it can in 3 turns without going down first,
+   else whoever on the bench under the cap does it fastest comes in and they split the EXP (no one at the cap: it'd take
+   them past it); steps between battles, turns, and trips to a Pokémon Center for the HP it all costs. 0 if there's nothing
+   in it for it. */
+double teamTrainRate(FR *fr, const FRState *s, int trainee, const FRWild *wild, int n, int rate, int cap);
 
 /* A party Pokémon (by species, level and moves, its stats estimated) against a battler: its strongest hit per turn, on
    average, and (taken) the battler's against it. */

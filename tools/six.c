@@ -25,7 +25,7 @@ int main(int argc, char **argv) {
     FRTrainerMon team[6];
     printf("trainer %d, %d of theirs\n", trainer, frTrainerTeam(fr, trainer, team));
     clock_t t0 = clock();
-    int k = teamChoose(fr, have, n, s.partyCount, &trainer, 1, atoi(argv[3]), hms, 3, -1, out);
+    int k = teamChoose(fr, have, n, s.partyCount, &trainer, 1, atoi(argv[3]), hms, 3, NULL, 0, NULL, out);
     printf("%d candidates, %.2f s:\n", n, (double)(clock() - t0) / CLOCKS_PER_SEC);
     for (int i = 0; i < k; i++) printf("  %s Lv %d (%s)\n", have[out[i]].species, have[out[i]].level, out[i] < s.partyCount ? "party" : "PC");
 }
