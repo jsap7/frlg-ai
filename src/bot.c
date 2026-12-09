@@ -3734,13 +3734,16 @@ static bool martWay(Bot *b, FR *fr, int here, int x, int y) {
 /* The one a post-game boulder puzzle's step is for, still to get (national number), or 0: Seafoam's boulders, Articuno; Mt.
    Ember's, at its foot and on its summit, Moltres (not had, nor fought: 0x2BD), and past the foot LeafGreen's Magmar in the
    grass; none that a long catch set aside a while (see catchTry), nor a one-off the errand counts as gone (Bot.gone, which it
-   won't go for). Not the Ruby Path's (the Ruby). */
+   won't go for) or has set aside for now (its script skipped: half an hour after "no way there" or an hour at it, hours after
+   stalls on it; the summit's boulders were pushed for a Moltres the errand wouldn't go for, and put back as it left). Not the
+   Ruby Path's (the Ruby). */
 static int legendPast(const Bot *b, FR *fr, int step) {
     const char *map = STORY[step].map;
     bool (^wanted)(int) = ^bool(int n) {
         bool gone = false;
         for (int k = 0; k < b->goneCount; k++) gone |= b->gone[k] == n;
-        return !had(fr, n) && !catchAside(b, fr, n) && !gone;
+        const DexEntry *e = &dexNow(fr)->e[n]; /* (a one-off's errand goes by its script: see getErrand) */
+        return !had(fr, n) && !catchAside(b, fr, n) && !gone && !(e->how == DEX_STATIC && e->script && skipped(b, fr, e->script));
     };
     if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map) return 0;
     if (!strncmp(map, "SeafoamIslands_", 15)) return wanted(144) ? 144 : 0;
