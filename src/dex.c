@@ -582,6 +582,7 @@ static _Thread_local bool fleetOwned[DEX_SPECIES]; /* dexFleet's: what the fleet
 static _Thread_local bool fleetHeld[DEX_SPECIES], fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
 static _Thread_local uint8_t fleetLack[DEX_SPECIES];
 static _Thread_local bool fleetKnown; /* ...told at all (a fleet's run, not a test's game on its own) */
+static _Thread_local bool asideNow[DEX_SPECIES]; /* dexAside's */
 
 /* An egg its parent leaves: its family's first (Nidoran♀'s can be either Nidoran). */
 static bool eggOf(const DexTable *t, int parent, int egg) {
@@ -770,6 +771,13 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
             e->action = DEX_LATER, e->need = DEX_NEED_CHAMPION;
             snprintf(e->text, sizeof e->text, "after the Hall of Fame: %s", was);
         }
+        if (asideNow[s] && (e->action == DEX_CATCH || e->action == DEX_HUNT || e->action == DEX_NEED || (e->action == DEX_GET && e->how == DEX_STATIC))) {
+            char was[sizeof e->text]; /* tried long enough without a catch (a one-off's balls, the Safari Zone's encounters): a while
+                                         later (see dexAside) */
+            memcpy(was, e->text, sizeof was);
+            e->action = DEX_LATER, e->need = DEX_NEEDS;
+            snprintf(e->text, sizeof e->text, "set aside a while: %s", was);
+        }
         out->counts[e->action]++;
     }
 }
@@ -814,6 +822,12 @@ void dexFleet(const bool *owned) {
     bool now[DEX_SPECIES] = {0};
     for (int n = 1; owned && n < DEX_SPECIES; n++) now[n] = owned[n];
     if (memcmp(fleetOwned, now, sizeof now)) memcpy(fleetOwned, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
+}
+
+void dexAside(const bool *aside) {
+    bool now[DEX_SPECIES] = {0};
+    for (int n = 1; aside && n < DEX_SPECIES; n++) now[n] = aside[n];
+    if (memcmp(asideNow, now, sizeof now)) memcpy(asideNow, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
 }
 
 void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding) {

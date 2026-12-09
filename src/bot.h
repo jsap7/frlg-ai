@@ -162,6 +162,10 @@ typedef struct {
     int statusFoe, statusTries, statusTurn; /* the foe (species and level) a status move was tried on, how many times, and
                                                the turn of the last try */
     int throws;                 /* Poké Balls thrown this battle: 8 and it stops (a ghost can't be caught) */
+    long catchWork;             /* tries at a long catch that count as progress (see catchTry): balls at a weakened one-off or
+                                   shiny, Safari Zone encounters with one it wants */
+    struct { int species, tries; double odds; long at, until; } catchTally[8]; /* ...by species (national): its tries, their
+                                   summed odds of a catch, the last, and till when it's set aside */
     char foe[48];               /* the last battle's: "RIVAL's CHARMANDER Lv 9", "wild ZUBAT Lv 8" (for the blackout log) */
     int foeSeen;                /* the foe out now (its party slot + 1): a trainer's next one allows another switch */
     int readyFor, readyParty;            /* the trainer it last sized up, and the party it did that with (count and lead) */
