@@ -1116,6 +1116,7 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     if (frFrames(fr) < b->pcBlockUntil && mu->menu >= FR_MENU_CHOICE && mu->menu <= FR_MENU_BOX_EXIT) {
         snprintf(b->goal, sizeof b->goal, "A PC loop: out of it, and the jobs at it rest");
         because(b, "It opened the PC 4 times in 10 game minutes");
+        b->talking = false; /* (B through what's left, not A: see logging off, below) */
         return press(b, FR_B, 4, 12, "B");
     }
     if ((mu->menu == FR_MENU_CHOICE || mu->menu == FR_MENU_PC) && !fetch && !deposit)
@@ -3309,8 +3310,8 @@ static int breedJob(Bot *b, FR *fr, const FRState *s, bool mayStart, Breeding *x
         else if (n) x->dcParent = i, others++;
     }
     int eggs = 0, kind = x->dcParent >= 0 ? frNational(fr, dc.species[x->dcParent]) : 0;
-    bool egg[6] = {0};
-    for (int i = 0; i < s->partyCount; i++) eggs += egg[i] = eggIn(fr, i);
+    bool egg[6] = {0}, hatched[6] = {0}; /* (hatched: met at level 0, an egg once: a hatchling to lend) */
+    for (int i = 0; i < s->partyCount; i++) eggs += egg[i] = eggIn(fr, i), hatched[i] = frPartyData(fr, i, &read) && !read.egg && !read.metLevel;
     if (frFrames(fr) - b->breedAt > 300 || frFrames(fr) < b->breedAt) { /* what to breed, every 5 game seconds */
         bool ditto = false;
         int parent = 0, e = dexBreed(fr, &parent, &ditto);
@@ -3331,10 +3332,12 @@ static int breedJob(Bot *b, FR *fr, const FRState *s, bool mayStart, Breeding *x
         if (n && n != t->ditto && n < DEX_SPECIES && e && (t->egg[n] == e || (t->egg[n] == 29 && e == 32)) && t->breeds[n] && (p < 0 || n == b->breedParent)) p = i;
     }
     /* Who'd go to the PC to make room: not an egg, nor one to leave with her, nor one holding mail, nor the only one left that
-       knows a field move (they only work from the party: the hatchling has its parent's Cut); the lowest level, the lead last */
-    for (int pass = 0; pass < 2 && x->store < 0; pass++)
+       knows a field move (they only work from the party: the hatchling has its parent's Cut); the lowest level, then a
+       hatchling (lent from the party there's no trip to the PC for it: run 5 put its Squirtle away, took it out again for the
+       loan, and the PC's watchdog shut its PC jobs down half an hour), the lead last */
+    for (int pass = 0; pass < 3 && x->store < 0; pass++)
         for (int i = 0; i < s->partyCount; i++) {
-            if ((i == 0) != pass || egg[i] || i == p || i == d || holdsMail(fr, i)) continue;
+            if ((pass == 1) != hatched[i] || (pass != 1 && (i == 0) != (pass == 2)) || egg[i] || i == p || i == d || holdsMail(fr, i)) continue;
             bool only = false;
             for (int k = 0; k < 4; k++) {
                 int mv = s->party[i].moves[k], knowers = 0;
@@ -3347,7 +3350,7 @@ static int breedJob(Bot *b, FR *fr, const FRState *s, bool mayStart, Breeding *x
     bool room = s->partyCount < 6;
     int step = BREED_NONE;
     if (eggs) /* the egg's in hand: the parent back (Ditto stays), then steps till it hatches; with the party full, the hatch
-                 first (then the hatchling's the one put in the PC for it) */
+                 first (then one's put in the PC for it, see the store above) */
         step = x->dcParent >= 0 && woman && fee && room ? BREED_RETRIEVE : BREED_WALK;
     else if (dc.egg && kin && x->dcDitto >= 0 && man) /* the old man has it */
         step = room ? BREED_EGG : BREED_STORE;

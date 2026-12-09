@@ -433,7 +433,8 @@ static void publish(Fleet *f, Run *r, int index) {
    trade", and never did. Another run's breeding counts if it's under way and this run's isn't, or else if it's the earlier
    run (two picking the same at once: one goes on). */
 static void shareFleet(Fleet *f, Run *r, int index) {
-    bool owned[387] = {0}, held[DEX_SPECIES] = {0}, lack[DEX_SPECIES] = {0}, breeding[DEX_SPECIES] = {0};
+    bool owned[387] = {0}, held[DEX_SPECIES] = {0}, breeding[DEX_SPECIES] = {0};
+    uint8_t lack[DEX_SPECIES] = {0}; /* (1: a run of this game lacks it, 2: one of the other) */
     uint8_t taken[49] = {0}; /* families the others carry or won with (bot.h) */
     pthread_mutex_lock(&f->lock);
     bool mine = f->runs[index].card.committed, known = true; /* known: every run's card made (till then, what's held isn't) */
@@ -444,8 +445,9 @@ static void shareFleet(Fleet *f, Run *r, int index) {
         for (int i = 0; i < c->count && i < 6; i++)
             if (!c->party[i].egg && c->party[i].species > 0 && c->party[i].species < DEX_SPECIES) held[c->party[i].species] = true;
         for (int k = 0; k < c->storedCount; k++) held[c->stored[k].species] = true;
-        for (int n = 1; c->count && c->champion && n <= DEX_KANTO; n++) lack[n] |= !c->owned[n]; /* (a Champion's: one still in its
-                                       story gets its own, or waits for the League as before) */
+        for (int n = 1; c->count && c->champion && n <= DEX_KANTO; n++) /* (a Champion's: one still in its story gets its own, or
+                                       waits for the League as before) */
+            if (!c->owned[n]) lack[n] |= f->runs[j].game == r->game ? 1 : 2;
         if (j != index && c->breeding > 0 && c->breeding < DEX_SPECIES && (c->committed != mine ? c->committed : j < index)) breeding[c->breeding] = true;
         if (j == index) continue;
         const RunView *v = &f->runs[j].view;

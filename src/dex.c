@@ -579,7 +579,8 @@ static void describe(FR *fr, const DexTable *t, int species, const Way *w, char 
 }
 
 static _Thread_local bool fleetOwned[DEX_SPECIES]; /* dexFleet's: what the fleet's runs have between them */
-static _Thread_local bool fleetHeld[DEX_SPECIES], fleetLack[DEX_SPECIES], fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
+static _Thread_local bool fleetHeld[DEX_SPECIES], fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
+static _Thread_local uint8_t fleetLack[DEX_SPECIES];
 static _Thread_local bool fleetKnown; /* ...told at all (a fleet's run, not a test's game on its own) */
 
 /* An egg its parent leaves: its family's first (Nidoran♀'s can be either Nidoran). */
@@ -636,9 +637,10 @@ int dexBreed(FR *fr, int *parent, bool *ditto) {
         for (int p = 1; p < DEX_SPECIES; p++)
             if (eggOf(t, p, e) && where[p] > where[best]) best = p;
         if (!best || (where[best] == 3 ? 4 : 0) + self * 2 <= score) continue;
-        if (self && dexOpenWild(fr, e, NULL) > 10) continue; /* (caught as easily here: then it's held, and lent) */
-        if (!self && dexOpenWild(fr, e, NULL) > 10 && commonThere(fr, e)) continue; /* (another run's lack: one common in both games
-                                       it catches itself, see dexPlan; not one only this game has, Oddish for a LeafGreen run) */
+        bool wild = dexOpenWild(fr, e, NULL) > 10; /* (caught as easily: by this run, then held and lent; or by one of this game that
+                                       lacks it, see dexPlan; or of the other, if it's common there too. Not one only this game has
+                                       for a run of the other: Oddish for a LeafGreen run) */
+        if (self ? wild : !((fleetLack[e] & 1 && !wild) || (fleetLack[e] & 2 && !commonThere(fr, e)))) continue;
         pick = e, score = (where[best] == 3 ? 4 : 0) + self * 2;
         if (parent) *parent = best;
     }
@@ -801,9 +803,10 @@ void dexFleet(const bool *owned) {
     if (memcmp(fleetOwned, now, sizeof now)) memcpy(fleetOwned, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
 }
 
-void dexFleetHeld(const bool *held, const bool *lack, const bool *breeding) {
-    bool h[DEX_SPECIES] = {0}, l[DEX_SPECIES] = {0}, b[DEX_SPECIES] = {0};
-    for (int n = 1; n < DEX_SPECIES; n++) h[n] = held && held[n], l[n] = lack && lack[n], b[n] = breeding && breeding[n];
+void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding) {
+    bool h[DEX_SPECIES] = {0}, b[DEX_SPECIES] = {0};
+    uint8_t l[DEX_SPECIES] = {0};
+    for (int n = 1; n < DEX_SPECIES; n++) h[n] = held && held[n], l[n] = lack ? lack[n] : 0, b[n] = breeding && breeding[n];
     bool known = held != NULL;
     if (known != fleetKnown || memcmp(h, fleetHeld, sizeof h) || memcmp(l, fleetLack, sizeof l) || memcmp(b, fleetBreeding, sizeof b))
         memcpy(fleetHeld, h, sizeof h), memcpy(fleetLack, l, sizeof l), memcpy(fleetBreeding, b, sizeof b), fleetKnown = known,

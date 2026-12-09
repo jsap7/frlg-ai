@@ -15,7 +15,8 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     Bot b;
     botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
-    static bool owned[DEX_SPECIES], held[DEX_SPECIES], lack[DEX_SPECIES], none[DEX_SPECIES];
+    static bool owned[DEX_SPECIES], held[DEX_SPECIES], none[DEX_SPECIES];
+    static uint8_t lack[DEX_SPECIES];
     if (getenv("FLEET")) {
         for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;
         dexFleet(owned);
@@ -23,7 +24,7 @@ int main(int argc, char **argv) {
     if (getenv("LACK")) {
         for (char *p = getenv("LACK"); *p;) {
             int n = (int)strtol(p, &p, 10);
-            if (n > 0 && n < DEX_SPECIES) lack[n] = true;
+            if (n > 0 && n < DEX_SPECIES) lack[n] = 3; /* (a run of each game) */
             while (*p == ',') p++;
         }
         for (int i = 1; i < DEX_SPECIES; i++) held[i] = !lack[i]; /* (what's lacked, no one holds) */
