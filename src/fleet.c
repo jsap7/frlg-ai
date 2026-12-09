@@ -35,7 +35,6 @@ typedef struct {
                       battle, a scene or a gym), so neither waits long for the other */
     bool rested;   /* its last trade was 30 game minutes ago or more (one that evolves a party member doesn't wait for that) */
     bool national; /* the National Pokédex: Pokémon past Mew can go */
-    bool champion; /* past the Hall of Fame: it lends for others' Pokédex; before, it trades only for what it gains itself */
     int count;
     struct {
         int species, into;      /* national numbers; into: what trading it evolves it into (0: nothing, or it holds an Everstone) */
@@ -45,7 +44,8 @@ typedef struct {
     } party[6];
     int breeding;               /* what its bot's breeding at the Day Care (Bot.breedFor), 0 for nothing; committed: under way (a */
     bool committed;             /*   parent left there, or an egg in hand), not just picked */
-    bool champion;              /* past its Hall of Fame: what it lacks is wanted now (by trade), and bred if no run has one */
+    bool champion;              /* past its Hall of Fame: what it lacks is wanted now (by trade), and bred if no run has one; before
+                                   it, it trades only for what it gains itself (see match) */
     bool owned[DEX_KANTO + 1];
     bool wants[DEX_KANTO + 1];  /* ...and what its Pokédex plan says to get by trading, now */
     int storedCount;            /* after the Hall of Fame: one of each Kanto species in its PC and not its party, to lend */
@@ -592,7 +592,6 @@ static void card(Fleet *f, Run *r) {
                                                                             itself: trades are all it's there for */
     c.rested = !r->tradedAt || frFrames(fr) - r->tradedAt > (idle ? 3 : 30) * 3600;
     c.national = frFlag(fr, 0x840); /* FLAG_SYS_NATIONAL_DEX */
-    c.champion = frFlag(fr, 0x82C);
     for (int i = 0; i < s.partyCount; i++) {
         FRMonData d;
         if (!frPartyData(fr, i, &d)) continue;
