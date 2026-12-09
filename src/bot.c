@@ -4089,8 +4089,19 @@ static int decide(Bot *b, FR *fr) {
         bool start = ++b->presses % 16 == 15;
         return press(b, start ? FR_START : FR_A, 4, 8, start ? "START" : "A");
     }
-    if (s.locked && !b->wasLocked) { /* did stepping somewhere start this? Count it against the map */
+    /* A scene stepped into (a trigger tile underfoot as the controls lock) counts against its tile, toward walling off the map's
+       triggers (see repeats, below), only if it turned the player back: off that tile once it's over (a guard walking you back, a
+       warp out). One that lets you through leaves you on it, and is part of the way however often it starts. Counted, Vermilion's
+       ticket check, passed with the ticket on each trip aboard, walled off the two triggers across the pier, the ferry sailor
+       stands in its third lane, and the dock was shut off from the city: every new game stood at (23,34), the Center's door and
+       the city's edges given up on one by one, then "no way there from here" for two minutes, there or aboard the S.S. Anne.
+       Pokémon Tower 5F's purified zone, healing at each step in, cut that floor in two the same way, and its stairs down were
+       given up on from the far side (runs 1 and 2 stood at (10,16)). (scene: the one started, till it's over) */
+    static _Thread_local struct { const Bot *b; int key, map, x, y; } scene;
+    if (scene.b != b) scene.b = b, scene.key = -1;
+    if (s.locked && !b->wasLocked) { /* did stepping somewhere start this? */
         static _Thread_local FRMap here;
+        scene.key = -1;
         for (int i = 0; frMap(fr, &here) && i < here.coordCount; i++) {
             if (!here.coords[i].active || here.coords[i].x != s.x || here.coords[i].y != s.y) continue;
             const char *name = frSymName(fr, here.coords[i].script);
@@ -4105,16 +4116,26 @@ static int decide(Bot *b, FR *fr) {
                 break;
             }
             if (b->sailRows && name && strstr(name, "VermilionCity_EventScript_CheckTicket")) break; /* Vermilion's pier, on the way to
-                                       the ferry: the Seagallop's list (the row it wants: see the choice list), not a wall */
-            if (name && strstr(name, "_EventScript_ExitedTicketCheck")) break; /* Vermilion's pier, walking off it: only sets a var, never
-                                       turns you back; counted, it walled the pier off from the city after two trips (every run
-                                       stood at (23,34), "Heal up: no way there from here", and run 2 blacked out hurt) */
-            int key = (here.group << 8 | here.num) * FR_MAX_EVENTS + i, slot = 0; /* by the tile: a guard that turns you back fires
-                                                                         the same one again; Route 23's let you on, each its own */
-            while (slot < 7 && b->scenes[slot] && b->sceneMaps[slot] != key) slot++;
-            b->sceneMaps[slot] = key, b->scenes[slot]++;
+                                       the ferry: the Seagallop's list (the row it wants: see the choice list), not a wall (it sails
+                                       off: a warp, which would count as turned back) */
+            scene.key = (here.group << 8 | here.num) * FR_MAX_EVENTS + i; /* by the tile: a guard that turns you back fires the same
+                                                                             one again */
+            scene.map = here.group << 8 | here.num, scene.x = s.x, scene.y = s.y;
             break;
         }
+    }
+    if (!s.locked && b->wasLocked && scene.key >= 0) { /* it's over: turned back, it counts against the map */
+        bool back = (s.mapGroup << 8 | s.mapNum) != scene.map || s.x != scene.x || s.y != scene.y;
+        if (getenv("FR_DEBUG_ROUTE")) /* DEBUG */
+            fprintf(stderr, "scene %d at (%d,%d) on %s: %s\n", scene.key % FR_MAX_EVENTS, scene.x, scene.y,
+                    frMapLabel(fr, scene.map >> 8, scene.map & 255), back ? "turned back" : "let through");
+        if (back) {
+            int slot = 0;
+            while (slot < 7 && b->scenes[slot] && b->sceneMaps[slot] != scene.key) slot++;
+            if (b->sceneMaps[slot] != scene.key) b->scenes[slot] = 0; /* (all 8 in use: the last one's taken over, from 0) */
+            b->sceneMaps[slot] = scene.key, b->scenes[slot]++;
+        }
+        scene.key = -1;
     }
     b->wasLocked = s.locked;
     if (s.locked && b->elevatorTo) { /* an elevator's panel: its floors in map order, then EXIT */
