@@ -118,7 +118,7 @@ void botInit(Bot *b, int starter, int mission) {
     b->starter = starter;
     b->mission = mission;
     b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
-    b->todoAt = -100000, b->healShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
+    b->todoAt = -100000, b->healShopAt = b->leagueShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
@@ -315,9 +315,11 @@ static int pickRow(Bot *b, int cursor, int target, const char *what);
 
 /* Who'd do better out there against the foe: the standing Pokémon (not the one out, bt->partySlot) whose strongest hit
    knocks it out in the fewest turns. Forced (the one out fainted): whoever's best. Otherwise only someone else who'd take
-   2 turns at most and can take the free hit the foe gets while they switch in. Those under the cap first: one at it only
-   steps in when no one else can (its share of the EXP takes it past). -1 if no one. */
-static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int cap) {
+   2 turns at most, or half the turns the one out would (stayTurns: a battle there's no running from, else 0), and can
+   take the free hit the foe gets while they switch in. Those under the cap first: one at it only steps in when no one else
+   can (its share of the EXP takes it past). -1 if no one. Run 6's Vaporeon, Quick Attack for 7 a turn, fought Pokémon
+   Tower's Marowak (85 HP) alone till it fainted, Alakazam and Charmeleon on the bench. */
+static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int cap, double stayTurns) {
     const FRBattler *foe = &bt->mon[1];
     int best = -1;
     double bestTurns = 1e9;
@@ -329,7 +331,7 @@ static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int 
                              Geodude for a Zubat in training, and ran, so the Zubat never got its EXP) */
             for (int k = 0; k < 4; k++) moves[k] = m->pp[k] ? m->moves[k] : 0;
             double taken, hit = teamHit(fr, m->speciesId, m->level, moves, foe, &taken), turns = hit > 0 ? ceil(foe->hp / hit) : 1e6;
-            if (!forced && (turns > 2 || m->hp <= taken * (turns + 1))) continue;
+            if (!forced && ((turns > 2 && turns * 2 > stayTurns) || m->hp <= taken * (turns + 1))) continue;
             if (turns < bestTurns || (turns == bestTurns && m->hp > s->party[best].hp)) best = i, bestTurns = turns;
         }
     return best;
@@ -337,9 +339,11 @@ static int bench(FR *fr, const FRState *s, const FRBattle *bt, bool forced, int 
 
 static const char *REPELS[3] = {"MAX REPEL", "SUPER REPEL", "REPEL"};
 
-/* Healing items, weakest first, and what each restores. */
-static const char *HEALS[4] = {"POTION", "SUPER POTION", "HYPER POTION", "FULL RESTORE"};
-static const int HEALS_HP[4] = {20, 50, 200, 999};
+/* Healing items, weakest first, and what each restores: 999 all of it, 1999 all of it and a status cured (a Full Restore).
+   Max Potion wasn't one: every League loss went in with four of them unused (run 5's Lapras at 8 HP to the Champion). */
+enum { HEAL_KINDS = 5, RESTORE_KIND = 4 };
+static const char *HEALS[HEAL_KINDS] = {"POTION", "SUPER POTION", "HYPER POTION", "MAX POTION", "FULL RESTORE"};
+static const int HEALS_HP[HEAL_KINDS] = {20, 50, 200, 999, 1999};
 
 /* A fight to win as well as it can be, whatever the EXP: a gym leader's, a rival's, the League's, Giovanni's. Others'
    EXP goes to whoever's under the cap (see team.h's cap). */
@@ -351,8 +355,8 @@ static bool mustWin(FR *fr, int trainer) {
 
 /* In a trainer battle, the plan from here (team.h): ours as they stand (the one out as the battle has it, stat changes and
    all), theirs too. out0: ours out (-1: none), out1: theirs out or coming out; mode: TEAM_FREE... What if: reviving, that
-   one of ours is back (half its HP); healing, the one out gets that much HP back (999 and up: all of it, and its status
-   cured); either way the one out takes their hit meanwhile. Returns the party slot to have out, -1 if none. */
+   one of ours is back (half its HP); healing, the one out gets that much HP back (999 and up: all of it; 1999, its status
+   cured too); either way the one out takes their hit meanwhile. Returns the party slot to have out, -1 if none. */
 static int planFromHere(Bot *b, FR *fr, const FRState *s, const FRBattle *bt, int out0, int out1, int mode, int reviving, int healing, TeamPlan *plan) {
     FRBattler ours[6], theirs[6];
     FRMon enemy[6];
@@ -368,15 +372,15 @@ static int planFromHere(Bot *b, FR *fr, const FRState *s, const FRBattle *bt, in
     if ((reviving >= 0 || healing) && out0 >= 0) {
         double hit = 0;
         if (reviving >= 0 && reviving < n) ours[reviving].hp = ours[reviving].maxHp / 2;
-        if (healing >= 999) ours[out0].status = 0;
+        if (healing >= 1999) ours[out0].status = 0;
         ours[out0].hp = ours[out0].hp + healing < ours[out0].maxHp ? ours[out0].hp + healing : ours[out0].maxHp;
         for (int k = 0; k < 4; k++) hit = fmax(hit, botExpectedDamage(fr, &bt->mon[1], &ours[out0], k) * 1.1);
         ours[out0].hp = ours[out0].hp > hit ? ours[out0].hp - (int)hit : 0;
     }
     int bag[16], held = 0; /* the bag's healing items, strongest first */
-    for (int k = 3; k >= 0; k--)
+    for (int k = HEAL_KINDS - 1; k >= 0; k--)
         for (int c = frItemCount(fr, frItemId(fr, HEALS[k])); c > 0 && held < 16; c--) bag[held++] = HEALS_HP[k];
-    teamPlanAgainst(fr, ours, n, theirs, m, frOpponent(fr), out0, out1, mode, b->planCap, bag, held, plan);
+    teamPlanAgainst(fr, ours, n, theirs, m, bt->trainer ? frOpponent(fr) : 0, out0, out1, mode, b->planCap, bag, held, plan);
     return plan->lead;
 }
 
@@ -427,7 +431,7 @@ static bool pocketFull(FR *fr) { return frBagSlot(fr, 0, 0) < 0; } /* (Items: th
 
 static int healsHeld(FR *fr) {
     int held = 0;
-    for (int k = 0; k < 4; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
+    for (int k = 0; k < HEAL_KINDS; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
     return held;
 }
 
@@ -590,6 +594,11 @@ static int battle(Bot *b, FR *fr) {
                 because(b, "It won't come again: another one out, and more balls");
                 return bt.yesNoCursor ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
             }
+            if (bt.ghost && frHasItem(fr, frItemId(fr, "SILPH SCOPE")) && fresh) { /* Pokémon Tower's Marowak: fought out, not run
+                                       from (it comes back with its scene, as it was: run 6 led Vaporeon into it again) */
+                snprintf(b->goal, sizeof b->goal, "Next Pokémon out: on with the fight");
+                return bt.yesNoCursor ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
+            }
         }
         if (b->switchTo < 0) return press(b, FR_B, 4, 12, "NO");
         b->healItem = b->healSpecies = 0; /* (an item from the turn before is used: it's this screen now) */
@@ -727,35 +736,67 @@ static int battle(Bot *b, FR *fr) {
     /* A trainer battle, one each, once a turn: fight on, switch (once per one of theirs), a healing item on the one out,
        or a Revive on one that's fainted, whichever the plan from here (team.h) comes out best with; an item has to be
        worth a third of a Pokémon's HP more than fighting on. The healing item: the smallest that makes up what's missing
-       (else the strongest held), a Full Restore if it's asleep or frozen; tried once it's under 60% HP or can't act.
+       (else the strongest held), a Full Restore if it's asleep or frozen; tried once it's under 60% HP, can't act, or their
+       next hit could knock it out (run 2's Alakazam, at 60%, took Dragonite's with four Max Potions in the bag).
        Agatha's Gengar put a Lv 84 Charizard to sleep and wore it down (a Full Restore wakes it); four Potions on Kadabra
        against Mr. Mime only gave Mr. Mime free turns. healItem: the item, while it's on its way (the bag and the party
        screen below use it); switchTo: who's coming in. */
-    if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer;
+    if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer, b->foeHeals = 0, b->reswitched = false;
+    /* A wild one there's no running from and that isn't to be caught (Pokémon Tower's Marowak) is fought as a trainer's is:
+       the plan's switches and items (run 6's Vaporeon fainted to it with ten Potions and a Hyper Potion in the bag). */
+    bool fights = bt.trainer || (stay && !wanted && !bt.doubles);
+    /* A stalemate: two healing items on the one out against this one of theirs and it's no lower than at the first (Recover, a
+       Super Potion: run 6's Paras, Super Potion after Super Potion while Misty's Starmie healed), or the one out can't take it
+       down in 8 turns (its accuracy cut by SmokeScreen: run 6's Paras scratched at a Horsea for 30 turns). No more items for
+       the one out, and a second switch against it if the plan has someone better. */
+    bool stalled = fights && me->hp > 0 && foe->hp > 0 &&
+                   ((b->foeHeals >= 2 && foe->hp * 1000 >= b->foeHealHp * foe->maxHp) || bestScore * 8 < foe->hp);
+    if (stalled && b->switched && !b->reswitched) b->switched = false, b->reswitched = true;
+    /* Knocking it out now, for sure (the strongest hit's least roll takes the rest), before it can knock this one out (it's
+       slower with no quick move that would, or this one lives through its hardest hit): no switch, no item, the hit. Run 2's
+       Poliwrath, Surf for the last 64 of the Champion's Arcanine, was switched out for Alakazam, and ExtremeSpeed finished it. */
+    bool finishing = false;
+    uint32_t mine0 = frBattlerStatus(fr, 0);
+    if (fights && me->hp > 0 && foe->hp > 0 && bestScore > 0 && (mine0 & 7) <= 1 && !(mine0 & 0x20) && !(me->status2 & 7)) { /* (not asleep,
+                                                                                                    frozen or confused: it acts) */
+        double (^stage)(int) = ^double(int st) { return st >= 6 ? (2 + st - 6) / 2.0 : 2.0 / (2 + 6 - st); };
+        double mine = me->speed * stage(me->stages[3]) * (mine0 & 0x40 ? 0.25 : 1);
+        double theirs = foe->speed * stage(foe->stages[3]) * (frBattlerStatus(fr, 1) & 0x40 ? 0.25 : 1);
+        bool quick = false; /* (a move that goes first: ExtremeSpeed, Quick Attack) */
+        for (int k = 0; k < 4; k++) {
+            FRMove mv;
+            quick |= foe->moves[k] && frMoveInfo(fr, foe->moves[k], &mv) && mv.priority > 0 && botExpectedDamage(fr, foe, me, k) * 1.25 >= me->hp;
+        }
+        finishing = bestScore / 0.925 * 0.85 >= foe->hp && ((mine > theirs && !quick) || me->hp > danger);
+    }
     uint32_t turn = (uint32_t)(bt.turn << 16 ^ bt.foeSlot << 8 ^ bt.partySlot) | 1u << 31;
-    if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0 && turn != b->planKey) {
+    if (fights && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0 && turn != b->planKey) {
         FRState s;
         TeamPlan plan;
         frState(fr, &s);
         b->planKey = turn, b->healItem = b->healSpecies = 0, b->switchTo = -1;
+        if (finishing) because(b, "%s knocks %s out first: no switch, no item", me->name, foe->name);
+        else {
         planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, 0, &plan);
         double best = plan.score, cost = 0.33;
         /* Winning anyway, an item's only worth it to keep one of ours from going down: the HP it'd add, a Center gives back
-           for nothing after (one used a Potion in a won fight, then went to the Center). Not in the League, where there's
-           no Center till it's over. */
+           for nothing after (one used a Potion in a won fight, then went to the Center). In the League too, while the win's
+           comfortable (every answer keeps a quarter of its HP): the bag between rooms gives it back with no free hit (Revives
+           mid-fight in won battles let the Champion's next hit land for nothing); a close one, items as the plan has them, and
+           one out asleep or frozen loses the turn anyway (run 5's Mr. Mime, asleep: a Revive for Lapras then cost nothing). */
         int faints = plan.fainted;
-        bool thrifty = best >= 100 && strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
-        int lead = b->switched ? -1 : planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_SWITCH, -1, 0, &plan);
-        if (lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 && plan.score > best) best = plan.score, b->switchTo = lead;
         uint32_t status = frBattlerStatus(fr, 0);
         bool ailing = (status & 7) > 1 || status & 0x20; /* (asleep or frozen: Jynx's Ice Punch took a sleeping Charizard's last 129) */
+        bool thrifty = best >= 100 && (strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14) || (plan.margin >= TEAM_SPARE && !ailing));
+        int lead = b->switched ? -1 : planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_SWITCH, -1, 0, &plan);
+        if (lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 && plan.score > best) best = plan.score, b->switchTo = lead;
         int heal = 0, restores = 0;
-        for (int k = 3; k >= 0 && (me->hp * 10 < me->maxHp * 6 || ailing); k--) {
+        for (int k = HEAL_KINDS - 1; k >= 0 && (me->hp * 10 < me->maxHp * 6 || ailing || (danger >= me->hp && me->hp * 10 < me->maxHp * 9)); k--) {
             int item = frItemId(fr, HEALS[k]);
-            if (!frItemCount(fr, item) || (ailing && k != 3)) continue;
+            if (!frItemCount(fr, item) || (ailing && k != RESTORE_KIND)) continue;
             if (!heal || HEALS_HP[k] >= me->maxHp - me->hp) heal = item, restores = HEALS_HP[k];
         }
-        if (heal) { /* (losing either way, the plan's no guide: heal while it's low, if their next hit doesn't take it all back) */
+        if (heal && !stalled) { /* (losing either way, the plan's no guide: heal while it's low, if their next hit doesn't take it all back) */
             bool losing = best < 100, low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
             int back = restores < me->maxHp - me->hp ? restores : me->maxHp - me->hp;
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
@@ -769,10 +810,16 @@ static int battle(Bot *b, FR *fr) {
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, i, 0, &plan);
             if (plan.score - cost > best) best = plan.score - cost, b->healItem = revive, b->healSpecies = s.party[i].speciesId, b->healLevel = s.party[i].level, b->switchTo = -1;
         }
+        }
         b->switched |= b->switchTo >= 0;
         if (b->switchTo >= 0) b->switchSpecies = s.party[b->switchTo].speciesId, b->switchLevel = s.party[b->switchTo].level;
+        if (b->healItem && !b->healSpecies) /* (counted for the stalemate above) */
+            b->foeHealHp = b->foeHeals ? b->foeHealHp : foe->hp * 1000 / (foe->maxHp ? foe->maxHp : 1), b->foeHeals++;
     }
-    if (bt.trainer && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && b->healItem) {
+    if (fights && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && b->healItem && b->itemKey == turn && b->itemTries >= 2)
+        b->healItem = b->healSpecies = 0; /* back on the same turn twice: it didn't take, so the fight (four League exam runs
+                                             picked a Max Potion for a Magneton at full HP and went round the bag for good) */
+    if (fights && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && b->healItem) {
         char name[16];
         FRState s;
         frState(fr, &s);
@@ -791,7 +838,8 @@ static int battle(Bot *b, FR *fr) {
     if ((!wanted || helpless) && !bt.trainer && bt.phase == FR_CHOOSE_ACTION && !b->switched && me->hp > 0 && foe->hp > 0 && outmatched) {
         FRState s;
         frState(fr, &s);
-        b->switchTo = bench(fr, &s, &bt, !attackPP, b->cap); /* nothing to hit with (a Metapod being raised): whoever's best */
+        b->switchTo = bench(fr, &s, &bt, !attackPP, b->cap, stay ? ceil(foe->hp / fmax(bestScore, 0.1)) : 0); /* nothing to hit with (a
+                                       Metapod being raised): whoever's best */
         b->switched = b->switchTo >= 0;
         if (b->switchTo >= 0) b->switchSpecies = s.party[b->switchTo].speciesId, b->switchLevel = s.party[b->switchTo].level;
     }
@@ -872,11 +920,38 @@ static int sell(Bot *b, FR *fr, const FRShop *sh) {
     return press(b, 0, 0, 4, "wait");
 }
 
+/* The League's stock, from the Plateau's Mart before the Elite Four: inside there's no Mart and no Center till the Champion's
+   beaten, and a loss is a new game. Every lost League went in with four Max Potions and two or three Revives, and ₽130,000
+   to ₽250,000 unspent. A tier at a time, so money that's short goes on some of each: Revives, healing items (Hyper Potion
+   and up: a Full Restore while the money's there for those still wanted, else a Max Potion), Full Heals. */
+static const struct { const char *item; int count; } LEAGUE_STOCK[6] = { /* (NULL: healing items) */
+    {"REVIVE", 5}, {NULL, 12}, {"FULL HEAL", 3}, {NULL, 20}, {"REVIVE", 10}, {"FULL HEAL", 5}};
+static int leagueKeep(FR *fr) { return frFlag(fr, 0x82C) ? 10000 : 3000; } /* (after the Hall of Fame, balls for what's left) */
+static int leagueHas(FR *fr, const char *item) {
+    if (!item) return frItemCount(fr, frItemId(fr, "HYPER POTION")) + frItemCount(fr, frItemId(fr, "MAX POTION")) + frItemCount(fr, frItemId(fr, "FULL RESTORE"));
+    if (!strcmp(item, "REVIVE")) return frItemCount(fr, frItemId(fr, "REVIVE")) + frItemCount(fr, frItemId(fr, "MAX REVIVE"));
+    return frItemCount(fr, frItemId(fr, item));
+}
+/* The first tier that's short and the money buys one of: the item, and how many (want); 0 if none. */
+static int leagueNeed(FR *fr, int *want) {
+    for (int t = 0; t < 6; t++) {
+        int have = leagueHas(fr, LEAGUE_STOCK[t].item), item = frItemId(fr, LEAGUE_STOCK[t].item ? LEAGUE_STOCK[t].item : "FULL RESTORE");
+        if (have >= LEAGUE_STOCK[t].count) continue;
+        if (!LEAGUE_STOCK[t].item && frMoney(fr) - leagueKeep(fr) < frItemPrice(fr, item) * (LEAGUE_STOCK[t].count - have)) item = frItemId(fr, "MAX POTION");
+        if (frMoney(fr) - leagueKeep(fr) < frItemPrice(fr, item) || !bagRoom(fr, item)) continue;
+        *want = LEAGUE_STOCK[t].count - have;
+        return item;
+    }
+    return 0;
+}
+
 /* At a Poké Mart's counter: BUY, balls (the best kind it sells that the money buys ten of, else the cheapest), as many
    as wanted, YES, and out again, by what's on screen. A press the game wasn't ready for (the list fades in) just gets
-   made again. A says YES and reads on; B only leaves. Valuables are sold first, when they're to be (see sell). */
+   made again. A says YES and reads on; B only leaves. Valuables are sold first, when they're to be (see sell). On a trip
+   for the League's stock (leagueStock), that first. */
 static int shop(Bot *b, FR *fr, const FRShop *sh) {
     b->activity = BOT_SHOP;
+    if (b->leagueStock && (sh->phase == FR_SHOP_MENU || sh->phase == FR_SHOP_LIST)) b->leagueShopAt = frFrames(fr), b->leagueTalks = 0;
     if (sh->phase >= FR_SHOP_SELL) return sell(b, fr, sh);
     if (b->sellNow && (sh->phase == FR_SHOP_MENU || sh->phase == FR_SHOP_NONE)) { /* (none left to sell: on to buying) */
         int pressed = sell(b, fr, sh); /* between the menu and the bag: A for the clerk's words, nothing while the screen changes */
@@ -896,6 +971,10 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     bool cureShort = false; /* before the first badge, two Antidotes before more balls too (Weedle's poison) */
     for (int i = 0; i < sh->itemCount && !frFlag(fr, 0x820); i++)
         cureShort |= sh->items[i] == frItemId(fr, "ANTIDOTE") && frItemCount(fr, sh->items[i]) < 2 && frMoney(fr) - shopReserve(fr) >= frItemPrice(fr, sh->items[i]);
+    int stock = 0, stockWant = 0;
+    if (b->leagueStock && !item && (stock = leagueNeed(fr, &stockWant)))
+        for (int i = 0; i < sh->itemCount; i++)
+            if (sh->items[i] == stock) row = i, item = stock, want = stockWant, keep = leagueKeep(fr);
     if (item) {}
     else if (balls < ballsFor && row >= 0 && ((heals >= 3 && !cureShort) || !balls)) /* (healing items first when short: run 2's
                                        ¥3000 went on ten balls and a Potion, and Weedle's poison did the rest) */
@@ -904,7 +983,7 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
                                        ₽28, and a Safari Zone trip was out of reach for good */
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
         row = -1, keep = shopReserve(fr);
-        for (int k = 3; k >= 0 && !item; k--)
+        for (int k = HEAL_KINDS - 1; k >= 0 && !item; k--)
             for (int i = 0; i < sh->itemCount; i++)
                 if (sh->items[i] == frItemId(fr, HEALS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
         want = (frFlag(fr, 0x820) ? b->healFor : 4) - heals; /* (before the first badge four, and then Antidotes: the money's short) */
@@ -1797,18 +1876,51 @@ static int teach(Bot *b, FR *fr, const FRState *s, const char *item, const char 
 
 /* Healing from the bag rather than walking back to a Pokémon Center: when none is within 2 doors, or there's no leaving
    (Victory Road, the League). A fainted one gets a Revive; then whoever's worst off of those standing (under `at`
-   percent) gets the smallest item that makes up what they're missing. */
+   percent) gets the smallest item that makes up what they're missing. In the League, between its rooms, all of it: every
+   one fainted revived, every status cured (they carry into the next room: run 5 took Mr. Mime to the Champion asleep and
+   Lapras and Exeggutor paralyzed, Awakenings and Parlyz Heals in the bag), whoever's under `at` healed even with one down
+   and no Revive, or more hurt than items (run 2's Alakazam faced the Champion at 16% that way), and spent moves topped up
+   with an Elixir. */
 static bool poisoned(const FRMon *m) { return m->status & 0x88; } /* poison, or bad poison */
+
+/* The bag's cure for a status (as FRMon has it): the item for that one, else a Full Heal, else a Full Restore; 0 if none. */
+static int cureFor(FR *fr, uint32_t status) {
+    static const struct { const char *item; uint32_t cures; } CURES[7] = {{"AWAKENING", 7}, {"ANTIDOTE", 0x88}, {"BURN HEAL", 0x10}, {"ICE HEAL", 0x20},
+                                                                          {"PARLYZ HEAL", 0x40}, {"FULL HEAL", 0xFF}, {"FULL RESTORE", 0xFF}};
+    for (int k = 0; k < 7; k++)
+        if (status & CURES[k].cures && frHasItem(fr, frItemId(fr, CURES[k].item))) return frItemId(fr, CURES[k].item);
+    return 0;
+}
+
+/* Its strongest move (by teamWorth) down to half its PP or less: an Elixir's worth (10 more to each). */
+static bool ppLow(FR *fr, const FRMon *m) {
+    int best = -1;
+    double most = 0;
+    for (int k = 0; k < 4; k++) {
+        double w = m->moves[k] ? teamWorth(fr, m->speciesId, m->moves[k]) : 0;
+        if (w > most) most = w, best = k;
+    }
+    FRMove mv;
+    return best >= 0 && frMoveInfo(fr, m->moves[best], &mv) && m->pp[best] * 2 <= mv.pp;
+}
+
+/* Between the League's rooms, whoever's under this percent gets healed: near full while the bag's deep (healing there costs
+   no turn; in a battle each item gives them a free hit). */
+static int leagueHealAt(FR *fr) {
+    int heals = healsHeld(fr);
+    return heals >= 12 ? 90 : heals >= 6 ? 75 : 60;
+}
 
 static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, int at) {
     const char *label = frMapLabel(fr, here >> 8, here & 255);
     WorldRoute near;
     bool stuckHere = strstr(label, "VictoryRoad") || strstr(label, "PokemonLeague") || strstr(label, "IndigoPlateau");
+    bool league = !strncmp(label, "PokemonLeague_", 14); /* (all of it: see above) */
     int revive = frHasItem(fr, frItemId(fr, "REVIVE")) ? frItemId(fr, "REVIVE") : frHasItem(fr, frItemId(fr, "MAX REVIVE")) ? frItemId(fr, "MAX REVIVE") : 0;
     int cure = frHasItem(fr, frItemId(fr, "ANTIDOTE")) ? frItemId(fr, "ANTIDOTE") : frHasItem(fr, frItemId(fr, "FULL HEAL")) ? frItemId(fr, "FULL HEAL") : 0;
     bool sick = false; /* poisoned: the bag even with a Center near (it can faint on the way) */
     for (int i = 0; i < s->partyCount; i++) sick |= s->party[i].hp > 0 && poisoned(&s->party[i]);
-    if ((!healsHeld(fr) && !revive && !cure) || (!stuckHere && !sick && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near)))
+    if ((!healsHeld(fr) && !revive && !cure && !league) || (!stuckHere && !sick && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near)))
         return false;
     for (int i = 0; cure && i < s->partyCount; i++) /* poisoned: it loses HP as it walks, and can faint of it (run 2's Squirtles,
                                                       60 games running, walking to Viridian's Center after a Weedle) */
@@ -1821,7 +1933,14 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
             b->healing = true, b->healItem = revive, b->healTarget = i, b->healFrom = 0;
             return true;
         }
-    int target = -1, needy = 0, held = 0, down = 0;
+    for (int i = 0; league && i < s->partyCount; i++) { /* any status, with whatever cures it */
+        int item = s->party[i].hp > 0 && s->party[i].status ? cureFor(fr, s->party[i].status) : 0;
+        if (item) {
+            b->healing = b->healCure = true, b->healItem = item, b->healTarget = i, b->healFrom = s->party[i].hp;
+            return true;
+        }
+    }
+    int target = -1, needy = 0, held = 0, down = 0, item = 0;
     for (int i = 0; i < s->partyCount; i++) {
         down += s->party[i].speciesId && s->party[i].hp == 0;
         if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * at) {
@@ -1829,26 +1948,36 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
             if (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp) target = i;
         }
     }
-    for (int k = 0; k < 4; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
+    for (int k = 0; k < HEAL_KINDS; k++) held += frItemCount(fr, frItemId(fr, HEALS[k]));
     /* The bag only if it'll do: one fainted with no Revive, or more hurt than there are items, and it's off to a Center
-       anyway after (a Potion on Caterpie, then the Center for Metapod), so straight there, items kept. */
-    if (target < 0 || down || held < needy) return false;
-    int missing = s->party[target].maxHp - s->party[target].hp, item = 0;
-    for (int k = 0; k < 4 && !item; k++)
-        if (frHasItem(fr, frItemId(fr, HEALS[k])) && HEALS_HP[k] >= missing) item = frItemId(fr, HEALS[k]);
-    for (int k = 3; k >= 0 && !item; k--) /* none makes it all up: the strongest there is */
-        if (frHasItem(fr, frItemId(fr, HEALS[k]))) item = frItemId(fr, HEALS[k]);
-    if (!item) return false; /* (only a Revive, and no one's fainted) */
-    b->healing = true, b->healItem = item, b->healTarget = target, b->healFrom = s->party[target].hp;
-    return true;
+       anyway after (a Potion on Caterpie, then the Center for Metapod), so straight there, items kept. In the League there's
+       no Center to go to: whatever there is. */
+    if (target >= 0 && (league || (!down && held >= needy))) {
+        int missing = s->party[target].maxHp - s->party[target].hp;
+        for (int k = 0; k < HEAL_KINDS && !item; k++)
+            if (frHasItem(fr, frItemId(fr, HEALS[k])) && HEALS_HP[k] >= missing) item = frItemId(fr, HEALS[k]);
+        for (int k = HEAL_KINDS - 1; k >= 0 && !item; k--) /* none makes it all up: the strongest there is */
+            if (frHasItem(fr, frItemId(fr, HEALS[k]))) item = frItemId(fr, HEALS[k]);
+    }
+    if (item) {
+        b->healing = true, b->healItem = item, b->healTarget = target, b->healFrom = s->party[target].hp;
+        return true;
+    }
+    int elixir = frHasItem(fr, frItemId(fr, "MAX ELIXIR")) ? frItemId(fr, "MAX ELIXIR") : frHasItem(fr, frItemId(fr, "ELIXIR")) ? frItemId(fr, "ELIXIR") : 0;
+    for (int i = 0; league && elixir && i < s->partyCount; i++) /* (run 2's Alakazam was down to Psybeam against Lance, two Elixirs kept) */
+        if (s->party[i].hp > 0 && ppLow(fr, &s->party[i])) {
+            b->healing = b->healPP = true, b->healItem = elixir, b->healTarget = i, b->healFrom = frItemCount(fr, elixir);
+            return true;
+        }
+    return false; /* (only a Revive, and no one's fainted) */
 }
 
 /* START, BAG, the Items pocket, the item, USE, the Pokémon; once its HP's up, B back out of it all. */
 static int healMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     bool none = b->healTarget < 0; /* an item used on no one (a Repel): done once there's one fewer */
-    bool done = none ? frItemCount(fr, b->healItem) < b->healFrom
+    bool done = none || b->healPP ? frItemCount(fr, b->healItem) < b->healFrom /* (an Elixir: one fewer) */
               : b->stoneFrom ? b->healTarget >= s->partyCount || s->party[b->healTarget].speciesId != b->stoneFrom || !frHasItem(fr, b->healItem)
-              : b->healCure ? b->healTarget >= s->partyCount || !poisoned(&s->party[b->healTarget]) || !frHasItem(fr, b->healItem)
+              : b->healCure ? b->healTarget >= s->partyCount || !s->party[b->healTarget].status || !frHasItem(fr, b->healItem)
               : b->healTarget >= s->partyCount || s->party[b->healTarget].hp > b->healFrom || !frHasItem(fr, b->healItem);
     if (done) b->stoneFrom = 0, b->stoneAt = -100000; /* (a stone: work out the next; healCure stays till the menus are closed) */
     char name[16];
@@ -2481,6 +2610,25 @@ static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, in
     return !*failing && *low < 0;
 }
 
+/* The League the first time: everyone at least the level (team.h's teamFloor) at which the plan beats each of the Elite Four
+   and the Champion, healed, with no one down, each fight with LEAGUE_BAG Full Restores of the stock it goes in with (see
+   leagueNeed; fewer if the bag and the money won't run to them); up to the Champion's strongest + LEAGUE_ABOVE. It was the
+   plan against Lorelei alone and the lead at 64: run 2 went in with five of its six at 60 and lost to Lance (this has them
+   at 66). The team comes up together, the lowest first. Worked out again as levels change (planFighter). At most
+   LEAGUE_PREP game hours of it once the League's next with everything else done (leagueFrom), then in with the bag: a
+   level at 60 takes Victory Road about a quarter of an hour, and a weak team could have wanted 30. */
+enum { LEAGUE_ABOVE = 5, LEAGUE_BAG = 3, LEAGUE_PREP = 3 };
+static int leagueFloor(const Bot *b, FR *fr, const FRState *s) {
+    int trainers[5], tough[5], count = 0;
+    for (int k = 0; k < STORY_COUNT && count < 4; k++)
+        if (STORY[k].kind == STEP_GYM && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14))
+            trainers[count] = leagueTrainer(fr, k), tough[count] = lostTo(b, trainers[count], NULL), count++;
+    trainers[count] = championTrainer(b, fr), tough[count] = lostTo(b, trainers[count], NULL), count++;
+    int money = frMoney(fr) - leagueKeep(fr), heals = leagueHas(fr, NULL) + (money > 0 ? money / 3000 : 0), bag[LEAGUE_BAG];
+    for (int k = 0; k < LEAGUE_BAG; k++) bag[k] = 1999;
+    return teamFloor(fr, s, trainers, tough, count, trainerTop(fr, trainers[count - 1]) + LEAGUE_ABOVE, 0, bag, heals / count < LEAGUE_BAG ? heals / count : LEAGUE_BAG);
+}
+
 static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     bool there = b->pick.found && b->pick.partySlot >= 0 && b->pick.partySlot < s->partyCount && s->party[b->pick.partySlot].level >= b->pick.need;
     uint32_t party = s->partyCount; /* who's in it, in any order: putting the pick first isn't a change (run 5 put Fearow first for
@@ -2515,6 +2663,17 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
     if (!strncmp(frMapLabel(fr, s->mapGroup, s->mapNum), "PokemonLeague_", 14)) { /* in the League there's no training: it fights
                             with what it has (run 4 waited in Lance's room to raise Alakazam), and a loss is a lesson */
         memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1;
+        return;
+    }
+    if (STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) { /* the League, the first time: see leagueFloor */
+        bool late = b->leagueFrom && frFrames(fr) - b->leagueFrom > LEAGUE_PREP * 216000L;
+        int floor = late ? 0 : leagueFloor(b, fr, s), low = -1;
+        for (int i = 0; i < s->partyCount; i++)
+            if (s->party[i].speciesId && s->party[i].level < floor && (low < 0 || s->party[i].level < s->party[low].level)) low = i;
+        const FRMon *m = &s->party[low >= 0 ? low : 0]; /* (no one under it: ready, the lead at its level) */
+        b->pick = (TeamPick){true, low >= 0 ? low : 0, 0, 0, m->speciesId, m->level, low >= 0 ? floor : m->level, 0, "", low >= 0};
+        memcpy(b->pick.name, m->species, sizeof b->pick.name);
+        b->pickAt = frFrames(fr), b->pickGym = step, b->pickParty = (int)party;
         return;
     }
     teamTrainee(fr, s, leader, b->cap, tough, &b->pick);
@@ -3277,6 +3436,7 @@ static int decide(Bot *b, FR *fr) {
         snprintf(b->goal, sizeof b->goal, heal ? "Get a healing item out of the bag" : "Get a Poké Ball out of the bag");
         if (pocket != want) return press(b, pocket < want ? FR_RIGHT : FR_LEFT, 4, 12, pocket < want ? "right" : "left");
         if (index != slot) return press(b, index < slot ? FR_DOWN : FR_UP, 4, 8, index < slot ? "down" : "up");
+        if (heal) b->itemTries = b->itemKey == b->planKey ? b->itemTries + 1 : 1, b->itemKey = b->planKey; /* (see battle) */
         return press(b, FR_A, 4, 16, "A");
     }
     /* flying: there (on the town's map, free to walk) ends it; half a minute without, it's given up */
@@ -3367,7 +3527,7 @@ static int decide(Bot *b, FR *fr) {
             next = planFromHere(b, fr, &s, &bt, -1, bt.foeSlot, TEAM_FREE, -1, 0, &plan);
             if (next >= 0 && s.party[next].hp <= 0) next = -1;
         }
-        if (next < 0) next = bench(fr, &s, &bt, true, 101);
+        if (next < 0) next = bench(fr, &s, &bt, true, 101, 0);
         for (int i = 1; i < s.partyCount && next < 0; i++)
             if (s.party[i].hp > 0) next = i;
         if (next <= 0) return press(b, FR_B, 4, 12, "B");
@@ -3583,7 +3743,7 @@ static int decide(Bot *b, FR *fr) {
         b->waiting = false; /* (set again only while walking up to a trainer that walks a loop) */
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
-        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
+        b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->healPP = b->opening = b->swapping = b->leagueStock = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
         bool oneOff = atOneOff(b, fr, &s); /* at a one-off battle with the way open: its errand, nothing else here (see atOneOff) */
         if (stage == BOT_PLAY && b->mission == BOT_PLAY && !oneOff && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 &&
             strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && frFrames(fr) - b->healShopAt > 30 * 3600 &&
@@ -4008,6 +4168,15 @@ static int decide(Bot *b, FR *fr) {
                 what = text;
                 because(b, "%s can learn %s", b->pick.name, STORY[step].move);
             } else if (STORY[step].kind == STEP_GO) { /* there, and wait for it; or onto its trigger tiles (below) */
+                if (STORY[step].flag == 0x82C && !strncmp(label, "PokemonLeague_", 14) && here != destination) { /* Lance's room: the
+                                       Champion's battle starts on walking in, so the bag first, as before each of the Elite Four,
+                                       and the plan's opener first (it went in as Lance left it: run 5's Lapras at 8 HP) */
+                    if (fieldHeal(b, fr, &s, here, s.x, s.y, leagueHealAt(fr))) {
+                        because(b, "No leaving the League: the bag before the Champion");
+                        return press(b, FR_START, 4, 12, "START");
+                    }
+                    if (open(b, fr, &s, championTrainer(b, fr), "the Champion")) return press(b, FR_START, 4, 12, "START");
+                }
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
                 what = text;
                 because(b, STORY[step].targets[0] ? "Its scene starts on stepping there" : STORY[step].flag == 0x82C ? "Everything's done: on to the last battle"
@@ -4093,10 +4262,12 @@ static int decide(Bot *b, FR *fr) {
                    the level the hardest still ahead (up to the Champion) asks; inside, none, and healing's from the bag. */
                 bool league = STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14);
                 bool inLeague = league && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14);
-                for (int k = step; league && !inLeague && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
+                if (league && !inLeague && !b->leagueFrom) b->leagueFrom = frFrames(fr) | 1; /* (see LEAGUE_PREP) */
+                for (int k = step; league && !inLeague && !p->found && k < STORY_COUNT && STORY[k].map && !strncmp(STORY[k].map, "PokemonLeague_", 14); k++)
                     if (STORY[k].levels[b->starter] > b->trainTo) b->trainTo = STORY[k].levels[b->starter];
 
                 bool uniqueFetch = false;
+                int stockWant = 0;
                 static _Thread_local char uniqueText[80];
                 b->wantUnique = false;
                 int weakest, unique = league && !inLeague && !frFlag(fr, 0x82C) ? uniqueCount(b, fr, &s, &weakest) : 3; /* (not for a rematch) */
@@ -4121,12 +4292,11 @@ static int decide(Bot *b, FR *fr) {
                         because(b, "The League wants 3 families no other run won with or carries: catching new ones (%d so far)", unique);
                     }
                 }
-                if (inLeague) {
+                if (inLeague) { /* the whole team fights each of them: everyone back up, cured, and near full while the bag's deep
+                                   (healing here costs no turn; in there, each item gives them a free hit) */
                     b->trainTo = 0;
-                    bool worn = false; /* the whole team fights each of them: everyone back up, and over 60% */
-                    for (int i = 0; i < s.partyCount; i++) worn |= s.party[i].speciesId && s.party[i].hp * 100 < s.party[i].maxHp * 60;
-                    if (worn && fieldHeal(b, fr, &s, here, s.x, s.y, 60)) {
-                        because(b, "No leaving the League: a healing item from the bag before %s", leader);
+                    if (fieldHeal(b, fr, &s, here, s.x, s.y, leagueHealAt(fr))) {
+                        because(b, "No leaving the League: the bag before %s", leader);
                         return press(b, FR_START, 4, 12, "START");
                     }
                 }
@@ -4152,11 +4322,18 @@ static int decide(Bot *b, FR *fr) {
                     else because(b, "%s is down to %d%% HP", lead->species, leadHp);
                 } else if (p->found && p->partySlot >= 0 ? training(b, &s) : lead->level < b->trainTo && !b->rush) {
                     hunt = train = true, depth = 4;
-                    if (p->found) because(b, "%s at Lv %d would get the team ready for %s", lead->species, b->trainTo, leader);
+                    if (p->found) whyTrain(b, p->name, p->need, leader, "");
                     else because(b, "Everything in reach is done; Lv %d before %s", b->trainTo, STORY[step].name);
                 } else if (hp < maxHp && !inLeague) {
                     kindOf = "_PokemonCenter_1F", person = "_EventScript_Nurse", what = "Heal up to full before the gym";
                     because(b, "There's no running from a gym battle");
+                } else if (league && !inLeague && leagueNeed(fr, &stockWant) && frFrames(fr) - b->leagueShopAt > 10 * 3600 && b->leagueTalks < 4 &&
+                           !strncmp(label, "IndigoPlateau", 13)) {
+                    kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->leagueStock = true, depth = 4; /* (the Plateau's: see
+                                       leagueNeed; once its menu's been up, then in with what it has; four words with no menu, given up:
+                                       a test run, fresh from the nurse beside the clerk, talked once and went in with an empty bag) */
+                    what = "Stock up for the League";
+                    because(b, "No Mart or Center inside, and a loss is a new game: Revives, healing items, Full Heals (₽%d)", frMoney(fr));
                 } else if (!sceneFirst(b, fr, storyTrainer(fr, step)) && open(b, fr, &s, storyTrainer(fr, step), leader)) {
                     return press(b, FR_START, 4, 12, "START");
                 } else {
@@ -4753,6 +4930,7 @@ static int decide(Bot *b, FR *fr) {
                 b->shopFor = b->wantBalls || held < 5 ? held + (count < 10 ? count : 10) : held;
                 if (b->stockUp > b->shopFor) b->shopFor = b->stockUp;
                 b->healFor = 10, b->healShopAt = frFrames(fr);
+                b->leagueTalks += b->leagueStock; /* (the stock's done once the clerk's menu is up: see shop) */
                 b->stockUp = 0;
             }
             if (!s.partyCount) b->justPicked = true;

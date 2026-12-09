@@ -209,7 +209,7 @@ typedef struct { int hp, attack, defense, speed, spAttack, spDefense, types[2], 
 bool frSpeciesInfo(FR *fr, int species, FRSpecies *out);
 enum { FR_WATER_ABSORB = 11, FR_VOLT_ABSORB = 10, FR_FLASH_FIRE = 18, FR_WONDER_GUARD = 25, FR_LEVITATE = 26, FR_THICK_FAT = 47 }; /* abilities */
 int frWeight(FR *fr, int species); /* the Pokédex's, in tenths of a kilogram (Low Kick hits heavier ones harder) */
-typedef struct { int effect, power, type, accuracy, pp; char name[13]; } FRMove;
+typedef struct { int effect, power, type, accuracy, pp; char name[13]; int priority; } FRMove; /* priority: Quick Attack, ExtremeSpeed +1 */
 bool frMoveInfo(FR *fr, int move, FRMove *out);
 int frLearnset(FR *fr, int species, int moves[], int levels[], int max); /* what leveling up teaches it, in order */
 int frEvolution(FR *fr, int species, int *into);   /* the level it evolves at by leveling up (into what), 0 if it doesn't */
