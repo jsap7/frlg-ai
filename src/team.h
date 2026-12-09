@@ -64,6 +64,13 @@ int teamFloor(FR *fr, const FRState *s, const int *trainers, const int *tough, i
 int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int level); /* of what we have, who'd beat that one of
                                                     the trainer's (by species) one on one, raised to `level` (0: as they are),
                                                     best; -1 if no one */
+/* What catching one would add for the fights ahead: each of `cands` (one met wild, as FRMon: species, level, moves) with the
+   party, healed, everyone under `level` raised to it as the bot would (it too), against each of `trainers` (up to 4): the
+   best of it in a free slot or in place of each of the party, less the party alone, summed over the trainers (gain[i]).
+   The scale: a loss, 10 for each of theirs it takes down (by HP); a win, 100, +10 for HP to spare (the least an answer
+   kept), -10 for each of ours down, +10 if it still wins with no one down when luck goes against it (as readiness has
+   it). Returns the party's own. */
+double teamCatchGain(FR *fr, const FRState *s, const FRMon *cands, int count, const int *trainers, int trainerCount, int level, double *gain);
 
 /* The six to take on: of what we have (the party, then the PC's boxes, as FRMon: species, level, moves), those that make
    the strongest team against the trainers ahead (the next gym's leader, the rivals on the road there, or the Elite Four

@@ -1003,3 +1003,50 @@ int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int c
     }
     return best;
 }
+
+/* A team plan's strength on one scale (teamCatchGain): a loss, 10 for each of theirs it takes down (by HP); a win, 100,
+   and 10 more for HP to spare (the least an answer kept), 10 less for each of ours down, and 10 more if it still wins
+   with no one down when luck goes against it (as readyAt has it: the near-certain win a fight that can't be lost wants). */
+static double strength(FR *fr, const FRBattler *ours, int n, const FRBattler *theirs, int m, int trainer) {
+    TeamPlan plan, rough;
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, &plan);
+    if (!plan.win) return 10 * plan.score;
+    double s = 100 + 10 * fmin(1, plan.margin) - 10 * plan.fainted;
+    rollTheirs = ROUGH_THEIRS, rollOurs = ROUGH_OURS;
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, &rough);
+    rollTheirs = 1.1, rollOurs = 1;
+    return s + (rough.win && !rough.fainted ? 10 : 0);
+}
+
+double teamCatchGain(FR *fr, const FRState *s, const FRMon *cands, int count, const int *trainers, int trainerCount, int level, double *gain) {
+    FRBattler theirs[4][6], party[6], six[6];
+    int m[4], slots[6], n;
+    trainerCount = trainerCount < 4 ? trainerCount : 4;
+    for (int t = 0; t < trainerCount; t++) {
+        FRTrainerMon team[6];
+        m[t] = trainers[t] > 0 ? frTrainerTeam(fr, trainers[t], team) : 0;
+        for (int j = 0; j < m[t]; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[t][j]);
+    }
+    healedParty(fr, s, -1, level, party, slots, &n);
+    double base = 0;
+    for (int t = 0; t < trainerCount; t++)
+        if (m[t] && n) base += strength(fr, party, n, theirs[t], m[t], trainers[t]);
+    for (int c = 0; c < count; c++) {
+        FRBattler one;
+        int moves[4], at = level > cands[c].level ? level : cands[c].level;
+        memcpy(moves, cands[c].moves, sizeof moves);
+        build(fr, teamGrow(fr, cands[c].speciesId, cands[c].level, moves, at), at, 15, moves, &one);
+        double best = -1e9;
+        for (int out = n < 6 ? -1 : 0; out < n; out++) { /* in a free slot (-1), or for each of the party */
+            memcpy(six, party, sizeof six);
+            int k = out >= 0 ? n : n + 1;
+            six[out >= 0 ? out : n] = one;
+            double sum = 0;
+            for (int t = 0; t < trainerCount; t++)
+                if (m[t]) sum += strength(fr, six, k, theirs[t], m[t], trainers[t]);
+            best = fmax(best, sum);
+        }
+        gain[c] = best - base;
+    }
+    return base;
+}

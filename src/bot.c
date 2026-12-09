@@ -623,7 +623,8 @@ static int battle(Bot *b, FR *fr) {
                         turn it's going to run after. Rocks never pay. */
         FRSpecies sp;
         frSpeciesInfo(fr, foeSpecies, &sp);
-        bool want = foeSpecies && !frOwned(fr, frNational(fr, foeSpecies));
+        bool want = foeSpecies && !frOwned(fr, frNational(fr, foeSpecies)) && (frFlag(fr, 0x82C) || dexWanted(dexNow(fr), frNational(fr, foeSpecies)));
+        /* (before the Hall of Fame, only what the plan wants: the team's) */
         int choice = !want ? 3 : !bt.fleeing && sp.catchRate <= 76 && bt.eating <= 1 ? 1 : 0;
         static const char *names[4] = {"BALL", "BAIT", "ROCK", "RUN"};
         b->activity = want ? BOT_CATCHING : BOT_BATTLE;
@@ -642,7 +643,8 @@ static int battle(Bot *b, FR *fr) {
     /* With the scope, the only ghost battle left is Pokémon Tower's Marowak: it dodges every ball, so it's fought. */
     /* Not one the fleet has already, before the Hall of Fame (it comes by trade after), unless the plan wants it (the team) */
     int national = frNational(fr, foeSpecies);
-    bool fleetHas = !frFlag(fr, 0x82C) && dexFleetHas(national) && !dexWanted(dexNow(fr), national);
+    bool fleetHas = !frFlag(fr, 0x82C) && !dexWanted(dexNow(fr), national); /* (before the Hall of Fame, none the plan doesn't
+                                       want: it wants only what helps the team, see storyCatch; nothing for the Pokédex) */
     /* In Victory Road before the Plateau's been reached, none but a shiny is caught: weakening Onix and Geodude wore the lead
        down till it walked back to Viridian to heal, which sets the boulders back, and again (FireRed, from run 2's team, with
        Potions); they're a walk from the Plateau after (see boulderPuzzle) */
@@ -2537,22 +2539,101 @@ static int roadLead(const FRState *s) {
     return low;
 }
 
-/* What the team wants that the Pokédex lacks (dex.h's `team`, so caught now, rare or not): for each Pokémon of the
-   trainers ahead that nothing we have (party and PC) answers one on one at the fight's level (fightLevel; teamAnswer), the
-   likeliest met of what's wild somewhere open now, at or under it, that would. Worked out again when the badges, the party, the PC or
-   the Pokédex change. */
+/* The story's catching (the user's rule: before the Hall of Fame, only what makes the team stronger for the fights ahead,
+   never what another run has): of the wild ones open now (wild, odds: likeliest first, with the moves they'd know), not in
+   the Pokédex, not another run's, not of a family we hold, the one that adds most to the party against the trainers ahead
+   (team.h's teamCatchGain: the next gym's leader, the rivals on the road to it and the gym after, and one waiting by the
+   road; everyone raised to their top level), by at
+   least STORY_GAIN. A rare one counts for less (a long hunt): of those within 3/4 of the best, the likeliest met. One at a
+   time: once it's caught the party's weighed again with it. One hunted for STORY_HUNT frames all told and not caught is
+   let go till the next gym. Worked out again when the party's species, the wild ones open, the fleet's or the gym change
+   (not every level: they're weighed at the trainers' top level). Returns its national number, 0 for none. */
+enum { STORY_GAIN = 5, STORY_HUNT = 20 * 3600, STORY_CANDIDATES = 10 };
+static _Thread_local struct {
+    FR *fr;
+    uint32_t key;
+    int want, gym, hunted, dropped[16], dropCount;
+    long at;
+    int count, species[STORY_CANDIDATES], odds[STORY_CANDIDATES]; /* the candidates (national), their best odds open now, */
+    double gain[STORY_CANDIDATES];                                 /* and what each adds (teamCatchGain) */
+} story;
+
+/* As the team's wants are looked at (every 2 seconds): the frames since then spent hunting count against the want. */
+static void storyHunting(Bot *b, FR *fr) {
+    long now = frFrames(fr);
+    if (story.fr == fr && story.want > 0 && now > story.at && now - story.at < 600 && (b->activity == BOT_HUNT || b->activity == BOT_CATCHING))
+        story.hunted += (int)(now - story.at);
+    story.at = now;
+    if (story.want > 0 && story.hunted > STORY_HUNT && story.dropCount < 16) /* (too long: let go) */
+        story.dropped[story.dropCount++] = story.want, story.want = 0, story.hunted = 0, story.key = 0;
+}
+
+static int storyCatch(FR *fr, const FRState *s, const FRMon *have, int haveCount, const FRMon *wild, const int *odds, int w, int gym,
+                      const int *trainers, int ahead) {
+    if (story.fr != fr || story.gym != gym) story.fr = fr, story.gym = gym, story.want = 0, story.hunted = 0, story.dropCount = 0, story.key = 0;
+    uint32_t key = (uint32_t)gym * 2654435761u + (uint32_t)s->partyCount;
+    for (int i = 0; i < s->partyCount; i++) key = key * 31 + s->party[i].speciesId;
+    for (int i = 0; i < w; i++) key = key * 31 + (uint32_t)wild[i].speciesId * 2 + dexFleetHas(wild[i].speciesId);
+    for (int k = 0; k < ahead; k++) key = key * 31 + (uint32_t)trainers[k];
+    key = key * 31 + (uint32_t)story.dropCount + 1;
+    if (key != story.key) { /* the candidates and what each adds, weighed again */
+        int level = 0, held[426], heldCount = 0;
+        story.key = key, story.count = 0;
+        for (int k = 0; k < ahead; k++) {
+            int species[6], levels[6];
+            for (int j = 0, m = frTrainerParty(fr, trainers[k], species, levels); j < m; j++) level = levels[j] > level ? levels[j] : level;
+        }
+        for (int i = 0; i < haveCount && heldCount < 426; i++) held[heldCount++] = dexFamily(fr, frNational(fr, have[i].speciesId));
+        FRMon cands[STORY_CANDIDATES];
+        for (int i = 0; i < w && story.count < STORY_CANDIDATES; i++) { /* (wild's species are national numbers: Kanto's are the game's own) */
+            int sp = wild[i].speciesId, fam = dexFamily(fr, sp);
+            bool skip = dexFleetHas(sp) || frOwned(fr, sp);
+            for (int k = 0; k < heldCount && !skip; k++) skip = held[k] == fam;
+            for (int k = 0; k < story.dropCount && !skip; k++) skip = story.dropped[k] == sp;
+            if (!skip) cands[story.count] = wild[i], story.species[story.count] = sp, story.odds[story.count++] = odds[i];
+        }
+        memset(story.gain, 0, sizeof story.gain);
+        if (story.count && ahead && level) teamCatchGain(fr, s, cands, story.count, trainers, ahead, level, story.gain);
+    }
+    /* The pick, from where the bot is: of those within 3/4 of the best, one met here first (a Rattata on Route 4, not Route 1's
+       50% from the far side of Mt. Moon: run 2 wanted Pidgey there, with its rival waiting), else the likeliest anywhere */
+    FRWild here[16];
+    int n = frWild(fr, s->mapGroup, s->mapNum, FR_LAND, here, 16), pick = 0, most = -1;
+    double value[STORY_CANDIDATES], best = 0;
+    for (int i = 0; i < story.count; i++) {
+        value[i] = story.gain[i] * (story.odds[i] >= 10 ? 1 : 0.5 + story.odds[i] / 20.0);
+        if (story.gain[i] >= STORY_GAIN && value[i] > best) best = value[i];
+    }
+    for (int i = 0; i < story.count; i++) {
+        int near = 0;
+        for (int k = 0; k < n; k++) near += frNational(fr, here[k].species) == story.species[i] ? here[k].percent : 0;
+        int rank = near * 1000 + story.odds[i];
+        if (story.gain[i] >= STORY_GAIN && value[i] >= best * 0.75 && rank > most) most = rank, pick = story.species[i];
+    }
+    if (pick != story.want) story.want = pick, story.hunted = 0;
+    return pick;
+}
+
+/* What the team wants that the Pokédex lacks (dex.h's `team`, so caught now, rare or not): an HM's learner when no one we
+   have can learn it, and the story's catch (storyCatch). Worked out again when the badges, the party, the PC or the
+   Pokédex change. */
 static void teamWants(Bot *b, FR *fr, const FRState *s) {
     static _Thread_local struct { FR *fr; uint32_t key; long at; } seen;
     static _Thread_local FRStored stored[420];
     static _Thread_local FRMon have[426];
     if (seen.fr == fr && frFrames(fr) >= seen.at && frFrames(fr) - seen.at < 120) return; /* (looked at every 2 seconds) */
     seen.at = frFrames(fr);
-    int gym = nextGym(fr, s), count = frStored(fr, stored, 420), n = 0, cap = fightLevel(fr, s) ? fightLevel(fr, s) : 100;
-    uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym) * 131 + cap;
+    storyHunting(b, fr);
+    int gym = nextGym(fr, s), count = frStored(fr, stored, 420), n = 0;
+    uint32_t key = (uint32_t)(s->badges * 7919 + count * 31 + gym) * 131;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + (uint32_t)(s->party[i].speciesId * 128 + s->party[i].level);
     for (int i = 1; i <= DEX_KANTO; i++) key = key * 3 + frOwned(fr, i);
     static const char *HMS[4] = {"HM01", "HM02", "HM03", "HM04"}; /* Cut, Fly, Surf, Strength */
     for (int h = 0; h < 4; h++) key = key * 2 + frHasItem(fr, frItemId(fr, HMS[h]));
+    key = key * 31 + (uint32_t)story.dropCount; /* (a story catch let go: weighed again) */
+    key = key * 31 + (uint32_t)(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush) ? b->ambush : 0); /* (a rival waiting: see below) */
+    key = key * 31 + (uint32_t)(s->mapGroup << 8 | s->mapNum); /* (the story's catch is picked from where the bot is) */
+    for (int sp = 1; sp <= DEX_KANTO; sp++) key = key * 3 + dexFleetHas(sp); /* (another run caught one: not hunted now) */
     if (seen.fr == fr && seen.key == key) return;
     seen.fr = fr, seen.key = key;
     bool team[DEX_SPECIES] = {0};
@@ -2565,10 +2646,10 @@ static void teamWants(Bot *b, FR *fr, const FRState *s) {
         memcpy(m->moves, stored[i].moves, sizeof m->moves);
     }
     FRMon wild[DEX_KANTO];
-    int odds[DEX_KANTO], w = 0, at = cap < 100 ? cap : 0;
+    int odds[DEX_KANTO], w = 0;
     for (int sp = 1, level; sp <= DEX_KANTO; sp++) { /* the wild ones open, likeliest first */
         int p = frOwned(fr, sp) ? 0 : dexOpenWild(fr, sp, &level), i = w;
-        if (!p || level > cap) continue;
+        if (!p) continue; /* (any level: there's no cap) */
         for (; i > 0 && odds[i - 1] < p; i--) wild[i] = wild[i - 1], odds[i] = odds[i - 1];
         wild[i] = (FRMon){.speciesId = sp, .level = level}, odds[i] = p, w++;
         teamWildMoves(fr, sp, level, wild[i].moves);
@@ -2582,17 +2663,21 @@ static void teamWants(Bot *b, FR *fr, const FRState *s) {
         for (int i = 0; i < w && !can; i++) team[wild[i].speciesId] |= frCanLearnTM(fr, wild[i].speciesId, tm);
     }
     int trainers[4], ahead = trainersAhead(fr, gym, trainers);
-    for (int k = 0; k < ahead; k++) {
-        FRTrainerMon theirs[6];
-        for (int j = 0, m = frTrainerTeam(fr, trainers[k], theirs); j < m; j++) {
-            if (teamAnswer(fr, have, n, trainers[k], theirs[j].species, at) >= 0) continue;
-            for (int i = 0; i < w; i++)
-                if (teamAnswer(fr, &wild[i], 1, trainers[k], theirs[j].species, at) >= 0) {
-                    team[wild[i].speciesId] = true;
-                    break;
-                }
-        }
+    bool listed = b->ambush <= 0 || frTrainerBeaten(fr, b->ambush);
+    for (int k = 0; k < ahead && !listed; k++) listed = trainers[k] == b->ambush;
+    if (!listed) /* a rival waiting by the road with no walking away (run 1's Ivysaur, alone at Lv 23, met Cerulean's before
+                    Misty: trainersAhead has him for Lt. Surge) first */
+        memmove(trainers + 1, trainers, (ahead < 4 ? ahead : 3) * sizeof *trainers), trainers[0] = b->ambush, ahead = ahead < 4 ? ahead + 1 : 4;
+    int after = gym + 1, later[4];
+    while (after < STORY_COUNT && STORY[after].kind != STEP_GYM) after++;
+    for (int k = 1, m = after < STORY_COUNT ? trainersAhead(fr, after, later) : 0; k < m && ahead < 4; k++) { /* ...and those on the road
+                                       to the gym after it (they're met on the way as often as not), weighed ahead of time */
+        bool dup = false;
+        for (int j = 0; j < ahead; j++) dup |= trainers[j] == later[k];
+        if (!dup) trainers[ahead++] = later[k];
     }
+    int want = storyCatch(fr, s, have, n, wild, odds, w, gym, trainers, ahead);
+    if (want > 0 && want < DEX_SPECIES) team[want] = true;
     dexTeam(team);
 }
 
