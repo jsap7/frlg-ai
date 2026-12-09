@@ -1,4 +1,5 @@
-// party: prints a save's party, with HP, and the money. tools/bin/party file.state (LG=1 for LeafGreen; PC=1 the boxes too, BAG=1 the bag)
+// party: prints a save's party, with HP, and the money. tools/bin/party file.state (LG=1 for LeafGreen; PC=1 the boxes too, BAG=1 the bag,
+// OWNED=1 the Pokédex's caught by national number)
 #include "fr.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,12 @@ int main(int argc, char **argv) {
             char name[16];
             if (counts[i]) frItemName(fr, i, name), printf("  %s x%d (pocket %d)\n", name, counts[i], frItemPocket(fr, i));
         }
+    }
+    if (getenv("OWNED")) { /* OWNED=1: the Pokédex's caught, by national number (for play's FLEET=list) */
+        printf("owned");
+        for (int n = 1; n <= 386; n++)
+            if (frOwned(fr, n)) printf(" %d", n);
+        printf("\n");
     }
     FRMenu mu;
     bool menu = frMenu(fr, &mu);

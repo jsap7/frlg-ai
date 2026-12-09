@@ -1,6 +1,6 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party every
 // 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
-// where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. In place of in.state, "new": a new game from power-on as the
+// where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. POS=1: the map and tile with each goal. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything (FLEET="1 4 7": those). In place of in.state, "new": a new game from power-on as the
 // fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there.
 #include "bot.h"
 #include <stdio.h>
@@ -22,9 +22,16 @@ int main(int argc, char **argv) {
     if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS")); /* LESSONS=states/lessons.txt: what earlier games learned */
     for (int i = 0; getenv("STORY") && i < botStoryCount(); i++) /* STORY="Sevii · Bill sails home": as if the steps before were done */
         if (!strcmp(botStoryName(i), getenv("STORY"))) b.storyFrom = i;
-    if (getenv("FLEET")) { /* FLEET=all: as if other runs had every species (fleet-aware catching) */
+    if (getenv("FLEET")) { /* FLEET=all: as if other runs had every species (fleet-aware catching); FLEET="1 4 7 ...": just those
+                              (national numbers: what party's OWNED=1 prints for the other runs' saves, the fleet as it was) */
         static bool owned[DEX_SPECIES];
-        for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;
+        bool all = !strcmp(getenv("FLEET"), "all");
+        for (int i = 1; i < DEX_SPECIES; i++) owned[i] = all;
+        for (char *p = getenv("FLEET"), *end; !all && *p; p = end) {
+            long n = strtol(p, &end, 10);
+            if (end == p) end = p + 1;
+            else if (n > 0 && n < DEX_SPECIES) owned[n] = true;
+        }
         if (getenv("FLEETNOT")) owned[atoi(getenv("FLEETNOT")) % DEX_SPECIES] = false; /* FLEETNOT=137: but that one */
         dexFleet(owned);
     }
@@ -49,7 +56,15 @@ int main(int argc, char **argv) {
         }
         char line[200];
         snprintf(line, sizeof line, "%s · %s", b.goal, b.why);
-        if (!quiet && strncmp(line, last, 40) && !strstr(line, "Wait out") && !strstr(line, "Read on")) printf("%8ld %s\n", f, line), strcpy(last, line);
+        if (!quiet && strncmp(line, last, 40) && !strstr(line, "Wait out") && !strstr(line, "Read on")) {
+            printf("%8ld %s", f, line), strcpy(last, line);
+            if (getenv("POS")) { /* POS=1: where it was when the goal changed */
+                FRState p;
+                frState(fr, &p);
+                printf(" [%s (%d,%d)]", frMapLabel(fr, p.mapGroup, p.mapNum), p.x, p.y);
+            }
+            printf("\n");
+        }
         if (!quiet && f % 600 == 0) { /* WANT: what the Pokédex plan wants caught now (before the Hall of Fame: the team's), as it changes */
             static char wantWas[400];
             char want[400] = "";
