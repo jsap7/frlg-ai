@@ -1459,11 +1459,26 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
             if ((frOwned(fr, 146) || frFlag(fr, 0x52)) && (frOwned(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone till
                                        the League again: run 1 went back and forth between them and Celio, with Moltres knocked out) */
-            if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (not by the planner's area on the outside: the tile by the boulder
-                                       is that area, the boulder still in the way, and it called the second done a push early) */
+            if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (the Summit, and the Summit Path's floors) */
             if (!strcmp(here, "MtEmber_Exterior") && s->y < 30) return true; /* up the mountain, by the Summit's and the Summit Path's
                                        doors: past them (run 1, out of the Summit at (29,8), went back for the boulders at the foot,
                                        put back as it left, and stood still) */
+            if (!strcmp(here, "MtEmber_Exterior") && frMap(fr, &at)) { /* or in the area the second's pushed into, past both, however
+                                       far down (out of sight they're off the live map, read as not there: run 4, at (9,35) on the
+                                       way up, wanted the first again and stood still); but not on the second's line short of where
+                                       it goes, shut in between pushes (that tile is in it too: at (16,46), the boulder on (15,46),
+                                       it called the second done a push early) */
+                int k = step, sx = -1, sy = -1, bx = -1, by = -1;
+                while (k + 1 < STORY_COUNT && STORY[k + 1].kind == STEP_BOULDER && STORY[k + 1].map && !strcmp(STORY[k + 1].map, STORY[step].map)) k++;
+                int tx = STORY[k].toX, ty = STORY[k].toY, map = s->mapGroup << 8 | s->mapNum, past = worldArea(fr, map, tx, ty, false);
+                for (int i = 0; i < at.templateCount; i++)
+                    if (at.templates[i].localId == STORY[k].boulder) sx = at.templates[i].x, sy = at.templates[i].y;
+                for (int i = 0; i < at.liveCount; i++)
+                    if (at.live[i].localId == STORY[k].boulder) bx = at.live[i].x, by = at.live[i].y;
+                bool line = (s->y == ty && sy == ty && s->x >= (sx < tx ? sx : tx) && s->x <= (sx < tx ? tx : sx)) ||
+                            (s->x == tx && sx == tx && s->y >= (sy < ty ? sy : ty) && s->y <= (sy < ty ? ty : sy));
+                if (past && worldArea(fr, map, s->x, s->y, false) == past && !(line && bx >= 0 && (bx != tx || by != ty))) return true;
+            }
             (void)g, (void)n;
         }
         /* The Ruby Path down: done on a floor further down (not the side stairs' floors, B1F_Stairs and B2F_Stairs), or on its
@@ -1613,9 +1628,11 @@ static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, Wo
 static bool seafoamPuzzle(FR *fr, const FRState *s) {
     const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
     if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(here, "SeafoamIslands_", 15)) return true;
-    for (int k = 0; !strcmp(here, "MtEmber_Summit") && !frFlag(fr, 0x52) && k < STORY_COUNT; k++) /* Mt. Ember's summit the same: its
-                                       boulders before Moltres (the errand walked at Moltres with them in the way: run 1, "No way
-                                       through") */
+    for (int k = 0; ((!strcmp(here, "MtEmber_Summit") && !frFlag(fr, 0x52)) || !strcmp(here, "MtEmber_Exterior")) && k < STORY_COUNT; k++) /* Mt.
+                                       Ember's summit the same: its boulders before Moltres (the errand walked at Moltres with them
+                                       in the way: run 1, "No way through"); and its foot's (stepDone says when they're done), as
+                                       between pushes the planner, going by where boulders start, sees the way past them open: run
+                                       4's errand for Moltres and its hunt for Magmar walked into the boulder */
         if (STORY[k].kind == STEP_BOULDER && STORY[k].map && !strcmp(STORY[k].map, here) && !stepDone(fr, s, k)) return true;
     return false;
 }
@@ -2937,6 +2954,23 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
     return b->getNational;
 }
 
+/* On a one-off battle's map after the Hall of Fame, the plan's Pokémon still there (not set aside) and the way to it open (no
+   puzzle left: see seafoamPuzzle): it comes first, before the team's training, the League, and the team jobs' rest. Run 4,
+   on Mt. Ember's summit with its boulders done, put Lickitung first to train and Lapras first for Moltres in turn, till its
+   team jobs rested, then left to train for the League, which put the boulders back, over and over. */
+static bool atOneOff(const Bot *b, FR *fr, const FRState *s) {
+    if (!frFlag(fr, 0x82C) || b->mission != BOT_PLAY || seafoamPuzzle(fr, s)) return false;
+    int here = s->mapGroup << 8 | s->mapNum;
+    const DexPlan *p = dexNow(fr);
+    for (int n = 1; n <= DEX_KANTO; n++) { /* (as the errand sees it: one run from, out of balls, is still its errand, for more) */
+        const DexEntry *e = &p->e[n];
+        if (e->action == DEX_GET && e->how == DEX_STATIC && e->map == here && e->script && !frOwned(fr, n) && !skipped(b, fr, e->script) &&
+            !staticGone(fr, here, e->script, here))
+            return true;
+    }
+    return false;
+}
+
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
@@ -3434,7 +3468,8 @@ static int decide(Bot *b, FR *fr) {
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
         b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->opening = b->swapping = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
-        if (stage == BOT_PLAY && b->mission == BOT_PLAY && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 && !s.surfing &&
+        bool oneOff = atOneOff(b, fr, &s); /* at a one-off battle with the way open: its errand, nothing else here (see atOneOff) */
+        if (stage == BOT_PLAY && b->mission == BOT_PLAY && !oneOff && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 && !s.surfing &&
             strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && frFrames(fr) - b->healShopAt > 30 * 3600 &&
             nearby(fr, here, s.x, s.y, "_Mart"))
             stage = BOT_BEAT_BROCK; /* short of healing items, with a Mart near: that before what's in reach (run 2's new games went into
@@ -3482,7 +3517,7 @@ static int decide(Bot *b, FR *fr) {
             /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
                meanwhile; the gym's fighter takes over again once it's evolved. */
             b->raising = false;
-            if (!hurt && !b->rush && !quiet && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
+            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
                 WorldRoute near; /* the grass it'd train in: here, or the nearest */
                 int wild = trainingGround(fr, here) ? here : worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
                     return worldGrass(fr, map, area) && trainingGround(fr, map);
@@ -3493,7 +3528,7 @@ static int decide(Bot *b, FR *fr) {
                 if (!keep && (b->raising = raiseCandidate(fr, &s, wild, 0, b->cap, &b->raise))) b->raiseUntil = frFrames(fr) + 20 * 3600;
                 b->raising |= keep;
             }
-            bool lineup = gym >= 0 && !hurt && !quiet && !b->raising && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
+            bool lineup = gym >= 0 && !hurt && !quiet && !b->raising && !oneOff && b->pick.found && (b->pick.partySlot < 0 || (b->pick.partySlot > 0 && training(b, &s))) &&
                           !trainer && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush)) && /* (a fight next: its opener leads... */
                           !(b->openFor > 0 && !frTrainerBeaten(fr, b->openFor) && frFrames(fr) - b->openAt <= 1800); /* ...one whose
                                          scene's on the way too: Mt. Moon's Super Nerd, and the trainee and Metapod swapped places 59 times) */
@@ -3631,7 +3666,7 @@ static int decide(Bot *b, FR *fr) {
                                                      came back to push it again); the Plateau's Mart is on the way */
                 bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
-                stage = armed && seen && frFrames(fr) >= b->huntAfter && !seafoamPuzzle(fr, &s) && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
+                stage = armed && seen && frFrames(fr) >= b->huntAfter && !seafoamPuzzle(fr, &s) && !oneOff && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
                     return huntOdds(fr, map, area, NULL) >= 1; /* rare ones too (those the plan hunts) */
                 }, &probe) ? BOT_CATCH : BOT_BEAT_BROCK;
             }
@@ -3663,13 +3698,13 @@ static int decide(Bot *b, FR *fr) {
                 b->done = true;
                 snprintf(b->goal, sizeof b->goal, "Out of Poké Balls and money");
                 return press(b, 0, 0, 1, "-");
-            } else if (seafoamPuzzle(fr, &s)) { /* (healed enough: on with the boulders, not a hunt there; see seafoamPuzzle) */
+            } else if (seafoamPuzzle(fr, &s) || oneOff) { /* (healed enough: on with the boulders, not a hunt there; see seafoamPuzzle) */
                 stage = BOT_BEAT_BROCK;
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
         }
         if (stage == BOT_CATCH) {
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && !oneOff && frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter &&
                    frFrames(fr) >= b->quietUntil && strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && valuables(fr, NULL) &&
                    martNear(fr, here, s.x, s.y)) { /* short of money after the Hall of Fame: the valuables to a Mart (see sell) */
             if (!b->sellSince) b->sellSince = frFrames(fr);
@@ -3681,7 +3716,7 @@ static int decide(Bot *b, FR *fr) {
             kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, depth = 24;
             what = "Sell valuables at the nearest Mart";
             because(b, "₽%d, and no trainers left to pay out: the bag's valuables fetch ₽%d", frMoney(fr), valuables(fr, NULL));
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && (!b->rush || healsHeld(fr) < 3) && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !oneOff && (!b->rush || healsHeld(fr) < 3) && (healsHeld(fr) < 3 || !ballsHeld(b, fr)) && frMoney(fr) >= shopReserve(fr) + 1000 &&
                    strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && /* (not from inside Victory Road: see
                                                                 walledIn; nor the League, where there's no way out to one) */
                    frFrames(fr) - b->healShopAt > 30 * 3600 && nearby(fr, here, s.x, s.y, "_Mart")) { /* low on healing items, with
@@ -3691,14 +3726,14 @@ static int decide(Bot *b, FR *fr) {
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && porygonJob(b, fr, &s, here)) {
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && !oneOff && porygonJob(b, fr, &s, here)) {
             /* (see porygonJob: its destination, person and choice are set) */
             destination = b->cornerMap, person = b->cornerPerson, depth = 48, what = b->cornerWhat;
             destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person);
             b->activity = BOT_STORY;
             if (b->cornerPerson == SLOT_MACHINE) because(b, "Porygon (%d coins of %d): the clerk sells no more past 9950", frCoins(fr), b->cornerPrice);
             else because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && !oneOff && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
                    (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) {
                        int hm, hx, hy; /* (the store, or where one's hidden) */
                        return map == storeMap || (frFlag(fr, 0x82C) && hiddenItem(fr, stone, &hm, &hx, &hy) && map == hm);
@@ -3732,7 +3767,7 @@ static int decide(Bot *b, FR *fr) {
                 destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = frFlag(fr, 0x82C) ? 48 : 12, what = stoneText;
                 because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
             }
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !seafoamPuzzle(fr, &s) && getErrand(b, fr, &s, here)) { /* a gift,
+        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && (frFrames(fr) >= b->quietUntil || oneOff) && !seafoamPuzzle(fr, &s) && getErrand(b, fr, &s, here)) { /* a gift,
                                        an in-game trade, a fossil; after the Hall of Fame, a one-off battle */
             DexEntry errand = errandEntry(b, fr);
         const DexEntry *e = &errand;
@@ -4338,7 +4373,10 @@ static int decide(Bot *b, FR *fr) {
             kind = WALK;
         } else if (boulder >= 0) { /* Strength on (beside the boulder, A, YES: it's off on each new map), then the pushes */
             int bx = -1, by = -1, d;
-            bool push = false;
+            bool push = false, out = false; /* out: plans afresh haven't helped (see repairs), and there's a walk to a door: out by
+                                               it, below, as for everything else, not the pushes (run 4's went round that, a tile
+                                               west to push and a tile east for the door, for days). Walled in, the pushes go on. */
+            for (int i = 0; b->repairs >= 2 && !out && i < m.warpCount; i++) out = walkTo(fr, &m, s.x, s.y, m.warps[i].x, m.warps[i].y);
             for (int i = 0; i < m.liveCount; i++)
                 if (m.live[i].localId == STORY[boulder].boulder) bx = m.live[i].x, by = m.live[i].y;
             for (int i = 0; bx < 0 && i < m.templateCount; i++) /* out of sight (the game keeps only those near the screen): towards
@@ -4350,7 +4388,7 @@ static int decide(Bot *b, FR *fr) {
             if (bx < 0 && kind != WALK) b->todoAt = -100000; /* (gone: down the hole) */
             else if (bx < 0) b->activity = BOT_STORY;
             else if (!frFlag(fr, 0x805)) kind = TALK, talkX = bx, talkY = by, talkGoals(fr, &m, b, bx, by, goal);
-            else if ((d = boulderMove(&m, b, STORY[boulder].boulder, s.x, s.y, bx, by, STORY[boulder].toX, STORY[boulder].toY, &push)) >= 0) {
+            else if (!out && (d = boulderMove(&m, b, STORY[boulder].boulder, s.x, s.y, bx, by, STORY[boulder].toX, STORY[boulder].toY, &push)) >= 0) {
                 b->lastDir = d, b->facing = -1;
                 b->activity = BOT_STORY;
                 return press(b, KEY[d], 16, push ? 24 : 0, push ? "push" : DIR[d]);
@@ -4505,6 +4543,9 @@ static int decide(Bot *b, FR *fr) {
             b->skip[slot] = b->object, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
         }
         if (away) worldBlock(fr, here, worldArea(fr, here, s.x, s.y, true), &leaving, frFrames(fr) + 30 * 3600);
+        else if (b->activity == BOT_HUNT) b->huntAfter = frFrames(fr) + 10 * 3600; /* a hunt here with no walk to its grass: not
+                                       again for 10 minutes (run 4 picked the same one each minute, for 20, before the stalls
+                                       counted) */
         b->avoidCount = b->noWay = 0, b->todoAt = -100000, b->movedAt = frFrames(fr);
         snprintf(b->goal, sizeof b->goal, "Stuck for a minute: trying something else");
         return press(b, 0, 0, 20, "wait");

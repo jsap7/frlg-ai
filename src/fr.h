@@ -92,6 +92,8 @@ typedef struct {
                                                                              only from below; 7: a hidden item */
 } FRMap;
 bool frMap(FR *fr, FRMap *map);
+bool frSomeoneAt(FR *fr, int group, int num, int x, int y); /* someone or something live on that tile (a person, a boulder
+                                                               where it's been pushed), that map being the one the player's on */
 bool frMapAt(FR *fr, int group, int num, FRMap *map); /* any map as the ROM lays it out: no one live, and nothing the
                                                           game has changed since */
 void frMapOnLoad(FR *fr, FRMap *map, void (^tested)(int flag)); /* ...with its ON_LOAD script's tile changes made, as they'd be
