@@ -3692,38 +3692,9 @@ static int amberMap(FR *fr, int item) {
     return g << 8 | n; /* (he's in the back room, by its own door from outside: see the errand's destArea) */
 }
 
-/* A one-off battle's Pokémon no longer on its map: its person's flag set, and not cleared again on the map's loading (the
-   Power Plant hides Zapdos while you're away and shows it on arrival, unless the flag its script checks first is set:
-   fought). checkflag 0x2B, clearflag 0x2A. */
-static bool staticGone(FR *fr, int map, uint32_t script, int here) {
-    static _Thread_local FRMap at;
-    int flag = -1, id = -1;
-    if (!frMapAt(fr, map >> 8, map & 255, &at)) return true;
-    for (int i = 0; i < at.templateCount && flag < 0; i++)
-        if (at.templates[i].script == script) flag = at.templates[i].flag, id = at.templates[i].localId;
-    if (flag < 0) return true;
-    (void)id;
-    __block int fought = -1; /* the flag its own script sets once it's fought and won or caught (Zapdos 0x2BF, Moltres 0x2BD, Mewtwo
-                                0x2BC; not the scratch 0x807): set, it's gone till the League again; run from, it isn't (the map's
-                                scripts' last check before showing it was Electrode's, and Zapdos knocked out read as run from) */
-    frScriptEach(fr, script, ^(uint32_t a, int op) {
-        int f = frRead(fr, a + 1, 2);
-        if (op == 0x29 && f != 0x807 && f != flag && f >= 0x200 && f < 0x500 && fought < 0) fought = f;
-    });
-    if (fought > 0) return frFlag(fr, fought);
-    if (!flag || !frFlag(fr, flag)) return false;
-    uint32_t roots[64];
-    int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
-    __block int last = 0, guard = -1;
-    for (int i = 0; i < r; i++)
-        frScriptEach(fr, roots[i], ^(uint32_t a, int op) {
-            if (op == 0x2B) last = frRead(fr, a + 1, 2);
-            if (op == 0x2A && frRead(fr, a + 1, 2) == flag && guard < 0) guard = last;
-        });
-    if (here == map) return !(guard > 0 && !frFlag(fr, guard)); /* there: hidden, as the map's loading has it, unless its "fought" guard
-                                       isn't set: run from (Moltres, out of balls), it's only gone till the map's loaded again */
-    return guard < 0 || (guard && frFlag(fr, guard));
-}
+/* A one-off battle's Pokémon no longer on its map: dex.c's dexStaticGone (the plan passes over one that's gone for another
+   of its kind that isn't: Route 16's Snorlax, Route 12's knocked out). */
+static bool staticGone(FR *fr, int map, uint32_t script, int here) { return dexStaticGone(fr, map, script, here); }
 
 /* The errand getErrand picked, as a plan entry: the plan's own, or one made for a gift for the team. */
 static DexEntry errandEntry(const Bot *b, FR *fr) {
@@ -4053,7 +4024,9 @@ static int decide(Bot *b, FR *fr) {
        knocked out there was lost for good. Put back, it's no longer counted gone, nor set aside. (who, x, y: the map's one-offs
        still there and where they stand; tries: by national number, 40 each.) */
     static _Thread_local struct { const Bot *b; int species, map, count, who[4], x[4], y[4], keptX, keptY; uint8_t tries[DEX_KANTO + 1];
-                                  long waitUntil; char path[256]; } sr;
+                                  uint32_t script, whoScript[4]; long waitUntil; char path[256]; } sr; /* (script: whose battle it's kept
+                                  for, as the plan had it then: the plan moves on to another of its kind once it's gone, Route 16's
+                                  Snorlax to Route 12's, and the one to put back is this one) */
     if (sr.b != b) memset(&sr, 0, sizeof sr), sr.b = b, snprintf(sr.path, sizeof sr.path, "%s/frlg-soft-%p.state", getenv("TMPDIR") ?: "/tmp", (void *)b);
     if (frFlag(fr, 0x82C) && s.overworld && !s.battle && b->mission == BOT_PLAY) {
         int here = s.mapGroup << 8 | s.mapNum;
@@ -4061,18 +4034,17 @@ static int decide(Bot *b, FR *fr) {
         if (sr.species && frOwned(fr, sr.species)) sr.tries[sr.species] = 0, sr.species = 0, remove(sr.path); /* caught */
         if (sr.species && here != sr.map && !s.locked) sr.species = 0, remove(sr.path); /* (left its map: a new keep next time) */
         if (sr.species && here == sr.map && !s.locked) {
-            const DexEntry *e = &p->e[sr.species];
-            if (staticGone(fr, e->map, e->script, here) && sr.tries[sr.species] < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
+            if (staticGone(fr, sr.map, sr.script, here) && sr.tries[sr.species] < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
                 int tries = ++sr.tries[sr.species];
                 sr.waitUntil = frFrames(fr) + 30 + 37 * tries;
                 for (int k = 0; k < b->goneCount; k++)
                     if (b->gone[k] == sr.species) b->gone[k--] = b->gone[--b->goneCount];
                 for (int k = 0; k < 8; k++)
-                    if (b->skip[k] == e->script) b->skipUntil[k] = 0;
+                    if (b->skip[k] == sr.script) b->skipUntil[k] = 0;
                 char name[16];
                 frSpeciesName(fr, sr.species, name); /* (national is the species number for the first 251) */
                 snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, tries + 1);
-                because(b, "It was knocked out, and it never comes back: the game as it was before the battle");
+                because(b, "It's gone (knocked out; Snorlax, any end but a catch), and it never comes back: the game as it was before the battle");
                 b->throws = 0, b->movedAt = b->progressAt = frFrames(fr);
                 return press(b, 0, 0, 1, "-");
             }
@@ -4090,14 +4062,16 @@ static int decide(Bot *b, FR *fr) {
                 if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && !frOwned(fr, n) &&
                     !staticGone(fr, here, p->e[n].script, here)) {
                     if (!mapped) mapped = frMapAt(fr, s.mapGroup, s.mapNum, &at) ? 1 : -1;
-                    if (mapped > 0 && sr.count < 4 && findPerson(fr, &at, p->e[n].script, &sr.x[sr.count], &sr.y[sr.count])) sr.who[sr.count++] = n;
-                    if (!sr.species && frSaveState(fr, sr.path)) sr.species = n, sr.map = here, sr.waitUntil = 0, sr.keptX = s.x, sr.keptY = s.y;
+                    if (mapped > 0 && sr.count < 4 && findPerson(fr, &at, p->e[n].script, &sr.x[sr.count], &sr.y[sr.count]))
+                        sr.whoScript[sr.count] = p->e[n].script, sr.who[sr.count++] = n;
+                    if (!sr.species && frSaveState(fr, sr.path))
+                        sr.species = n, sr.map = here, sr.script = p->e[n].script, sr.waitUntil = 0, sr.keptX = s.x, sr.keptY = s.y;
                 }
         }
         for (int k = 0; sr.species && here == sr.map && !s.locked && k < sr.count; k++) /* beside one still there: kept again, for it */
             if (abs(s.x - sr.x[k]) + abs(s.y - sr.y[k]) == 1 && (sr.who[k] != sr.species || s.x != sr.keptX || s.y != sr.keptY) &&
-                !frOwned(fr, sr.who[k]) && !staticGone(fr, here, p->e[sr.who[k]].script, here)) {
-                if (frSaveState(fr, sr.path)) sr.species = sr.who[k], sr.keptX = s.x, sr.keptY = s.y;
+                !frOwned(fr, sr.who[k]) && !staticGone(fr, here, sr.whoScript[k], here)) {
+                if (frSaveState(fr, sr.path)) sr.species = sr.who[k], sr.script = sr.whoScript[k], sr.keptX = s.x, sr.keptY = s.y;
                 break;
             }
     }
@@ -4106,7 +4080,7 @@ static int decide(Bot *b, FR *fr) {
         const DexPlan *p = dexNow(fr);
         int here = s.mapGroup << 8 | s.mapNum;
         for (int n = 1; n <= DEX_KANTO; n++)
-            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && !(n == sr.species && p->e[n].map == sr.map && sr.tries[n] < 40) &&
+            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && !(n == sr.species && sr.tries[n] < 40) &&
                 staticGone(fr, p->e[n].map, p->e[n].script, here)) { /* (from anywhere: run 1, restarted by a deploy, forgot Moltres
                                        was knocked out and never went back; not the one the soft reset's about to put back) */
                 bool known = false;

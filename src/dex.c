@@ -313,6 +313,7 @@ typedef struct {
     int held[DEX_SPECIES];
     bool taken[4]; /* a choice made: 1 the starter, 2 a fossil, 3 the Dojo's */
     int fossil;    /* ...the fossil taken, while it's still to revive */
+    int here;      /* where the player is (group << 8 | num), -1 for a game that isn't this one's as it stands */
 } Now;
 
 static int item(FR *fr, const char *name) { /* item ids by name, looked up once per game */
@@ -359,12 +360,46 @@ static uint32_t openNow(FR *fr) {
 
 bool dexOpen(FR *fr, uint32_t need) { return !(need & ~openNow(fr)); }
 
+/* A one-off battle's Pokémon no longer on its map: its person's flag set, and not cleared again on the map's loading (the
+   Power Plant hides Zapdos while you're away and shows it on arrival, unless the flag its script checks first is set:
+   fought). checkflag 0x2B, clearflag 0x2A. */
+bool dexStaticGone(FR *fr, int map, uint32_t script, int here) {
+    static _Thread_local FRMap at;
+    int flag = -1;
+    if (map < 0 || !frMapAt(fr, map >> 8, map & 255, &at)) return true;
+    for (int i = 0; i < at.templateCount && flag < 0; i++)
+        if (at.templates[i].script == script) flag = at.templates[i].flag;
+    if (flag < 0) return true;
+    __block int fought = -1; /* the flag its own script sets once it's fought and won or caught (Zapdos 0x2BF, Moltres 0x2BD, Mewtwo
+                                0x2BC; not the scratch 0x807): set, it's gone till the League again; run from, it isn't (the map's
+                                scripts' last check before showing it was Electrode's, and Zapdos knocked out read as run from).
+                                Snorlax sets its own flag (Route 16's 0x80) as it wakes: gone whatever comes of the battle */
+    frScriptEach(fr, script, ^(uint32_t a, int op) {
+        int f = frRead(fr, a + 1, 2);
+        if (op == 0x29 && f != 0x807 && f != flag && f >= 0x200 && f < 0x500 && fought < 0) fought = f;
+    });
+    if (fought > 0) return frFlag(fr, fought);
+    if (!flag || !frFlag(fr, flag)) return false;
+    uint32_t roots[64];
+    int r = frMapScripts(fr, map >> 8, map & 255, roots, 64);
+    __block int last = 0, guard = -1;
+    for (int i = 0; i < r; i++)
+        frScriptEach(fr, roots[i], ^(uint32_t a, int op) {
+            if (op == 0x2B) last = frRead(fr, a + 1, 2);
+            if (op == 0x2A && frRead(fr, a + 1, 2) == flag && guard < 0) guard = last;
+        });
+    if (here == map) return !(guard > 0 && !frFlag(fr, guard)); /* there: hidden, as the map's loading has it, unless its "fought" guard
+                                       isn't set: run from (Moltres, out of balls), it's only gone till the map's loaded again */
+    return guard < 0 || (guard && frFlag(fr, guard));
+}
+
 static void lookAround(FR *fr, Now *now) {
     memset(now, 0, sizeof *now);
     now->open = openNow(fr);
     for (int s = 1; s < DEX_SPECIES; s++) now->owned[s] = frOwned(fr, s);
     FRState st;
     frState(fr, &st);
+    now->here = st.mapGroup << 8 | st.mapNum;
     for (int i = 0; i < st.partyCount; i++) {
         int s = frNational(fr, st.party[i].speciesId);
         if (s > 0 && s < DEX_SPECIES) now->held[s]++;
@@ -486,6 +521,23 @@ static void family(Weigh *x, int s, bool breed) {
     if (better(&w, &x->best[s])) x->best[s] = w;
 }
 
+/* A one-off battle (source i) whose Pokémon is gone from its map while another of its kind is still on its own: two Snorlax
+   (Routes 12 and 16), the Power Plant's two Electrode. One of a kind stays the way to it, gone or not: the errand finds it
+   gone and lets it go (bot.c's getErrand), and a legendary's boulders wait (legendPast). Only for this game as it stands. */
+static bool staticElsewhere(const Weigh *x, int i) {
+    const DexTable *t = x->t;
+    const DexSource *s = &t->sources[i];
+    bool other = false;
+    for (int k = 0; k < t->count && !other; k++)
+        other = k != i && t->sources[k].how == DEX_STATIC && t->sources[k].species == s->species;
+    if (!other || !dexStaticGone(x->fr, s->map, s->script, x->now->here)) return false;
+    for (int k = 0; k < t->count; k++)
+        if (k != i && t->sources[k].how == DEX_STATIC && t->sources[k].species == s->species &&
+            !dexStaticGone(x->fr, t->sources[k].map, t->sources[k].script, x->now->here))
+            return true;
+    return false;
+}
+
 static void weigh(Weigh *x) {
     const DexTable *t = x->t;
     const Now *now = x->now;
@@ -498,6 +550,9 @@ static void weigh(Weigh *x) {
                                                                                          rest of its set are gone */
             Way w = direct(x->fr, s, now);
             if (w.once && now->owned[s->species]) continue;   /* a one-off already had */
+            if (s->how == DEX_STATIC && now->here >= 0 && staticElsewhere(x, i)) continue; /* gone, and another of its kind
+                                       still waits: that one (Route 12's Snorlax knocked out in every run, the plan kept sending them
+                                       there and found it gone; Route 16's, in the road to the Cycling Road, never came up) */
             if (s->how == DEX_TRADE && !now->held[s->from]) { /* what they want, first */
                 const Way *want = &x->best[s->from];
                 w.need |= want->ok ? want->need : N(CHAMPION);
@@ -534,7 +589,7 @@ static void otherGame(FR *fr, const DexTable *other, bool sure[DEX_SPECIES], boo
     static Weigh x;
     static Now all;
     memset(&all, 0, sizeof all);
-    all.open = ~0u;
+    all.open = ~0u, all.here = -1; /* (its maps aren't this game's to read) */
     x.fr = fr, x.t = other, x.other = NULL, x.now = &all;
     weigh(&x);
     for (int s = 1; s < DEX_SPECIES; s++) any[s] = x.best[s].ok && x.best[s].how != DEX_RUN, sure[s] = any[s] && !x.best[s].rare;

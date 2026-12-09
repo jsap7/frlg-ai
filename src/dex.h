@@ -121,6 +121,10 @@ int dexWildAt(FR *fr, int map, int how, FRWild *out, int max);
 int dexOpenWild(FR *fr, int species, int *level); /* the best odds of meeting one somewhere open now (0: nowhere), and its
                                                     top level there */
 bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open now */
+/* A one-off battle's Pokémon (the person with that script on that map) no longer there, as seen from `here` (the player's
+   map): fought or caught, or woken (Snorlax: gone whatever comes of it). The plan passes over one that's gone for another of
+   its kind still waiting (Route 16's Snorlax). */
+bool dexStaticGone(FR *fr, int map, uint32_t script, int here);
 const char *dexHowName(int how);     /* "grass", "Old Rod"... */
 const char *dexNeedName(int need);   /* "the Poké Flute"... */
 const char *dexActionName(int action); /* "caught", "catch", "hunt"... */
