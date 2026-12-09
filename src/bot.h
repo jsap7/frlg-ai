@@ -135,6 +135,10 @@ typedef struct {
     uint32_t recentObject[2];   /* what it went for since its last progress (a stall counts them all: a loop between an item and
                                    a hunt stalled on each in turn) */
     bool recentHunt;            /* ...and whether it hunted */
+    uint8_t tilesSeen[512];     /* tiles walked on since it last got anywhere (hashed, 4096 bits), and how many new ones over all:
+                                   new ground counts as progress (a long cave walked through, running from everything, isn't a
+                                   stall; a loop goes over the same tiles) */
+    int explored, exploredWas;
     char plan[160];             /* the whole route, for showing: "Viridian City → Route 1 → Pallet Town → ..." */
     TeamPick pick;              /* who fights the next gym (see team.h), worked out now and then */
     TeamPick raise;             /* ...or, with nothing else in reach, who's being raised to evolve into a species the Pokédex

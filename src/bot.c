@@ -3877,12 +3877,20 @@ static int decide(Bot *b, FR *fr) {
     if (s.battle || s.locked || !s.overworld || (s.mapGroup << 8 | s.mapNum) != b->movedMap || abs(s.x - b->movedX) + abs(s.y - b->movedY) > reach ||
         b->tradeReady) /* (waiting at the Cable Club for the other run isn't being stuck) */
         b->movedAt = frFrames(fr), b->movedMap = s.mapGroup << 8 | s.mapNum, b->movedX = s.x, b->movedY = s.y;
-    long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges); /* only what can't go back: wins,
+    if (s.overworld && !s.battle && !s.locked) { /* new ground (see Bot.tilesSeen) */
+        uint32_t k = ((uint32_t)(s.mapGroup << 8 | s.mapNum) * 2654435761u ^ (uint32_t)s.x * 73856093u ^ (uint32_t)s.y * 19349663u) & 4095;
+        if (!(b->tilesSeen[k >> 3] >> (k & 7) & 1)) b->tilesSeen[k >> 3] |= 1 << (k & 7), b->explored++;
+    }
+    long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges) + b->explored / 8; /* only what can't go back: wins,
                                       not battles (crossing grass back and forth between two goals meets plenty, all run from) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
-    if (progress != b->progress || !s.partyCount || b->tradeReady)
+    if (progress != b->progress || !s.partyCount || b->tradeReady) {
+        if (progress - b->progress != (b->explored / 8 - b->exploredWas)) memset(b->tilesSeen, 0, sizeof b->tilesSeen); /* (real progress:
+                                       the ground's new again; new ground alone keeps what it's seen, so a loop runs out of it) */
+        b->exploredWas = b->explored / 8;
         b->progress = progress, b->progressAt = frFrames(fr), b->recentObject[0] = b->recentObject[1] = 0, b->recentHunt = false;
+    }
     if (b->object && b->object != b->recentObject[0]) b->recentObject[1] = b->recentObject[0], b->recentObject[0] = b->object;
     b->recentHunt |= b->activity == BOT_HUNT;
     b->tradeReady = false; /* (until it's seen to be there, below) */
