@@ -1371,6 +1371,23 @@ static int edgeGoal(FR *fr, const FRMap *m, const Bot *b, const FRExit *e, int t
     return e->dir == FR_SOUTH ? 0 : e->dir == FR_NORTH ? 1 : e->dir == FR_WEST ? 2 : 3;
 }
 
+/* Over a map edge from land at (x, y) onto water there (on the map it leads to, lined up as edgeGoal has it): walking only
+   bumps into it, so it's Surf first, facing it, as onto water on the same map. The planner links an edge's areas whatever
+   they are, and edgeGoal's tiles include land with water across: run 3, on Cinnabar's north shore at (15,0) under Route 21's
+   sea, pushed north for twenty game minutes, a minute at a time, the edge given up on and taken again from the water beside
+   it, the nearest tile still (15,0) (stuck-03-1-6: "Raise DROWZEE into HYPNO", in the fleet). */
+static bool waterAcross(FR *fr, const FRMap *m, const FRExit *e, int x, int y) {
+    static _Thread_local FRMap there;
+    if (!e->edge || x < 0 || y < 0 || x >= m->width || y >= m->height || m->water[y * m->width + x] || !frMapAt(fr, e->group, e->num, &there))
+        return false;
+    bool across = e->dir == FR_NORTH || e->dir == FR_SOUTH;
+    int k = (across ? x : y) - e->offset;
+    int nx = across ? k : e->dir == FR_WEST ? there.width - 1 : 0, ny = across ? (e->dir == FR_NORTH ? there.height - 1 : 0) : k;
+    if (nx < 0 || ny < 0 || nx >= there.width || ny >= there.height) return false;
+    int i = ny * there.width + nx;
+    return there.water[i] && !there.wall[i] && !frRough(there.behavior[i]);
+}
+
 static bool labelEndsWith(FR *fr, int map, const char *suffix) {
     const char *label = frMapLabel(fr, map >> 8, map & 255);
     size_t a = strlen(label), b = strlen(suffix);
@@ -5727,6 +5744,13 @@ static int decide(Bot *b, FR *fr) {
         if (kind == TRIGGER) { /* stepping on it should have started a scene; if not, try another */
             if (++b->idleOnTarget > 2) avoid(b, s.x, s.y), b->idleOnTarget = 0;
             return press(b, 0, 0, 8, "wait");
+        }
+        if (kind == EDGE && away && !s.surfing && m.surf && waterAcross(fr, &m, &leaving, s.x, s.y)) { /* water over the edge: facing
+                                       it (by the game's facing), A, YES to Surf (see waterAcross) */
+            snprintf(b->action, sizeof b->action, "Surf");
+            if (frFacing(fr) != push) return press(b, KEY[push], 6, 6, DIR[push]);
+            b->facing = -1, b->talking = true, b->sameSpot = 0;
+            return press(b, FR_A, 4, 12, "A: Surf");
         }
         if (kind == EDGE) return press(b, KEY[push], 40, 0, DIR[push]);
         if (kind == FISH) { /* face the water, then the rod (see rodMenus). By the game's facing, not the press: one that
