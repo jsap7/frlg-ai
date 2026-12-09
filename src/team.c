@@ -215,8 +215,11 @@ double teamWorth(FR *fr, int species, int move) {
    - in a long duel (ours needs 3 turns or more to knock it out), a stat move first, two at most: up its own (Harden,
      Double Team, Swords Dance...) or down ours (Growl, Leer, Sand-Attack), two stages either way at most; ours' wear off
      as it switches out. The AI doesn't always, so such a turn costs ours half the hit it would have taken. Misty's Staryu Hardened against Paras's Scratch (15 HP a hit, then 11, 9, 7) while the plan had
-     Paras wearing it down, and Starmie beat what was left (2 timings of 24); a hit that may confuse (Water Pulse) does
-     so at its odds;
+     Paras wearing it down, and Starmie beat what was left (2 timings of 24). One setting up (its own hits take 3 turns
+     or more on ours, and ours more than two from its full HP) goes on to +4 (SETUP), BOOSTS stat moves in all: Sabrina's
+     Alakazam Calm Minded four times against Alakazam's resisted Psychic (51 HP a hit, then 34, 25, 19, 16), Recovering,
+     while the plan had it stopping at two, and swept the rest (1 timing of 24). Speed (Agility, Dragon Dance) only to
+     outrun ours. A hit that may confuse (Water Pulse) does so at its odds;
    - send in their next as GetMostSuitableMonToSwitchInto picks: the one ours hits hardest by type (sic), if it has a
      super-effective move on ours, else the next such; else the one with the hardest hit.
    A move that goes first (Quick Attack, ExtremeSpeed) and would knock the other out goes first, whatever the speeds (the
@@ -254,11 +257,24 @@ typedef struct {
     double spare[6];   /* ...with what fraction of its HP left */
     double margin;     /* the least HP fraction ours had left on taking one of theirs down */
     int first;         /* ours chosen first (the lead), -1 till then */
-    int8_t stage[2][6][6]; /* stat stages from here, by stat moves (theirs: Harden, Double Team, Growl...): attack, defense,
-                              special attack, special defense, accuracy, evasion */
-    int boosts[6];     /* theirs: stat moves used so far (two at most) */
+    int8_t stage[2][6][7]; /* stat stages from here, by stat moves (theirs: Harden, Double Team, Growl...): attack, defense,
+                              special attack, special defense, accuracy, evasion, speed */
+    int boosts[6];     /* theirs: stat moves used so far (two at most, BOOSTS setting up) */
 } Field;
-enum { ST_ATK, ST_DEF, ST_SPA, ST_SPD, ST_ACC, ST_EVA };
+enum { ST_ATK, ST_DEF, ST_SPA, ST_SPD, ST_ACC, ST_EVA, ST_SPE };
+enum { BOOSTS = 4, SETUP = 4 }; /* theirs setting up: stat moves per one of theirs, and stages up (the battle's own and these) */
+
+/* A stat's stage all told: the battle's (the battler's own, 6 unchanged) and the Field's from here. */
+static int level(const Match *mt, const Field *f, int side, int a, int st) {
+    static const int at[7] = {1, 2, 4, 5, 6, 7, 3}; /* (FRBattler.stages: HP, Atk, Def, Speed, SpAtk, SpDef, Acc, Evasion) */
+    return mt->b[side][a].stages[at[st]] - 6 + f->stage[side][a][st];
+}
+
+/* Speed, by its stage all told (Agility, Dragon Dance). */
+static double speedOf(const Match *mt, const Field *f, int side, int a) {
+    int s = level(mt, f, side, a, ST_SPE);
+    return mt->b[side][a].speed * (s >= 0 ? (2 + s) / 2.0 : 2.0 / (2 - s));
+}
 
 static double hpFrac(const Match *mt, const Field *f, int side, int i) { return fmax(0, f->hp[side][i]) / fmax(1, mt->b[side][i].maxHp); }
 
@@ -328,34 +344,42 @@ static void theirTurn(const Match *mt, Field *f, int i, int j, bool *used) {
     }
     double ours;
     bestMove(mt, f, 0, i, j, false, &ours);
-    if (f->boosts[j] < 2 && (ours <= 0 || *hp / ours >= 3)) /* a long duel ahead: a stat move first (see statMove) */
+    /* A stat move: in a long duel (ours needs 3 hits or more from here), up two stages at most, or ours down; setting up (its
+       own hits take 3 turns or more on ours, and ours more than two from its full HP), up to SETUP stages, BOOSTS times */
+    bool longDuel = ours <= 0 || *hp / ours >= 3, setup = (ours <= 0 || t->maxHp / ours > 2) && (damage <= 0 || *mine / damage >= 3);
+    if (f->boosts[j] < (setup ? BOOSTS : 2) && (longDuel || setup))
         for (int q = 0; q < 4; q++) {
-            int e = mt->effect[1][j][q], self = -1, self2 = -1, foe = -1, by = 1;
+            int e = mt->effect[1][j][q], self = -1, self2 = -1, foe = -1, by = 1, most = setup ? SETUP : 2;
             if (!t->moves[q] || f->pp[1][j][q] <= 0) continue;
             switch (e) {
             case 10: self = ST_ATK; break;                        /* Meditate, Sharpen */
             case 50: self = ST_ATK, by = 2; break;                /* Swords Dance */
             case 11: case 156: self = ST_DEF; break;              /* Harden, Withdraw, Defense Curl */
             case 51: self = ST_DEF, by = 2; break;                /* Barrier, Acid Armor, Iron Defense */
+            case 12: self = ST_SPE; break;
+            case 52: self = ST_SPE, by = 2; break;                /* Agility */
             case 13: self = ST_SPA; break;                        /* Growth */
+            case 53: self = ST_SPA, by = 2; break;                /* Tail Glow */
             case 14: self = ST_SPD; break;
             case 54: self = ST_SPD, by = 2; break;                /* Amnesia */
             case 16: case 108: self = ST_EVA; break;              /* Double Team, Minimize */
             case 206: self = ST_DEF, self2 = ST_SPD; break;       /* Cosmic Power */
             case 208: self = ST_ATK, self2 = ST_DEF; break;       /* Bulk Up */
             case 211: self = ST_SPA, self2 = ST_SPD; break;       /* Calm Mind */
+            case 212: self = ST_ATK, self2 = ST_SPE; break;       /* Dragon Dance */
             case 18: foe = ST_ATK; break;                         /* Growl */
             case 58: foe = ST_ATK, by = 2; break;                 /* Charm */
             case 19: foe = ST_DEF; break;                         /* Tail Whip, Leer */
             case 59: foe = ST_DEF, by = 2; break;                 /* Screech */
             case 23: foe = ST_ACC; break;                         /* Sand-Attack, Smokescreen, Flash */
             }
-            if (self >= 0 && f->stage[1][j][self] < 2) {
-                f->stage[1][j][self] = (int8_t)(f->stage[1][j][self] + by > 2 ? 2 : f->stage[1][j][self] + by);
-                if (self2 >= 0 && f->stage[1][j][self2] < 2) f->stage[1][j][self2]++;
+            if (self == ST_SPE && speedOf(mt, f, 1, j) > speedOf(mt, f, 0, i)) continue; /* (speed only to outrun ours) */
+            if (self >= 0 && level(mt, f, 1, j, self) < most) {
+                f->stage[1][j][self] = (int8_t)(f->stage[1][j][self] + (level(mt, f, 1, j, self) + by > most ? most - level(mt, f, 1, j, self) : by));
+                if (self2 >= 0 && level(mt, f, 1, j, self2) < most) f->stage[1][j][self2]++;
                 return f->boosts[j]++, f->pp[1][j][q]--, (void)(*mine -= damage / 2); /* (as likely to have hit instead: half a hit) */
             }
-            if (foe >= 0 && f->stage[0][i][foe] > -2 && (foe != ST_ACC || mt->odds[1][j][i][q] > 0)) {
+            if (foe >= 0 && longDuel && f->stage[0][i][foe] > -2 && (foe != ST_ACC || mt->odds[1][j][i][q] > 0)) {
                 f->stage[0][i][foe] = (int8_t)(f->stage[0][i][foe] - by < -2 ? -2 : f->stage[0][i][foe] - by);
                 return f->boosts[j]++, f->pp[1][j][q]--, (void)(*mine -= damage / 2);
             }
@@ -417,7 +441,7 @@ static bool duel(const Match *mt, Field *f, int i, int j, bool underFire) {
     if (f->first < 0) f->first = i;
     if (underFire) theirTurn(mt, f, i, j, used);
     for (int turn = 0; turn < STALL && f->hp[0][i] > 0 && f->hp[1][j] > 0; turn++) {
-        bool ours = mt->b[0][i].speed * (1 - f->para[i] * 0.75) > mt->b[1][j].speed;
+        bool ours = speedOf(mt, f, 0, i) * (1 - f->para[i] * 0.75) > speedOf(mt, f, 1, j);
         bool quick0 = finisher(mt, f, 0, i, j) >= 0, quick1 = finisher(mt, f, 1, j, i) >= 0;
         if (quick0 != quick1) ours = quick0; /* (its best hit knocks out too, so that's what it's played as) */
         for (int half = 0; half < 2 && f->hp[0][i] > 0 && f->hp[1][j] > 0; half++)
