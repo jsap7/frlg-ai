@@ -2617,7 +2617,7 @@ static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, in
    at 66). The team comes up together, the lowest first. Worked out again as levels change (planFighter). At most
    LEAGUE_PREP game hours of it once the League's next with everything else done (leagueFrom), then in with the bag: a
    level at 60 takes Victory Road about a quarter of an hour, and a weak team could have wanted 30. */
-enum { LEAGUE_ABOVE = 5, LEAGUE_BAG = 3, LEAGUE_PREP = 3 };
+enum { LEAGUE_ABOVE = 5, LEAGUE_BAG = 3, LEAGUE_PREP = 20 }; /* (3 sent run 6 in with five of its six at 44-46 to lose to the Champion: teams reach the 8th badge in the 40s, under the cap, and 15 levels each is hours of Victory Road, minutes at the fleet's speed; a loss throws away a 40-hour game) */
 static int leagueFloor(const Bot *b, FR *fr, const FRState *s) {
     int trainers[5], tough[5], count = 0;
     for (int k = 0; k < STORY_COUNT && count < 4; k++)
