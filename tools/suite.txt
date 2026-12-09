@@ -19,3 +19,4 @@ eight-badges    | play  | eight-badges-fr0.state   | STARTER=0                  
 fleetdex        | play  | fleetdex-fr2.state       | STARTER=2 FLEET=all                    | 30000  | noblack nogoal:Fish_on nogoal:Hunt_on
 newgame-fr1     | new   | -                        | STARTER=1 SEED=11 BADGES=1             | 900000 | noblack badge:1
 newgame-lg2     | new   | -                        | LG=1 STARTER=2 SEED=22 BADGES=1        | 900000 | noblack badge:1
+sevii-sapphire  | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 FLEET=all               | 80000  | noblack nogoal:Ruin_Valley nogoal:Dotted_Hole

@@ -1758,7 +1758,24 @@ static uint32_t errandScript(FR *fr, int step) {
 
 /* Past a step, as the story goes: done, or an errand set aside, or a move to teach that's waiting a while */
 static bool skipped(const Bot *b, FR *fr, uint32_t script);
+static int kantoOwned(FR *fr);
+/* After Celio's Rainbow Pass, the story's only use to the Pokédex is Mewtwo (Cerulean Cave opens with the Sapphire): with
+   the fleet holding one, those steps wait till this game has all 150 (runs 3 and 4 looped in Ruin Valley, Dotted Hole
+   and the Rocket Warehouse for it) */
+static bool afterRainbow(FR *fr, int step) {
+    static int rainbow = -2, mewtwo = -2;
+    if (rainbow == -2) {
+        rainbow = mewtwo = -1;
+        for (int k = 0; k < STORY_COUNT; k++) {
+            if (!strcmp(STORY[k].name, "Sevii · Celio, the Rainbow Pass")) rainbow = k;
+            if (!strcmp(STORY[k].name, "Sevii · Cerulean Cave, Mewtwo")) mewtwo = k;
+        }
+    }
+    return rainbow >= 0 && mewtwo > rainbow && step > rainbow && step <= mewtwo;
+}
+
 static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
+    if (frFlag(fr, 0x82C) && afterRainbow(fr, step) && dexFleetHas(150) && kantoOwned(fr) < 150) return true;
     return stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
            beforeRainbow(fr, step) || (frFlag(fr, 0x82C) && skipped(b, fr, 0x80000000u + step)); /* (a post-game step its stalls set aside) */
 }
@@ -1775,6 +1792,29 @@ static void stalledOn(Bot *b, FR *fr, uint32_t key) {
     }
     if (at < 0) at = oldest, b->stalled[at].key = key, b->stalled[at].count = 0, b->stalled[at].until = 0;
     if (++b->stalled[at].count >= 2) b->stalled[at].until = frFrames(fr) + (b->stalled[at].count - 1) * 120L * 3600;
+}
+
+/* What a stall was on, into the stall memory (stalledOn): the items and trainers it went for since it last got anywhere
+   (not the story's own next target before the Hall of Fame), a hunt, and after the Hall of Fame the story step if its goal
+   was that step's or nothing else was counted. Both kinds of stall count, the 10-minute one and the 2-minute self-repair:
+   run 4 went round Six Island's Center and Mart for the Sapphire, "no way there", with only self-repairs to show for it. */
+static void rememberStall(Bot *b, FR *fr) {
+    bool counted = false;
+    for (int k = 0; k < 2; k++) {
+        uint32_t o = b->recentObject[k];
+        bool own = false;
+        const char *on = o ? frSymName(fr, o) : NULL;
+        for (int t = 0; on && b->storyDone < STORY_COUNT && t < 4 && STORY[b->storyDone].targets[t]; t++) own |= strstr(on, STORY[b->storyDone].targets[t]) != NULL;
+        if (o && (!own || frFlag(fr, 0x82C))) stalledOn(b, fr, o), counted = true;
+    }
+    if (b->recentHunt) { /* a hunt in the loop: hunting rests as long (after the Hall of Fame it waits for trades meanwhile) */
+        stalledOn(b, fr, 0x40000000u), counted = true;
+        for (int i = 0; i < 6; i++)
+            if (b->stalled[i].key == 0x40000000u && b->stalled[i].until > b->huntAfter) b->huntAfter = b->stalled[i].until;
+    }
+    if (frFlag(fr, 0x82C) && b->storyDone < STORY_COUNT && (!counted || !strncmp(b->goal, "Story:", 6)))
+        stalledOn(b, fr, 0x80000000u + b->storyDone);
+    b->recentObject[0] = b->recentObject[1] = 0, b->recentHunt = false;
 }
 
 static int kantoOwned(FR *fr) {
@@ -3401,21 +3441,7 @@ static int decide(Bot *b, FR *fr) {
                                                                                     hour on, with everything else tried first */
         /* ...and kept through what starts over: the second stall on the same thing sets it aside for hours, as does one on the
            same post-game story step (never a step before the Hall of Fame: the story needs it) */
-        bool counted = false;
-        for (int k = 0; k < 2; k++) {
-            uint32_t o = b->recentObject[k];
-            bool own = false; /* (the story's own next target: never set aside before the Hall of Fame) */
-            const char *on = o ? frSymName(fr, o) : NULL;
-            for (int t = 0; on && b->storyDone < STORY_COUNT && t < 4 && STORY[b->storyDone].targets[t]; t++) own |= strstr(on, STORY[b->storyDone].targets[t]) != NULL;
-            if (o && (!own || frFlag(fr, 0x82C))) stalledOn(b, fr, o), counted = true;
-        }
-        if (b->recentHunt) { /* a hunt in the loop: hunting rests as long (after the Hall of Fame it waits for trades meanwhile) */
-            stalledOn(b, fr, 0x40000000u), counted = true;
-            for (int i = 0; i < 6; i++)
-                if (b->stalled[i].key == 0x40000000u && b->stalled[i].until > b->huntAfter) b->huntAfter = b->stalled[i].until;
-        }
-        if (!counted && frFlag(fr, 0x82C) && b->storyDone < STORY_COUNT) stalledOn(b, fr, 0x80000000u + b->storyDone);
-        b->recentObject[0] = b->recentObject[1] = 0, b->recentHunt = false;
+        rememberStall(b, fr);
         memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
         b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000;
     }
@@ -3428,6 +3454,7 @@ static int decide(Bot *b, FR *fr) {
         b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000, b->movedAt = frFrames(fr), b->repairs++;
         memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
         b->stuck++;
+        rememberStall(b, fr);
         b->quietUntil = frFrames(fr) + 30 * 3600; /* the side jobs (a stone, Porygon, raising, the six) rest half an hour, as after a
                                        10-minute stall: run 2 stood in One Island's Center for "a Fire Stone in Celadon", no way there */
         snprintf(b->stuckWhy, sizeof b->stuckWhy, "Still for 2 minutes: %s", b->goal);
