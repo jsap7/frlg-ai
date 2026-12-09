@@ -35,6 +35,7 @@ typedef struct {
                       battle, a scene or a gym), so neither waits long for the other */
     bool rested;   /* its last trade was 30 game minutes ago or more (one that evolves a party member doesn't wait for that) */
     bool national; /* the National Pokédex: Pokémon past Mew can go */
+    bool champion; /* past the Hall of Fame: it lends for others' Pokédex; before, it trades only for what it gains itself */
     int count;
     struct {
         int species, into;      /* national numbers; into: what trading it evolves it into (0: nothing, or it holds an Everstone) */
@@ -59,6 +60,8 @@ typedef struct {
     double endedAt, savedAt;
     long lastFrontier;
     int stuckSeen; /* the bot's stuck count last reported */
+    int stuckMap, stuckStreak; /* ...where the last ones were, and how many there in a row (see play: a reboot) */
+    long stuckFirst;
     RunStats stats;
     int counted[4]; /* the bot's battles, trainer battles, wins and stuck count already added to the stats */
     int badgeRead, badgeReads;  /* a badge count, and how many reads in a row it's held: a new one counts once it's held */
@@ -474,6 +477,19 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         printf("Run %d (%s, %s) stuck on %s (%d, %d): %s; saved %s\n", index + 1, GAMES[r->game].name, botStarterName(r->starter),
                frMapLabel(r->fr, s.mapGroup, s.mapNum), s.x, s.y, r->bot.stuckWhy, path);
         event(f, index, EVENT_STUCK, 0, "Stuck, repairing: %s", r->bot.stuckWhy);
+        /* Four stalls on one map inside a game hour: its plans start over from nothing, as after a fleet restart (a fresh
+           bot from run 5's save at Mt. Ember's foot sailed home at once; its own stood there, self-repairing, for hours) */
+        long at = frFrames(r->fr);
+        int map = s.mapGroup << 8 | s.mapNum;
+        if (map == r->stuckMap && at - r->stuckFirst < 60 * 3600 && at >= r->stuckFirst) r->stuckStreak++;
+        else r->stuckMap = map, r->stuckFirst = at, r->stuckStreak = 1;
+        if (r->stuckStreak >= 4) {
+            printf("Run %d rebooted its plans after %d stalls on %s\n", index + 1, r->stuckStreak, frMapLabel(r->fr, s.mapGroup, s.mapNum));
+            event(f, index, EVENT_STUCK, 0, "Plans rebooted after %d stalls here", r->stuckStreak);
+            int stuck = r->bot.stuck;
+            startBot(f, r);
+            r->bot.stuck = r->stuckSeen = stuck, r->stuckStreak = 0;
+        }
     }
     if (r->bot.done) { /* the run's over: keep what it learned */
         r->ended = true, r->endedAt = now();
@@ -551,6 +567,7 @@ static void card(Fleet *f, Run *r) {
                                                                             itself: trades are all it's there for */
     c.rested = !r->tradedAt || frFrames(fr) - r->tradedAt > (idle ? 3 : 30) * 3600;
     c.national = frFlag(fr, 0x840); /* FLAG_SYS_NATIONAL_DEX */
+    c.champion = frFlag(fr, 0x82C);
     for (int i = 0; i < s.partyCount; i++) {
         FRMonData d;
         if (!frPartyData(fr, i, &d)) continue;
@@ -621,9 +638,12 @@ static void match(Fleet *f) {
                     bool past = x->party[a].species > DEX_KANTO || y->party[b].species > DEX_KANTO;
                     if (!x->party[a].fit || !y->party[b].fit || (past && !(x->national && y->national))) continue;
                     /* x gets y's (and what it evolves into, at x) and its own back evolved; so does y */
-                    int wanted = 0, forX[3] = {y->party[b].species, y->party[b].into, x->party[a].into},
+                    int wantX = 0, wantY = 0, forX[3] = {y->party[b].species, y->party[b].into, x->party[a].into},
                         forY[3] = {x->party[a].species, x->party[a].into, y->party[b].into};
-                    int score = worth(x, forX, &wanted) + worth(y, forY, &wanted), evolves = !!x->party[a].into + !!y->party[b].into;
+                    int score = worth(x, forX, &wantX) + worth(y, forY, &wantY), evolves = !!x->party[a].into + !!y->party[b].into, wanted = wantX + wantY;
+                    if ((!x->champion && !wantX && !x->party[a].into) || (!y->champion && !wantY && !y->party[b].into))
+                        continue; /* (one still on its way to the League only trades for its own gain: run 1, training for the League,
+                                     was pulled to the Cable Club again and again to lend its party to the post-game runs) */
                     if (!evolves && (!x->rested || !y->rested)) continue;
                     score += 5 * evolves, wanted += evolves;
                     if (wanted && score > best) best = score, pick[0] = i, pick[1] = j, pick[2] = a, pick[3] = b;
