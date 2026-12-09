@@ -3437,6 +3437,9 @@ static int decide(Bot *b, FR *fr) {
             }
             if (b->sailRows && name && strstr(name, "VermilionCity_EventScript_CheckTicket")) break; /* Vermilion's pier, on the way to
                                        the ferry: the Seagallop's list (the row it wants: see the choice list), not a wall */
+            if (name && strstr(name, "_EventScript_ExitedTicketCheck")) break; /* Vermilion's pier, walking off it: only sets a var, never
+                                       turns you back; counted, it walled the pier off from the city after two trips (every run
+                                       stood at (23,34), "Heal up: no way there from here", and run 2 blacked out hurt) */
             int key = (here.group << 8 | here.num) * FR_MAX_EVENTS + i, slot = 0; /* by the tile: a guard that turns you back fires
                                                                          the same one again; Route 23's let you on, each its own */
             while (slot < 7 && b->scenes[slot] && b->sceneMaps[slot] != key) slot++;
