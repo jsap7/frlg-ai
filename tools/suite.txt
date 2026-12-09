@@ -23,3 +23,4 @@ sevii-sapphire  | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 FLEET=all   
 brock-a         | e4:26 | brock-lg2.state          | LG=1 STARTER=2                         | 30000  | win
 brock-b         | e4:39 | brock-lg2.state          | LG=1 STARTER=2                         | 30000  | win
 brock-c         | e4:143 | brock-lg2.state         | LG=1 STARTER=2                         | 30000  | win
+sapphire-cut    | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 RUSH=1 REACH=SixIsland_DottedHole_1F | 40000 | noblack reach
