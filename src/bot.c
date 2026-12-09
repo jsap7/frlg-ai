@@ -3907,7 +3907,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
             for (int k = 1; k < 8; k++) slot = b->skipUntil[k] < b->skipUntil[slot] ? k : slot;
             if (here == e->map) {
                 b->skip[slot] = e->script, b->skipUntil[slot] = frFrames(fr) + 600 * 3600;
-                bool known = false; /* knocked out: it's back after the League's beaten again (see rematching) */
+                bool known = dexStaticLeft(fr, n, here); /* knocked out: it's back after the League's beaten again (see
+                                       rematching); not while another of its kind is still on its map (Route 16's Snorlax) */
                 for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
                 if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
             }
@@ -4207,7 +4208,8 @@ static int decide(Bot *b, FR *fr) {
             if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && !(n == sr.species && sr.tries[n] < 40) &&
                 staticGone(fr, p->e[n].map, p->e[n].script, here)) { /* (from anywhere: run 1, restarted by a deploy, forgot Moltres
                                        was knocked out and never went back; not the one the soft reset's about to put back) */
-                bool known = false;
+                bool known = dexStaticLeft(fr, n, here); /* (not while another of its kind is still on its map: the plan,
+                                       cached, can still name the one that's gone) */
                 for (int k = 0; k < b->goneCount; k++) known |= b->gone[k] == n;
                 if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
             }

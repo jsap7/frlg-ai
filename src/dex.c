@@ -523,6 +523,14 @@ static void family(Weigh *x, int s, bool breed) {
     if (better(&w, &x->best[s])) x->best[s] = w;
 }
 
+bool dexStaticLeft(FR *fr, int national, int here) {
+    const DexTable *t = dexTable(fr);
+    for (int k = 0; k < t->count; k++)
+        if (t->sources[k].how == DEX_STATIC && t->sources[k].species == national && !dexStaticGone(fr, t->sources[k].map, t->sources[k].script, here))
+            return true;
+    return false;
+}
+
 /* A one-off battle (source i) whose Pokémon is gone from its map while another of its kind is still on its own: two Snorlax
    (Routes 12 and 16), the Power Plant's two Electrode. One of a kind stays the way to it, gone or not: the errand finds it
    gone and lets it go (bot.c's getErrand), and a legendary's boulders wait (legendPast). Only for this game as it stands. */
@@ -742,7 +750,8 @@ int dexBreed(FR *fr, int *parent, bool *ditto) {
         if (t->egg[e] != e || !t->breeds[e] || fleetBreeding[e]) continue;
         bool self = !frOwned(fr, e), lacked = self || fleetLack[e], mine = self;
         int have = copies(e, own), branches = copiesFor(fr, t, e, own, 0);
-        if (branches + lacked <= have) continue;
+        if ((branches > lacked ? branches : lacked) <= have) continue; /* (the larger need, not both: a loan to the one lacking it
+                                       comes back) */
         for (int c = 1; c <= DEX_KANTO && branches && !mine; c++) mine = c != e && t->egg[c] == e && !frOwned(fr, c) && mustMake(fr, c, own);
         int best = 0;
         for (int p = 1; p < DEX_SPECIES; p++)

@@ -142,6 +142,8 @@ bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open n
    map): fought or caught, or woken (Snorlax: gone whatever comes of it). The plan passes over one that's gone for another of
    its kind still waiting (Route 16's Snorlax). */
 bool dexStaticGone(FR *fr, int map, uint32_t script, int here);
+bool dexStaticLeft(FR *fr, int national, int here); /* a one-off battle of that species still on its map (the other Snorlax, the
+                                                       other Electrode): one gone of two isn't the species gone */
 const char *dexHowName(int how);     /* "grass", "Old Rod"... */
 const char *dexNeedName(int need);   /* "the Poké Flute"... */
 const char *dexActionName(int action); /* "caught", "catch", "hunt"... */

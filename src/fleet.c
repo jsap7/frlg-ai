@@ -605,6 +605,12 @@ static void card(Fleet *f, Run *r) {
             c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level};
         }
     }
+    FRDaycare dc; /* (the Day Care's two: a parent away for a hatch is still held, as dex.c's ownCopies counts it) */
+    if (frFlag(fr, 0x82C) && frDaycare(fr, &dc))
+        for (int k = 0; k < 2; k++) {
+            int nat = dc.species[k] ? frNational(fr, dc.species[k]) : 0;
+            if (nat > 0 && nat <= DEX_KANTO && c.copies[nat] < 255) c.copies[nat]++;
+        }
     c.breeding = r->bot.breedFor, c.committed = r->bot.breedActive, c.champion = frFlag(fr, 0x82C);
     const DexPlan *plan = &r->bot.dex; /* (the bot keeps it current) */
     for (int n = 1; n <= DEX_KANTO; n++) {
