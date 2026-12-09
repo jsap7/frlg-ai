@@ -24,11 +24,16 @@ grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how s
     esac
 done > out/suite/commands.txt
 started=$(date +%s)
-tr '\n' '\0' < out/suite/commands.txt | xargs -0 -P "${JOBS:-6}" -I{} sh -c '{}'
+tr '\n' '\0' < out/suite/commands.txt | xargs -0 -P "${JOBS:-6}" -n 1 sh -c # (each line whole to sh -c: -I's replacement stops at 255
+                                                                            # bytes, and a longer line never ran, its line left out)
 pass=0 fail=0
 grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how save env frames checks; do
-    name=$(echo $name); [ -f out/suite/$name.log ] || continue
+    name=$(echo $name)
+    [ $# -gt 0 ] && ! echo " $* " | grep -q " $name " && continue
     log=out/suite/$name.log bad=""
+    grep -q '^END' $log 2>/dev/null || bad=" didn't-finish" # (every run ends with its END line: none, and it never ran, its save
+                                                            # didn't load, or it died, which the checks below would pass)
+    [ -f $log ] || checks=""
     for c in $checks; do
         case $c in
         noblack) grep -q 'blacked 1' $log && bad="$bad blackout" ;;
