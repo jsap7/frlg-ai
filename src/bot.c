@@ -518,7 +518,8 @@ static double catchOdds(Bot *b, FR *fr, int ball, int rate, int hp, int maxHp, u
    it wants (a ball or bait at it): each counts, and adds its chance of a catch to the species' tally (an encounter a quarter:
    Chansey's with bait, the hardest's). At 3, when it would have been caught 19 times in 20, or 150 balls, it's set aside for
    two game hours: not wanted by the plan (dexAside), a one-off run from as when out of balls, and no more tries counted.
-   A shiny never is (its tries just stop counting). */
+   A shiny never is, nor Snorlax (in the road): past those its tries go on counting, ball by ball, or a long Snorlax catch
+   would read as no progress, a stall in 10 minutes (and, before the Hall of Fame, a rush after two). */
 enum { CATCH_ODDS = 3, CATCH_BALLS = 150, CATCH_ASIDE = 120 * 3600 };
 static bool catchAside(const Bot *b, FR *fr, int national) {
     for (int i = 0; i < 8; i++)
@@ -539,7 +540,11 @@ static void catchTry(Bot *b, FR *fr, int national, double odds, bool counts, boo
     if (b->catchTally[at].until) b->catchTally[at].odds = b->catchTally[at].tries = b->catchTally[at].until = 0; /* (set aside and
                                        back: a fresh go) */
     b->catchTally[at].at = now;
-    if (b->catchTally[at].odds >= CATCH_ODDS || b->catchTally[at].tries >= CATCH_BALLS) return; /* (a shiny's, on past them) */
+    if (b->catchTally[at].odds >= CATCH_ODDS || b->catchTally[at].tries >= CATCH_BALLS) { /* (one never set aside, on past them: still
+                                       progress) */
+        b->catchWork += counts && !mayAside;
+        return;
+    }
     b->catchTally[at].odds += odds, b->catchTally[at].tries++, b->catchWork += counts;
     if ((b->catchTally[at].odds >= CATCH_ODDS || b->catchTally[at].tries >= CATCH_BALLS) && mayAside) b->catchTally[at].until = now + CATCH_ASIDE;
 }
