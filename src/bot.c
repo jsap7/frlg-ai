@@ -2612,31 +2612,46 @@ static int roadLead(const FRState *s, int cap) {
    road; everyone raised to their top level), by at
    least STORY_GAIN. A rare one counts for less (a long hunt): of those within 3/4 of the best, the likeliest met. One at a
    time: once it's caught the party's weighed again with it. One hunted for STORY_HUNT frames all told and not caught is
-   let go till the next gym. Worked out again when the party's species, the wild ones open, the fleet's or the gym change
+   let go till the next gym, and after STORY_TOTAL of hunting for it nothing more is (see storyHunting). Up to
+   STORY_CANDIDATES weighed, likeliest first (more than the first routes ever have open). Worked out again when the party's species, the wild ones open, the fleet's or the gym change
    (not every level: they're weighed at the trainers' top level). Returns its national number, 0 for none. */
-enum { STORY_GAIN = 5, STORY_HUNT = 20 * 3600, STORY_CANDIDATES = 10 };
+enum { STORY_GAIN = 5, STORY_HUNT = 20 * 3600, STORY_TOTAL = 45 * 3600, STORY_CANDIDATES = 24 };
 static _Thread_local struct {
     FR *fr;
     uint32_t key;
-    int want, gym, hunted, dropped[16], dropCount;
+    int want, gym, total, dropCount, hunted[DEX_KANTO + 1]; /* frames spent hunting each (and all told) since the gym changed */
+    bool dropped[DEX_KANTO + 1], hunting;                    /* let go till the next gym; hunting at the last look */
     long at;
     int count, species[STORY_CANDIDATES], odds[STORY_CANDIDATES]; /* the candidates (national), their best odds open now, */
     double gain[STORY_CANDIDATES];                                 /* and what each adds (teamCatchGain) */
 } story;
 
-/* As the team's wants are looked at (every 2 seconds): the frames since then spent hunting count against the want. */
+/* As the team's wants are looked at (every 2 seconds on the overworld): the frames since the last look, battles and all,
+   count against the want if the bot was hunting then or is now. Kept per species, so a want that flips with where the bot
+   is (Rattata here, Spearow there) doesn't start its clock again; STORY_TOTAL all told and nothing more's hunted till the
+   next gym. A game started again (the frames gone back): all forgotten. */
 static void storyHunting(Bot *b, FR *fr) {
     long now = frFrames(fr);
-    if (story.fr == fr && story.want > 0 && now > story.at && now - story.at < 600 && (b->activity == BOT_HUNT || b->activity == BOT_CATCHING))
-        story.hunted += (int)(now - story.at);
-    story.at = now;
-    if (story.want > 0 && story.hunted > STORY_HUNT && story.dropCount < 16) /* (too long: let go) */
-        story.dropped[story.dropCount++] = story.want, story.want = 0, story.hunted = 0, story.key = 0;
+    bool hunting = b->activity == BOT_HUNT || b->activity == BOT_CATCHING;
+    if (story.fr == fr && now < story.at) story.fr = NULL; /* (storyCatch starts afresh) */
+    if (story.fr == fr && story.want > 0 && story.want <= DEX_KANTO && now > story.at && (hunting || story.hunting)) {
+        int spent = (int)(now - story.at < 2 * STORY_HUNT ? now - story.at : 2 * STORY_HUNT);
+        story.hunted[story.want] += spent, story.total += spent;
+    }
+    story.at = now, story.hunting = hunting;
+    if (story.want > 0 && story.want <= DEX_KANTO && story.hunted[story.want] > STORY_HUNT) /* (too long: let go) */
+        story.dropped[story.want] = true, story.dropCount++, story.want = 0, story.key = 0;
+    if (story.want > 0 && story.total > STORY_TOTAL) story.dropCount++, story.want = 0, story.key = 0; /* (all told: see storyCatch) */
 }
 
 static int storyCatch(FR *fr, const FRState *s, const FRMon *have, int haveCount, const FRMon *wild, const int *odds, int w, int gym,
                       const int *trainers, int ahead) {
-    if (story.fr != fr || story.gym != gym) story.fr = fr, story.gym = gym, story.want = 0, story.hunted = 0, story.dropCount = 0, story.key = 0;
+    if (story.fr != fr || story.gym != gym) {
+        long at = story.fr == fr ? story.at : frFrames(fr);
+        memset(&story, 0, sizeof story);
+        story.fr = fr, story.gym = gym, story.at = at;
+    }
+    if (story.total > STORY_TOTAL) return story.want = 0; /* (hunted long enough for this gym: on with the story) */
     uint32_t key = (uint32_t)gym * 2654435761u + (uint32_t)s->partyCount;
     for (int i = 0; i < s->partyCount; i++) key = key * 31 + s->party[i].speciesId;
     for (int i = 0; i < w; i++) key = key * 31 + (uint32_t)wild[i].speciesId * 2 + dexFleetHas(wild[i].speciesId);
@@ -2655,7 +2670,7 @@ static int storyCatch(FR *fr, const FRState *s, const FRMon *have, int haveCount
             int sp = wild[i].speciesId, fam = dexFamily(fr, sp);
             bool skip = dexFleetHas(sp) || frOwned(fr, sp);
             for (int k = 0; k < heldCount && !skip; k++) skip = held[k] == fam;
-            for (int k = 0; k < story.dropCount && !skip; k++) skip = story.dropped[k] == sp;
+            skip |= sp > 0 && sp <= DEX_KANTO && story.dropped[sp];
             if (!skip) cands[story.count] = wild[i], story.species[story.count] = sp, story.odds[story.count++] = odds[i];
         }
         memset(story.gain, 0, sizeof story.gain);
@@ -2676,8 +2691,10 @@ static int storyCatch(FR *fr, const FRState *s, const FRMon *have, int haveCount
         int rank = near * 1000 + story.odds[i];
         if (story.gain[i] >= STORY_GAIN && value[i] >= best * 0.75 && rank > most) most = rank, pick = story.species[i];
     }
-    if (pick != story.want) story.want = pick, story.hunted = 0;
-    return pick;
+    for (int i = 0; i < story.count; i++) /* the want so far kept while it's still among those (walking Route 2 to Route 22 it
+                                             flipped Caterpie, Mankey, Caterpie... and caught both: a new game's Charmander) */
+        if (story.species[i] == story.want && story.gain[i] >= STORY_GAIN && value[i] >= best * 0.75) pick = story.want;
+    return story.want = pick;
 }
 
 /* What the team wants that the Pokédex lacks (dex.h's `team`, so caught now, rare or not): an HM's learner when no one we
