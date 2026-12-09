@@ -774,7 +774,8 @@ static int battle(Bot *b, FR *fr) {
                                        progress if it's weakened */
                 FRSpecies sp;
                 double odds = frSpeciesInfo(fr, foeSpecies, &sp) ? catchOdds(b, fr, b->ball, sp.catchRate, foe->hp, foe->maxHp, foe->status) : 0;
-                catchTry(b, fr, national, odds, foe->hp * 2 <= foe->maxHp || foe->status & 0x67, !shiny);
+                catchTry(b, fr, national, odds, foe->hp * 2 <= foe->maxHp || foe->status & 0x67, !shiny && national != 143); /* (not
+                                       Snorlax: it's in the road, so it's never set aside, as before: balls till they're out) */
             }
             if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
             if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
@@ -3923,15 +3924,10 @@ static int decide(Bot *b, FR *fr) {
     progress += b->catchWork; /* (a long catch's tries, while they're getting somewhere: see catchTry) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
-    /* ...and every ball thrown in a battle (the bag's balls going down in one, its bag screen too: each is spent for good): a
-       one-off's catch can take fifty at one a quarter-minute, past the 10 minutes a stall gets (Zapdos, 3 in 255, at 26% HP with
-       nothing to put it to sleep: "No progress in 10 minutes: Catch ZAPDOS: throw a Poké Ball", from run 2's Power Plant saves
-       once it had its balls) */
-    static _Thread_local struct { const Bot *b; int held; long count; } thrown;
-    if (thrown.b != b) thrown.b = b, thrown.held = -1, thrown.count = 0;
-    int ballsNow = ballsHeld(b, fr);
-    if ((s.battle || b->inBattle) && thrown.held > ballsNow) thrown.count += thrown.held - ballsNow;
-    thrown.held = ballsNow, progress += thrown.count;
+    /* (a one-off's catch can take fifty balls at one a quarter-minute, past the 10 minutes a stall gets: Zapdos, 3 in 255, at 26%
+       HP with nothing to put it to sleep, "No progress in 10 minutes: Catch ZAPDOS: throw a Poké Ball" from run 2's Power Plant
+       saves; catchWork above counts those, and stops counting once a hopeless catch is set aside, where counting every ball
+       thrown would hide a futile hunt till the money ran out) */
     if (progress != b->progress || !s.partyCount || b->tradeReady) {
         if (progress - b->progress != (b->explored / 8 - b->exploredWas)) memset(b->tilesSeen, 0, sizeof b->tilesSeen); /* (real progress:
                                        the ground's new again; new ground alone keeps what it's seen, so a loop runs out of it) */
