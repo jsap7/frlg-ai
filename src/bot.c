@@ -120,6 +120,7 @@ void botInit(Bot *b, int starter, int mission) {
     b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
     b->todoAt = -100000, b->healShopAt = b->leagueShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
     b->walledAt = -100000; /* (0 read as walled in the Mansion for a bot's first 20 game seconds) */
+    b->breedAt = -100000, b->breedX = -1;
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
@@ -1064,12 +1065,24 @@ static bool holdsMail(FR *fr, int slot) {
     return strstr(name, "MAIL") != NULL;
 }
 
+static bool eggIn(FR *fr, int slot) { /* an egg in that party slot (FRState's party has it as what it'll hatch as, Lv 5) */
+    FRMonData d;
+    return frPartyData(fr, slot, &d) && d.egg;
+}
+
+/* Breeding's steps (see breedJob, below) */
+enum { BREED_NONE, BREED_FETCH, BREED_STORE, BREED_DEPOSIT, BREED_EGG, BREED_RETRIEVE, BREED_WALK, BREED_REJECT };
+
 static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     const TeamPick *p = b->swapping ? &b->fetch : b->raising ? &b->raise : b->opening ? &b->opener : &b->pick; /* (a fetch first: run 4
                                        took Spearow out for Farfetch'd's trade with a raise on, looked for the raise's, and closed the PC) */
     int members = 0; /* the party's count only catches up once the box screen closes */
     for (int i = 0; i < s->partyCount; i++) members += s->party[i].speciesId != 0;
     bool fetch = b->teamOp == TEAM_FETCH && p->partySlot < 0 && stillStored(fr, p), store = fetch && members == 6;
+    int put = -1; /* a store on its own (b->breedStore: room at the Day Care for an egg, or the parent back): who, while it's there */
+    for (int i = 0; b->breedStore && !fetch && i < s->partyCount; i++)
+        if (s->party[i].speciesId && s->party[i].speciesId == b->storeSpecies && s->party[i].level == b->storeLevel && !holdsMail(fr, i)) put = i;
+    bool deposit = put >= 0;
     int slot = -1; /* the pick's party slot, if it's in the party */
     for (int i = 0; i < s->partyCount && b->teamOp == TEAM_LEAD; i++) /* of two the same, the one nearest its level, not by its old slot
                                        (run 4's Fearows, 37 and 33, swapped places for hours: once swapped, slot 5 held the other) */
@@ -1081,6 +1094,7 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     b->activity = BOT_TEAM;
     b->pcRound = true; /* (see botStep's loop watchdog) */
     if (store) snprintf(b->goal, sizeof b->goal, "Make room: store a Pokémon in the PC");
+    else if (deposit) snprintf(b->goal, sizeof b->goal, "Make room: store %s in the PC", s->party[put].species);
     else if (fetch) snprintf(b->goal, sizeof b->goal, "Take %s out of the PC", p->name);
     else if (lead) snprintf(b->goal, sizeof b->goal, "Put %s first in the party", p->name);
     else if (pair) snprintf(b->goal, sizeof b->goal, "Put %s second, for a double battle", s->party[partner].species);
@@ -1104,13 +1118,18 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
         because(b, "It opened the PC 4 times in 10 game minutes");
         return press(b, FR_B, 4, 12, "B");
     }
+    if ((mu->menu == FR_MENU_CHOICE || mu->menu == FR_MENU_PC) && !fetch && !deposit)
+        b->talking = false; /* (logging off: B for what's left of it, not A, which held into the field once the PC let go of it
+                               opened it again, and round: runs 1 and 3 at Four Island's PC for hours, never back on the field) */
     switch (mu->menu) {
     case FR_MENU_CHOICE: /* "Which PC should be accessed?": someone's (later Bill's) PC is first; B logs off */
-        return fetch ? pickRow(b, mu->cursor, 0, "SOMEONE'S PC") : press(b, FR_B, 4, 12, "LOG OFF");
+        return fetch || deposit ? pickRow(b, mu->cursor, 0, "SOMEONE'S PC") : press(b, FR_B, 4, 12, "LOG OFF");
     case FR_MENU_PC:
+        if (deposit) return pickRow(b, mu->cursor, 1, "DEPOSIT");
         return fetch ? pickRow(b, mu->cursor, store ? 1 : 0, store ? "DEPOSIT" : "WITHDRAW") : press(b, FR_B, 4, 12, "SEE YA!");
     case FR_MENU_BOXES: {
         int target = -1;
+        if (deposit) return mu->area == 1 ? pickRow(b, mu->cursor, put, "STORE") : press(b, FR_B, 4, 12, "B");
         if (fetch && !store && (mu->area == 2 || (mu->area == 0 && frBox(fr) != p->box))) { /* its box first: up to the box's
                                                                          name (area 2), where left and right turn the boxes */
             int ahead = (p->box - frBox(fr) + 14) % 14;
@@ -1127,9 +1146,9 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
                     if (teamHM(s->party[i].moves[k])) return true;
                 return false;
             };
-            for (int pass = 0; pass < 2 && target < 0; pass++)
+            for (int pass = 0; pass < 2 && target < 0; pass++) /* (never an egg: in the PC it doesn't hatch) */
                 for (int i = 1; i < s->partyCount; i++)
-                    if (s->party[i].speciesId && (pass || !field(i)) && !holdsMail(fr, i) && (target < 0 || s->party[i].level <= s->party[target].level))
+                    if (s->party[i].speciesId && (pass || !field(i)) && !holdsMail(fr, i) && !eggIn(fr, i) && (target < 0 || s->party[i].level <= s->party[target].level))
                         target = i;
         } else if (fetch && !store && mu->area == 0)
             target = p->boxSlot;
@@ -1140,7 +1159,7 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
         if (fetch && !store) b->tookSpecies = p->species, b->tookAt = frFrames(fr);
         return press(b, FR_A, 4, 12, p->name);
     }
-    case FR_MENU_BOX_ACTIONS: return fetch ? pickRow(b, mu->cursor, 0, store ? "STORE" : "WITHDRAW") : press(b, FR_B, 4, 12, "CANCEL");
+    case FR_MENU_BOX_ACTIONS: return fetch || deposit ? pickRow(b, mu->cursor, 0, store || deposit ? "STORE" : "WITHDRAW") : press(b, FR_B, 4, 12, "CANCEL");
     case FR_MENU_BOX_DEPOSIT: { /* the first box with room, from the one it opens on ("The BOX is full.") */
         static _Thread_local FRStored stored[420];
         int count = frStored(fr, stored, 420), held[14] = {0}, at = frChosenBox(fr), want = -1;
@@ -2233,8 +2252,8 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into; /* (any box:
                                                                                                  the PC turns them) */
         int at = frEvolution(fr, species, &into);
-        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep))
-            continue; /* (not past the cap; nor into what another run has: that comes by trade) */
+        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep) || (party && eggIn(fr, i)))
+            continue; /* (not past the cap; nor into what another run has: that comes by trade; nor an egg, that can't fight) */
         FRSpecies sp;
         frSpeciesInfo(fr, species, &sp);
         uint32_t exp = at > level ? frExperience(fr, sp.growth, at) - frExperience(fr, sp.growth, level) : 0;
@@ -3250,6 +3269,158 @@ static bool atOneOff(const Bot *b, FR *fr, const FRState *s) {
     return false;
 }
 
+/* ---- Breeding at Four Island's Day Care ----
+   What dexBreed picks (after the Hall of Fame: a species no run has to lend, the starters' first forms), hatched from a
+   parent of its family and a Ditto: both into the party (from the PC, at the nearest Pokémon Center), left with the Day Care
+   lady (YES, the party menu, STORE), walked about in the town till the old man outside has an egg (FLAG_PENDING_DAYCARE_EGG),
+   the egg taken (YES), the parent taken back (the lady again: YES, its row in her list, YES to the fee; any egg waiting
+   refused first, NO twice, or she won't), and walked about till it hatches (NO to a nickname). Ditto stays with her for the
+   next. The game says where it's at (the Day Care, the party's eggs), so a restart picks it up where it was. */
+typedef struct {
+    int dcParent, dcDitto;  /* the Day Care's two places: whose is the parent's, whose Ditto's (-1: not there) */
+    int deposit[2];         /* party slots to leave with her: the parent, Ditto (-1: already there, or not in the party) */
+    int store;              /* who goes to the PC to make room (-1: no one can) */
+    TeamPick fetch;         /* one to take out of the PC first */
+} Breeding;
+
+/* The job as the game stands (b->breedStep, and b->breedActive: a parent of its with her, or an egg in hand). mayStart: a new
+   one can be taken up (not after a stall, nor on a one-off's map, nor for the League again). */
+static int breedJob(Bot *b, FR *fr, const FRState *s, bool mayStart, Breeding *x) {
+    static _Thread_local struct { const Bot *b; int step; bool active; Breeding x; } last; /* (see the misread below) */
+    memset(x, 0, sizeof *x);
+    x->dcParent = x->dcDitto = x->deposit[0] = x->deposit[1] = x->store = -1;
+    b->breedActive = false;
+    if (!frFlag(fr, 0x82C) || b->mission != BOT_PLAY || !sevii() || !dexOpen(fr, 1u << DEX_NEED_RAINBOW_PASS)) return b->breedStep = BREED_NONE;
+    const DexTable *t = dexTable(fr);
+    FRDaycare dc;
+    frDaycare(fr, &dc);
+    FRMonData read;
+    for (int i = 0; i < s->partyCount + 2; i++) /* a Pokémon read mid-change (the game's frame not over at the screen's: an egg read
+                                                   as no one, and it walked off to put "" in the PC): as it was a moment ago */
+        if (i >= s->partyCount ? dc.species[i - s->partyCount] < 0 || dc.species[i - s->partyCount] >= 412
+                               : !frPartyData(fr, i, &read) || s->party[i].speciesId <= 0 || s->party[i].speciesId >= 440) {
+            if (last.b == b) *x = last.x, b->breedActive = last.active;
+            return b->breedStep = last.b == b ? last.step : BREED_NONE;
+        }
+    int others = 0; /* (two that aren't Ditto: not this job's doing, but one goes back so Ditto can go in) */
+    for (int i = 0; i < 2; i++) {
+        int n = dc.species[i] ? frNational(fr, dc.species[i]) : 0;
+        if (n && n == t->ditto) x->dcDitto = i;
+        else if (n) x->dcParent = i, others++;
+    }
+    int eggs = 0, kind = x->dcParent >= 0 ? frNational(fr, dc.species[x->dcParent]) : 0;
+    bool egg[6] = {0};
+    for (int i = 0; i < s->partyCount; i++) eggs += egg[i] = eggIn(fr, i);
+    if (frFrames(fr) - b->breedAt > 300 || frFrames(fr) < b->breedAt) { /* what to breed, every 5 game seconds */
+        bool ditto = false;
+        int parent = 0, e = dexBreed(fr, &parent, &ditto);
+        b->breedFor = ditto ? e : 0, b->breedParent = parent; /* (no Ditto: the plan hunts one first) */
+        b->breedAt = frFrames(fr);
+    }
+    int e = b->breedFor;
+    bool kin = e && kind > 0 && kind < DEX_SPECIES && (t->egg[kind] == e || (t->egg[kind] == 29 && e == 32));
+    b->breedActive = eggs > 0 || (x->dcParent >= 0 && kin); /* (under way for what it's breeding now: the fleet's claim on it, see
+                                       shareFleet; an old parent still with her isn't one, and runs 1 and 3 both went for Oddish) */
+    bool woman = !skipped(b, fr, frSym(fr, "FourIsland_PokemonDayCare_EventScript_DaycareWoman")), man = !skipped(b, fr, frSym(fr, "FourIsland_EventScript_DaycareMan"));
+    bool fee = x->dcParent < 0 || frMoney(fr) >= dc.fee[x->dcParent]; /* her fee for the parent back (short: on without it, and the
+                                       Mart's sale of valuables comes first, see decide) */
+    int p = -1, d = -1; /* the parent and Ditto in the party (not eggs) */
+    for (int i = 0; i < s->partyCount; i++) {
+        int n = egg[i] ? 0 : frNational(fr, s->party[i].speciesId);
+        if (n && n == t->ditto && d < 0) d = i;
+        if (n && n != t->ditto && n < DEX_SPECIES && e && (t->egg[n] == e || (t->egg[n] == 29 && e == 32)) && t->breeds[n] && (p < 0 || n == b->breedParent)) p = i;
+    }
+    /* Who'd go to the PC to make room: not an egg, nor one to leave with her, nor one holding mail, nor the only one left that
+       knows a field move (they only work from the party: the hatchling has its parent's Cut); the lowest level, the lead last */
+    for (int pass = 0; pass < 2 && x->store < 0; pass++)
+        for (int i = 0; i < s->partyCount; i++) {
+            if ((i == 0) != pass || egg[i] || i == p || i == d || holdsMail(fr, i)) continue;
+            bool only = false;
+            for (int k = 0; k < 4; k++) {
+                int mv = s->party[i].moves[k], knowers = 0;
+                for (int j = 0; mv && teamHM(mv) && j < s->partyCount; j++)
+                    for (int q = 0; j != i && j != p && j != d && !egg[j] && q < 4; q++) knowers += s->party[j].moves[q] == mv;
+                only |= mv && teamHM(mv) && !knowers;
+            }
+            if (!only && (x->store < 0 || s->party[i].level < s->party[x->store].level)) x->store = i;
+        }
+    bool room = s->partyCount < 6;
+    int step = BREED_NONE;
+    if (eggs) /* the egg's in hand: the parent back (Ditto stays), then steps till it hatches; with the party full, the hatch
+                 first (then the hatchling's the one put in the PC for it) */
+        step = x->dcParent >= 0 && woman && fee && room ? BREED_RETRIEVE : BREED_WALK;
+    else if (dc.egg && kin && x->dcDitto >= 0 && man) /* the old man has it */
+        step = room ? BREED_EGG : BREED_STORE;
+    else if (x->dcParent >= 0 && (!kin || others > 1) && woman && fee) /* done with that one (or another's to breed now): back */
+        step = room ? BREED_RETRIEVE : BREED_STORE;
+    else if (e && kin && x->dcDitto >= 0 && man) /* both with her: steps till there's an egg */
+        step = BREED_WALK;
+    else if (e && woman && (mayStart || b->breedActive)) { /* the parent and Ditto to leave with her */
+        x->deposit[0] = x->dcParent < 0 ? p : -1, x->deposit[1] = x->dcDitto < 0 ? d : -1;
+        bool needParent = x->dcParent < 0 && p < 0, needDitto = x->dcDitto < 0 && d < 0;
+        if (!needParent && !needDitto) step = BREED_DEPOSIT;
+        else { /* out of the PC first (the parent first) */
+            static _Thread_local FRStored st[420];
+            int count = frStored(fr, st, 420), pick = -1;
+            for (int i = 0; i < count; i++) {
+                int n = frNational(fr, st[i].speciesId);
+                bool want = needParent ? n != t->ditto && n < DEX_SPECIES && t->breeds[n] && (t->egg[n] == e || (t->egg[n] == 29 && e == 32)) : n == t->ditto;
+                if (want && (pick < 0 || (needParent && n == b->breedParent && frNational(fr, st[pick].speciesId) != b->breedParent))) pick = i;
+            }
+            bool inHand = x->deposit[0] >= 0 || x->deposit[1] >= 0;
+            if (pick >= 0 && (room || (!inHand && x->store >= 0))) {
+                x->fetch = (TeamPick){true, -1, st[pick].box, st[pick].slot, st[pick].speciesId, st[pick].level, st[pick].level, 0, ""};
+                memcpy(x->fetch.name, st[pick].species, sizeof x->fetch.name);
+                step = BREED_FETCH;
+            } else if (pick >= 0 && inHand) /* the party's full: the one in hand left with her first, which makes the room (rather
+                                               than put one of the team away: run 1's were the lead and those with field moves) */
+                step = BREED_DEPOSIT;
+        }
+    }
+    if (step == BREED_STORE && x->store < 0) step = eggs ? BREED_WALK : BREED_NONE; /* (no one to put away: on without) */
+    if ((step == BREED_RETRIEVE || step == BREED_DEPOSIT) && dc.egg) /* an egg waiting that isn't wanted (one's in hand, or it's
+                                       done with that pair): while it waits she only says her husband was looking for you, so NO to
+                                       him first, twice (run 3 asked her for Charizard back 60 times in two minutes) */
+        step = man ? BREED_REJECT : eggs ? BREED_WALK : BREED_NONE;
+    /* Under way and nothing to show for it in 90 game minutes (an egg, a hatch, one left with her or taken back): set aside two
+       hours, whatever it was at (each stall's 10 minutes; walking's steps count as progress, see decide), and then tried again
+       from where the game is */
+    static _Thread_local struct { const Bot *b; uint32_t key; } seen;
+    uint32_t key = dc.species[0] * 7919u + dc.species[1] * 31u + eggs * 3u + s->partyCount + (dc.egg ? 1000003u : 0) + e * 65537u;
+    if (frFrames(fr) < b->breedRest && frFrames(fr) + 120 * 3600 >= b->breedRest) step = BREED_NONE;
+    if (seen.b != b || seen.key != key || step == BREED_NONE) seen.b = b, seen.key = key, b->breedSince = frFrames(fr);
+    if (step != BREED_NONE && frFrames(fr) - b->breedSince > 90 * 3600)
+        b->breedRest = frFrames(fr) + 120 * 3600, b->breedSince = frFrames(fr), step = BREED_NONE;
+    last.b = b, last.step = step, last.active = b->breedActive, last.x = *x;
+    return b->breedStep = step;
+}
+
+/* A walk for an egg or a hatch counts as getting somewhere: the eggs' cycles gone down, and the Day Care's steps while both
+   are there and no egg's waiting (one is, and it's the old man that's wanted: a stall if it never gets to him). */
+static long breedProgress(FR *fr) {
+    long n = 0;
+    FRMonData d;
+    for (int i = 0; i < 6 && frPartyData(fr, i, &d); i++)
+        if (d.egg) n += 255 - d.friendship;
+    FRDaycare dc;
+    if (frDaycare(fr, &dc) && dc.species[0] && dc.species[1] && !dc.egg) n += (dc.steps[0] + dc.steps[1]) / 256;
+    return n;
+}
+
+/* Talking with the Day Care's people: her YES / NO questions and the old man's, by what they ask (the question's text). */
+static int breedAnswer(Bot *b, FR *fr, uint32_t text) {
+    const char *q = frSymName(fr, text);
+    int step = b->breedStep;
+    bool yes = b->talking, ours = q && !strncmp(q, "DayCare_Text_", 13); /* (another's question: as for any talk) */
+    if (!ours) {
+    } else if (strstr(q, "WouldYouLikeUsToRaiseMon") || strstr(q, "WeCanRaiseOneMore")) yes = step == BREED_DEPOSIT;
+    else if (strstr(q, "TakeYourMonBack") || strstr(q, "ItWillCostX")) yes = step == BREED_RETRIEVE;
+    else if (strstr(q, "TakeOtherOneBackToo")) yes = false; /* (Ditto stays for the next) */
+    else if (strstr(q, "DoYouWantEgg") || strstr(q, "IWillKeepDoYouWantIt")) yes = step == BREED_EGG;
+    snprintf(b->goal, sizeof b->goal, "%s: %s", ours ? "Day Care" : "Asked", yes ? "YES" : "NO");
+    return press(b, yes ? FR_A : FR_B, 4, 12, yes ? "YES" : "NO");
+}
+
 static int decide(Bot *b, FR *fr) {
     FRState s;
     frState(fr, &s);
@@ -3370,6 +3541,7 @@ static int decide(Bot *b, FR *fr) {
     long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges); /* only what can't go back: wins,
                                       not battles (crossing grass back and forth between two goals meets plenty, all run from) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
+    if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
     if (progress != b->progress || !s.partyCount || b->tradeReady)
         b->progress = progress, b->progressAt = frFrames(fr), b->recentObject[0] = b->recentObject[1] = 0, b->recentHunt = false;
     if (b->object && b->object != b->recentObject[0]) b->recentObject[1] = b->recentObject[0], b->recentObject[0] = b->object;
@@ -3491,6 +3663,36 @@ static int decide(Bot *b, FR *fr) {
             snprintf(b->goal, sizeof b->goal, "Trade %s", s.party[slot].species);
             return mu.cursor != slot ? press(b, mu.cursor < slot ? FR_DOWN : FR_UP, 4, 8, mu.cursor < slot ? "down" : "up") : press(b, FR_A, 4, 16, "A");
         }
+    }
+    /* the Day Care lady's party screen: the parent, then Ditto (A on them, A on STORE) */
+    if (b->breedStep == BREED_DEPOSIT && s.partyCount && frMenu(fr, &mu) && (mu.menu == FR_MENU_PARTY || mu.menu == FR_MENU_PARTY_ACTIONS) && !mu.battle &&
+        !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "FourIsland_PokemonDayCare")) {
+        const DexTable *t = dexTable(fr);
+        FRDaycare dc;
+        frDaycare(fr, &dc);
+        bool parentThere = false, dittoThere = false;
+        for (int i = 0; i < 2; i++) {
+            int n = dc.species[i] ? frNational(fr, dc.species[i]) : 0;
+            dittoThere |= n && n == t->ditto, parentThere |= n && n != t->ditto;
+        }
+        int slot = -1, e = b->breedFor;
+        FRMonData read;
+        for (int i = 0; i < s.partyCount; i++)
+            if (!frPartyData(fr, i, &read)) return press(b, 0, 0, 2, "wait"); /* (read mid-change: see breedJob) */
+        for (int pass = 0; pass < 2 && slot < 0; pass++) /* (the parent first) */
+            for (int i = 0; i < s.partyCount && slot < 0; i++) {
+                int n = eggIn(fr, i) ? 0 : frNational(fr, s.party[i].speciesId);
+                bool parent = n && n != t->ditto && n < DEX_SPECIES && t->breeds[n] && (t->egg[n] == e || (t->egg[n] == 29 && e == 32));
+                if (pass ? n && n == t->ditto && !dittoThere : parent && !parentThere) slot = i;
+            }
+        b->activity = BOT_TEAM;
+        if (slot < 0) return snprintf(b->goal, sizeof b->goal, "Day Care: no one else to leave"), press(b, FR_B, 4, 12, "B");
+        snprintf(b->goal, sizeof b->goal, "Leave %s at the Day Care", s.party[slot].species);
+        if (mu.menu == FR_MENU_PARTY) return pickRow(b, mu.cursor, slot, s.party[slot].species);
+        if (!mu.count) return press(b, 0, 0, 2, "wait"); /* (its list still being made) */
+        for (int i = 0; i < mu.count; i++)
+            if (mu.items[i] == 14) return pickRow(b, mu.cursor, i, "STORE"); /* (MENU_STORE) */
+        return press(b, FR_B, 4, 12, "B");
     }
     /* a script's list of choices, with one wanted (b->choiceRow: the Game Corner's coins and prizes, the Seagallop's ports): that
        row, once */
@@ -3645,6 +3847,26 @@ static int decide(Bot *b, FR *fr) {
             return pickRow(b, cursor, row, "this floor");
         }
     }
+    if (s.locked && b->breedStep && s.partyCount && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "FourIsland", 10)) { /* the Day Care's
+                                       people: her questions and his (see breedAnswer), and her list of the two she has (taking the
+                                       parent back: its row) */
+        uint32_t asked = frYesNoText(fr);
+        if (asked) return breedAnswer(b, fr, asked);
+        int row = !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "FourIsland_PokemonDayCare") ? frListRow(fr) : -1;
+        if (row >= 0 && b->breedStep == BREED_RETRIEVE) {
+            const DexTable *t = dexTable(fr);
+            FRDaycare dc;
+            frDaycare(fr, &dc);
+            int want = 2, e = b->breedFor; /* (EXIT, if the parent's not there; of two, one that isn't for what's bred now) */
+            for (int i = 0; i < 2; i++) {
+                int n = dc.species[i] ? frNational(fr, dc.species[i]) : 0;
+                bool kin = e && n > 0 && n < DEX_SPECIES && (t->egg[n] == e || (t->egg[n] == 29 && e == 32));
+                if (n && n != t->ditto && (want == 2 || !kin)) want = i;
+            }
+            snprintf(b->goal, sizeof b->goal, "Day Care: take the parent back");
+            return pickRow(b, row, want, want < 2 ? "this one" : "EXIT");
+        }
+    }
     if (s.locked) { /* A in conversations it started (so YES to the nurse); B otherwise (so NO to a nickname) */
         const char *what = !s.partyCount ? "Listen to the story" : b->justPicked ? "No nickname, thanks" : b->talking ? "Talk it through"
                          : b->trainerBattle && s.mapGroup == 4 && s.mapNum == 3 ? "Hear the rival out" : "Read on";
@@ -3710,6 +3932,7 @@ static int decide(Bot *b, FR *fr) {
     memset(goal, 0, sizeof goal);
     enum { NONE, DOOR, TRIGGER, TALK, EDGE, WALK, FISH } kind = NONE;
     int talkX = -1, talkY = -1, push = 1;
+    bool breedWalk = false; /* walking about for an egg or a hatch (see breedJob) */
     uint32_t sign = 0; /* talking to a sign-like event (it may cover several tiles) */
     int statueX = -1, statueY = -1; /* the Pokémon Mansion: a switch to press */
     int boulder = -1;               /* on a Strength puzzle's map: its STORY step */
@@ -3749,6 +3972,8 @@ static int decide(Bot *b, FR *fr) {
         static _Thread_local char who[96], wantedNames[96], text[96];
         const char *person = NULL, *what = "Head for Viridian City", *kindOf = NULL; /* kindOf: a label ending, like "_Mart" */
         bool shop = false, hunt = false, train = false, pc = false, gymStep = false, toSomeone = false; /* toSomeone: a gift or trade */
+        bool breeding = false; /* the Day Care's errand (see breedJob) */
+        Breeding breed;
         int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1, stoneSlot = -1, stone = 0, storeMap = -1;
         WorldRoute stoneRoute;
         if (frFindMap(fr, "CeladonCity_DepartmentStore_4F", &g, &n)) storeMap = g << 8 | n;
@@ -3773,6 +3998,7 @@ static int decide(Bot *b, FR *fr) {
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
         b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->healPP = b->opening = b->swapping = b->leagueStock = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
+        b->breedStep = BREED_NONE, b->breedStore = false; /* (breedJob says, below) */
         bool oneOff = atOneOff(b, fr, &s); /* at a one-off battle with the way open: its errand, nothing else here (see atOneOff) */
         if (stage == BOT_PLAY && b->mission == BOT_PLAY && !oneOff && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 &&
             strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && frFrames(fr) - b->healShopAt > 30 * 3600 &&
@@ -3847,6 +4073,7 @@ static int decide(Bot *b, FR *fr) {
             /* (a stone in the bag for one in the PC goes first: the six would put it back before it's used, and fetch it again) */
             bool stoneFirst = b->mission == BOT_PLAY && !quiet && stoneJob(b, fr, &s, &stoneSlot, &stone) && frHasItem(fr, stone);
             bool swap = !hurt && !b->rush && gym >= 0 && !stoneFirst && !quiet && labelEndsWith(fr, here, "_PokemonCenter_1F") && swapFor(b, fr, &s, gym);
+            breedJob(b, fr, &s, !quiet && !oneOff && !rematching && !b->rush && frMoney(fr) >= 2000, &breed); /* (see breedJob) */
             if (hurt) { /* before anything else: the catching stage heals first */
                 stage = BOT_CATCH;
             } else if (plateauFirst(fr, &s) && frFindMap(fr, "IndigoPlateau_Exterior", &g, &n)) { /* (see plateauFirst) */
@@ -3859,6 +4086,9 @@ static int decide(Bot *b, FR *fr) {
                 b->fetch = (TeamPick){true, -1, b->tradeBox, b->tradeSlot, b->tradeSpecies, b->tradeLevel, b->tradeLevel, 0, ""};
                 frSpeciesName(fr, b->tradeSpecies, b->fetch.name);
                 b->teamOp = TEAM_FETCH, b->swapping = true, b->storeSpecies = 0;
+                if (b->breedStep && breed.store >= 0) /* (breeding: not the parent or Ditto on their way to the Day Care, which run 1
+                                       put away for Dragonite and went back to the PC for after the loan) */
+                    b->storeSpecies = s.party[breed.store].speciesId, b->storeLevel = s.party[breed.store].level;
                 kindOf = "_PokemonCenter_1F", pc = true;
                 snprintf(text, sizeof text, "Take %s out of the PC, to lend", b->fetch.name);
                 what = text;
@@ -3873,6 +4103,9 @@ static int decide(Bot *b, FR *fr) {
                 }
                 kindOf = "_PokemonCenter_2F", what = b->tradeWhat;
                 because(b, "Trades are at a Pokémon Center's Cable Club, upstairs");
+            } else if (b->breedStep) { /* breeding at Four Island's Day Care (see breedJob): ahead of what's in reach and the hunt (no
+                                      run has one to lend, so nothing else gets it), its errand below, as the story's are */
+                stage = BOT_BEAT_BROCK, breeding = true;
             } else if (swap) { /* at a Pokémon Center: the six for the road (swapFor), one from the PC at a time */
                 b->teamOp = TEAM_FETCH, b->swapping = true;
                 kindOf = "_PokemonCenter_1F", pc = true;
@@ -4021,6 +4254,60 @@ static int decide(Bot *b, FR *fr) {
                 hunt = true, depth = 8, b->wantBalls = false;
         }
         if (stage == BOT_CATCH) {
+        } else if (stage == BOT_BEAT_BROCK && breeding) { /* the Day Care (see breedJob) */
+            static _Thread_local char breedText[96];
+            char sp[13] = "", parent[13] = "";
+            frSpeciesName(fr, b->breedFor, sp), frSpeciesName(fr, b->breedParent, parent);
+            const char *at = b->breedStep == BREED_DEPOSIT || b->breedStep == BREED_RETRIEVE ? "FourIsland_PokemonDayCare" : "FourIsland";
+            if (b->breedStep == BREED_FETCH || b->breedStep == BREED_STORE) kindOf = "_PokemonCenter_1F"; /* (the nearest: the only one
+                                       that knows a field move never goes in the PC, so the way on is as before) */
+            else if (frFindMap(fr, at, &g, &n)) destination = g << 8 | n;
+            depth = 48, what = breedText, b->activity = BOT_TEAM;
+            if (b->breedFor) because(b, "For the Pokédex: no run has a %s to lend, so one hatched from %s and a Ditto", sp, parent);
+            else because(b, "Nothing more to breed now: the parent comes back, Ditto stays for the next");
+            switch (b->breedStep) {
+            case BREED_FETCH: /* the parent or Ditto out of the PC, someone put away for them if the party's full */
+                b->fetch = breed.fetch, b->teamOp = TEAM_FETCH, b->swapping = true, pc = true;
+                b->storeSpecies = breed.store >= 0 ? s.party[breed.store].speciesId : 0, b->storeLevel = breed.store >= 0 ? s.party[breed.store].level : 0;
+                snprintf(breedText, sizeof breedText, "Take %s out of the PC, for the Day Care", b->fetch.name);
+                break;
+            case BREED_STORE: /* room for the egg, or the parent back */
+                b->breedStore = true, pc = true;
+                b->storeSpecies = s.party[breed.store].speciesId, b->storeLevel = s.party[breed.store].level;
+                snprintf(breedText, sizeof breedText, "Put %s in the PC: room for the Day Care", s.party[breed.store].species);
+                break;
+            case BREED_DEPOSIT:
+                person = "_EventScript_DaycareWoman";
+                snprintf(breedText, sizeof breedText, "Leave %s%s at the Day Care", breed.deposit[0] >= 0 ? s.party[breed.deposit[0]].species : "",
+                         breed.deposit[0] >= 0 && breed.deposit[1] >= 0 ? " and DITTO" : breed.deposit[1] >= 0 ? "DITTO" : "");
+                break;
+            case BREED_RETRIEVE:
+                person = "_EventScript_DaycareWoman";
+                snprintf(breedText, sizeof breedText, "Take the parent back from the Day Care");
+                break;
+            case BREED_EGG:
+            case BREED_REJECT:
+                person = "_EventScript_DaycareMan";
+                snprintf(breedText, sizeof breedText, "The Day Care man has an egg: %s", b->breedStep == BREED_EGG ? "take it" : "no, thanks");
+                break;
+            default: { /* walking about: steps */
+                int eggs = 0, left = 0;
+                for (int i = 0; i < s.partyCount; i++) {
+                    FRMonData d;
+                    if (frPartyData(fr, i, &d) && d.egg) eggs++, left = d.friendship > left ? d.friendship : left;
+                }
+                breedWalk = true;
+                if (eggs) snprintf(breedText, sizeof breedText, "Walk till the egg hatches (%d cycles left)", left);
+                else snprintf(breedText, sizeof breedText, "Walk till the Day Care has a %s egg", sp);
+            }
+            }
+            if (person) {
+                destArea = targetArea(fr, destination, at, person);
+                uint32_t script = frSym(fr, b->breedStep == BREED_EGG || b->breedStep == BREED_REJECT ? "FourIsland_EventScript_DaycareMan"
+                                                                                                     : "FourIsland_PokemonDayCare_EventScript_DaycareWoman");
+                if (script && script != b->recentObject[0]) /* (what a stall counts: see getErrand's) */
+                    b->recentObject[1] = b->recentObject[0], b->recentObject[0] = script;
+            }
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && !oneOff && frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter &&
                    frFrames(fr) >= b->quietUntil && strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && valuables(fr, NULL) &&
                    martNear(fr, here, s.x, s.y)) { /* short of money after the Hall of Fame: the valuables to a Mart (see sell) */
@@ -4709,6 +4996,24 @@ static int decide(Bot *b, FR *fr) {
                 same &= m.warps[i].warp == r.hop.warp || abs(m.warps[i].x - r.hop.x) + abs(m.warps[i].y - r.hop.y) <= 1;
                 if (same && worldArea(fr, here, m.warps[i].x, m.warps[i].y, true) == from) kind = DOOR, doorGoal(&m, b, i, goal);
             }
+        } else if (breedWalk) { /* back and forth across the town, steps for an egg or a hatch: to a tile 6 to 10 away (none where
+                                   wild ones turn up, nor water, a door or a trigger), and from there to another, on land (Four
+                                   Island's water has wild ones) */
+            if (!s.surfing) m.surf = false;
+            if (b->breedX < 0 || b->breedX >= w || b->breedY >= m.height || (s.x == b->breedX && s.y == b->breedY) || blocked(&m, b, b->breedX, b->breedY)) {
+                b->breedX = -1;
+                for (int y = 0; y < m.height; y++)
+                    for (int x = 0; x < w; x++) {
+                        int far = abs(x - s.x) + abs(y - s.y);
+                        goal[y * w + x] = far >= 6 && far <= 10 && !blocked(&m, b, x, y) && !m.water[y * w + x] && !frEncounterType(fr, m.group, m.num, x, y);
+                    }
+                for (int i = 0; i < m.warpCount; i++)
+                    if (m.warps[i].x >= 0 && m.warps[i].y >= 0 && m.warps[i].x < w && m.warps[i].y < m.height) goal[m.warps[i].y * w + m.warps[i].x] = 0;
+                for (int i = 0; i < m.coordCount; i++)
+                    if (m.coords[i].x >= 0 && m.coords[i].y >= 0 && m.coords[i].x < w && m.coords[i].y < m.height) goal[m.coords[i].y * w + m.coords[i].x] = 0;
+            } else
+                goal[b->breedY * w + b->breedX] = 1;
+            kind = WALK;
         } else if (hunt && !train && b->huntHow >= DEX_OLD_ROD) { /* fish: to ground beside water a rod reaches (then, there, the
                                                                     rod: below) */
             for (int y = 0; y < m.height; y++)
@@ -4839,6 +5144,8 @@ static int decide(Bot *b, FR *fr) {
     if (kind == NONE) return press(b, 0, 0, 20, "wait");
 
     int length = route(b, &m, s.x, s.y, goal, kind == TALK && abs(talkX - s.x) > abs(talkY - s.y));
+    if (breedWalk && kind == WALK) /* (the tile it's walking to, kept till it's there) */
+        b->breedX = length > 0 ? b->path[b->pathLength - 1][0] : -1, b->breedY = length > 0 ? b->path[b->pathLength - 1][1] : -1;
     if (sign && length >= 0) { /* of a sign's tiles, the one beside where the way ends */
         int ex = length ? b->path[b->pathLength - 1][0] : s.x, ey = length ? b->path[b->pathLength - 1][1] : s.y;
         for (int i = 0; i < m.signCount; i++)

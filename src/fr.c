@@ -1598,6 +1598,7 @@ static bool readData(FR *fr, uint32_t mon, bool party, FRMonData *d) {
     d->exp = substruct(fr, mon, 'G', 4);
     d->metLocation = misc >> 8 & 0xFF, d->metLevel = misc >> 16 & 0x7F, d->ball = misc >> 27 & 0xF;
     d->egg = substruct(fr, mon, 'M', 4) >> 30 & 1;
+    d->friendship = substruct(fr, mon, 'G', 8) >> 8 & 0xFF; /* (PP bonuses, then friendship: an egg's cycles left) */
     movesOf(fr, mon, d->moves);
     if (party) d->level = frRead(fr, mon + 84, 1), d->hp = frRead(fr, mon + 86, 2), d->maxHp = frRead(fr, mon + 88, 2);
     return true;
@@ -1630,6 +1631,53 @@ int frStoredData(FR *fr, FRMonData *out, int max) {
         out[n++].level = lo;
     }
     return n;
+}
+
+/* SaveBlock1.daycare, at 0x2F80 (GetDaycareState's): two of {an 80-byte box Pokémon, its mail, steps (a u32 at 0x88)}, 0x8C
+   bytes each. The egg waiting: FLAG_PENDING_DAYCARE_EGG, the flag Four Island's script checks to move the old man (0x266). */
+bool frDaycare(FR *fr, FRDaycare *out) {
+    memset(out, 0, sizeof *out);
+    uint32_t sb1 = frRead(fr, fr->saveBlock1, 4);
+    if (!inRAM(sb1)) return false;
+    for (int i = 0; i < 2; i++) {
+        uint32_t mon = sb1 + 0x2F80 + 0x8C * i;
+        if (!frRead(fr, mon, 4) || !(frRead(fr, mon + 19, 1) & 2)) continue; /* no one there (flags at 19: bit 1, has a species) */
+        out->species[i] = speciesOf(fr, mon), out->personality[i] = frRead(fr, mon, 4), out->steps[i] = frRead(fr, mon + 0x88, 4);
+        FRSpecies sp; /* (GetLevelAfterDaycareSteps: its EXP and the steps; the fee counts the levels between) */
+        uint32_t exp = substruct(fr, mon, 'G', 4);
+        int before = 1, after;
+        if (out->species[i] < 412 && frSpeciesInfo(fr, out->species[i], &sp)) {
+            while (before < 100 && frExperience(fr, sp.growth, before + 1) <= exp) before++;
+            for (after = before; after < 100 && frExperience(fr, sp.growth, after + 1) <= exp + out->steps[i];) after++;
+            out->level[i] = after, out->fee[i] = 100 + 100 * (after - before);
+        }
+    }
+    static _Thread_local FR *at;
+    static _Thread_local int flag;
+    if (at != fr) { /* checkflag (0x2B) is the script's first command */
+        uint32_t script = frSym(fr, "FourIsland_EventScript_TrySetDayCareManPos");
+        at = fr, flag = script && frRead(fr, script, 1) == 0x2B ? (int)frRead(fr, script + 1, 2) : 0x266;
+    }
+    out->egg = frFlag(fr, flag);
+    return true;
+}
+
+/* Task_YesNoMenu_HandleInput up: msgbox's text is loadword 0's, sGlobalScriptContext.data[0] (after the stack depth, the
+   native and script pointers, 20 on the stack and the command table's two ends: 0x64), which Std_MsgboxYesNo's message
+   shows. */
+uint32_t frYesNoText(FR *fr) {
+    static _Thread_local FR *at;
+    static _Thread_local uint32_t task, context;
+    if (at != fr) at = fr, task = frSym(fr, "Task_YesNoMenu_HandleInput"), context = frSym(fr, "sGlobalScriptContext");
+    return task && context && findTask(fr, task) >= 0 ? frRead(fr, context + 0x64, 4) : 0;
+}
+
+/* A ListMenu keeps itself in its task's data (ListMenuDummyTask's): the template (24 bytes), then the scroll and the row. */
+int frListRow(FR *fr) {
+    int list = findTask(fr, fr->listMenuTask);
+    if (list < 0) return -1;
+    uint32_t data = fr->tasks + 0x28 * list + 8;
+    return frRead(fr, data + 24, 2) + frRead(fr, data + 26, 2);
 }
 
 void frMapSectionName(FR *fr, int section, char out[24]) {

@@ -211,6 +211,15 @@ typedef struct {
     bool teaching;              /* a story step's TM or HM: working through the bag to teach it (learner: to whom) */
     int learner, teachMove;
     bool passing;               /* BOT_PLAY on its way somewhere or hunting (not training): wild battles it doesn't want are just in the way */
+    int breedFor, breedParent;  /* breeding at Four Island's Day Care (dexBreed, after the Hall of Fame): the species to hatch (0:
+                                   none), and the parent's species */
+    bool breedActive;           /* ...under way: a parent of its left there, or an egg in the party */
+    long breedAt, breedSince;   /* ...worked out then; and the job's been on since then with nothing hatched or handed over */
+    int breedStep;              /* what it's doing about it (BREED_FETCH...: see breedJob), 0 for nothing */
+    bool breedStore;            /* at the PC to put one away, nothing taken out (storeSpecies, storeLevel): room for the egg or
+                                   the parent */
+    int breedX, breedY;         /* walking for an egg or a hatch: the tile it's walking to, back and forth */
+    long breedRest;             /* the job set aside (stuck at it): not till then */
     bool trade;                 /* the fleet has a link-cable trade lined up (fleet.c): to a Pokémon Center's 2F, and wait there */
     char tradeWhat[96];         /* ...what it is, for showing: "Trade KADABRA for run 2's GRAVELER, and back" */
     bool tradeReady;            /* ...there, free to walk: the fleet can plug the cable in */
