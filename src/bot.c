@@ -868,7 +868,10 @@ static int battle(Bot *b, FR *fr) {
     }
     /* Poisoned or burned: each turn's end takes an eighth (badly poisoned, n sixteenths and climbing: its counter, if the status
        carries it), whatever else happens that turn (see ticking, below). In the wild, slower and low with healing in the bag:
-       it's fought as a trainer's one is (the plan, its items) rather than run from, as each failed try costs a hit and a tick. */
+       it's fought as a trainer's one is (the plan, its items) rather than run from, as each failed try costs a hit and a tick;
+       held there with no running (see noRun), the same however quick it is, and the heal comes before the trapped block below
+       (it returned first, so a poisoned one held by a Wobbuffet's Shadow Tag, a Dugtrio's Arena Trap or a Mean Look was never
+       healed, and fainting of it as the last one standing is a blackout). */
     int tickHp = 0;
     if (me->status & 0x98) {
         int n = (int)(me->status >> 8 & 15) + 1;
@@ -880,7 +883,7 @@ static int battle(Bot *b, FR *fr) {
     int theirLeft = 0;
     for (int i = 0, n = bt.trainer && tickHp ? frEnemyParty(fr, theirParty) : 0; i < n; i++) theirLeft += theirParty[i].speciesId && theirParty[i].hp > 0;
     bool lastFoe = !bt.trainer || theirLeft <= 1; /* (knocking it out ends the battle: no turn's end after) */
-    bool tickRisk = !bt.trainer && !wanted && tickHp && me->hp > 0 && me->hp <= tickHp * 2 && me->speed < foe->speed && healsHeld(fr) > 0;
+    bool tickRisk = !bt.trainer && !wanted && tickHp && me->hp > 0 && me->hp <= tickHp * 2 && (me->speed < foe->speed || noRun) && healsHeld(fr) > 0;
     if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !noRun && me->hp > 0 && foe->hp > 0 &&
         !tickRisk && (b->switchTo < 0 || spent || !frFlag(fr, 0x82C))) { /* (not with that one on the way in) (a
                                        one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
@@ -909,8 +912,9 @@ static int battle(Bot *b, FR *fr) {
        it hits anyway while someone else standing has a safe way to finish it: what comes back falls on it alone. One that can
        hurt it gets balls only when it's held there for good, not by a Wrap's few turns. */
     bool boxed = !bt.trainer && noRun && (!wanted || helpless || (!bt.once && me->hp * 100 < me->maxHp * b->runAt)) && me->hp > 0 && foe->hp > 0 &&
-                 bestScore * 8 < foe->hp && (danger <= 0 || lasting); /* (the guard as the catch code's own, above: a wanted one it can't
-                                       weaken, or with the one out low, isn't being caught there either) */
+                 bestScore * 8 < foe->hp && (danger <= 0 || lasting) && !tickRisk; /* (the guard as the catch code's own, above: a wanted
+                                       one it can't weaken, or with the one out low, isn't being caught there either) (poisoned or burned
+                                       and low, with healing in the bag: that first, see tickRisk) */
     int way = -1; /* (a move that's the way out, and why) */
     const char *wayWhy = "";
     bool dot = false;
@@ -1008,7 +1012,8 @@ static int battle(Bot *b, FR *fr) {
         uint32_t status = frBattlerStatus(fr, 0);
         bool ailing = (status & 7) > 1 || status & 0x20; /* (asleep or frozen: Jynx's Ice Punch took a sleeping Charizard's last 129) */
         bool thrifty = best >= 100 && (strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14) || (plan.margin >= TEAM_SPARE && !ailing));
-        int lead = b->switched ? -1 : planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_SWITCH, -1, 0, &plan);
+        int lead = b->switched || penned ? -1 : planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_SWITCH, -1, 0, &plan); /* (held
+                                       there, the game refuses the switch every turn, and the heal waited on it) */
         if (lead >= 0 && lead != bt.partySlot && s.party[lead].hp > 0 && plan.score > best) best = plan.score, b->switchTo = lead;
         int heal = 0, restores = 0;
         for (int k = HEAL_KINDS - 1; k >= 0 && (me->hp * 10 < me->maxHp * 6 || ailing || (danger >= me->hp && me->hp * 10 < me->maxHp * 9)); k--) {
@@ -1016,7 +1021,8 @@ static int battle(Bot *b, FR *fr) {
             if (!frItemCount(fr, item) || (ailing && k != RESTORE_KIND)) continue;
             if (!heal || HEALS_HP[k] >= me->maxHp - me->hp) heal = item, restores = HEALS_HP[k];
         }
-        if (heal && !stalled) { /* (losing either way, the plan's no guide: heal while it's low, if their next hit doesn't take it all back) */
+        if (heal && (!stalled || (ticking && penned))) { /* (losing either way, the plan's no guide: heal while it's low, if their next hit
+                                       doesn't take it all back) (no switching from a stalemate where it's held, and the tick won't wait) */
             bool losing = best < 100, low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
             int back = restores < me->maxHp - me->hp ? restores : me->maxHp - me->hp;
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
