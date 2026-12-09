@@ -453,6 +453,58 @@ static int bestBall(Bot *b, FR *fr) {
     return b->balls[2];
 }
 
+/* The chance one ball catches it, worked out as the game does: the catch rate times the ball's bonus (in tenths: Ultra 20,
+   Great 15, Poké 10), times (3 max HP - 2 HP) / 3 max HP, twice asleep or frozen, half again poisoned, burned or paralyzed;
+   then four shakes, each 1048560 / sqrt(sqrt(16711680 / that)) in 65536. A Lv 50 Articuno at 1 HP is 2 in 100 an Ultra
+   Ball, asleep 4 in 100. */
+static double catchOdds(Bot *b, FR *fr, int ball, int rate, int hp, int maxHp, uint32_t status) {
+    ballsHeld(b, fr);
+    int bonus = ball == b->balls[0] ? 20 : ball == b->balls[1] ? 15 : 10;
+    if (maxHp <= 0 || hp <= 0) return 0;
+    int odds = rate * bonus / 10 * (maxHp * 3 - hp * 2) / (maxHp * 3);
+    if (status & 0x27) odds *= 2;
+    if (status & 0xD8) odds = odds * 15 / 10;
+    if (odds > 254) return 1;
+    if (odds <= 0) return 0;
+    double shake = 1048560 / (int)sqrt((int)sqrt(16711680 / odds)) / 65536.0;
+    return shake * shake * shake * shake;
+}
+
+/* A long catch counts as progress while it's getting somewhere, so it isn't taken for a stall: run 3 threw 32 Ultra Balls at
+   Articuno (at 1 HP, 2 in 100 a ball: nothing on the team could put it to sleep), more than 10 game minutes, and caught it
+   just as the stall was counted (an earlier go had run out of balls the same way, and that stall came on the walk out, as
+   it came up B3F's ladder: "Read on"); run 5 fished up Seaking after Seaking in the Safari Zone, a few balls at each, 10 minutes
+   without one, and none of it counted (the bite's message reads as a scene, so the battle wasn't one sought out). A try is a
+   ball at a one-off or a shiny weakened to half its HP or less, or asleep or paralyzed, or a Safari Zone encounter with one
+   it wants (a ball or bait at it): each counts, and adds its chance of a catch to the species' tally (an encounter a quarter:
+   Chansey's with bait, the hardest's). At 3, when it would have been caught 19 times in 20, or 150 balls, it's set aside for
+   two game hours: not wanted by the plan (dexAside), a one-off run from as when out of balls, and no more tries counted.
+   A shiny never is (its tries just stop counting). */
+enum { CATCH_ODDS = 3, CATCH_BALLS = 150, CATCH_ASIDE = 120 * 3600 };
+static bool catchAside(const Bot *b, FR *fr, int national) {
+    for (int i = 0; i < 8; i++)
+        if (b->catchTally[i].species == national && frFrames(fr) < b->catchTally[i].until && b->catchTally[i].until - frFrames(fr) <= CATCH_ASIDE)
+            return true;
+    return false;
+}
+static void catchTry(Bot *b, FR *fr, int national, double odds, bool counts, bool mayAside) {
+    int at = -1, free = 0;
+    long now = frFrames(fr);
+    for (int i = 0; i < 8; i++) { /* its entry, else the least lately tried that isn't set aside */
+        bool aside = catchAside(b, fr, b->catchTally[i].species), wasAside = catchAside(b, fr, b->catchTally[free].species);
+        if (b->catchTally[i].species == national) at = i;
+        if (wasAside > aside || (wasAside == aside && b->catchTally[i].at < b->catchTally[free].at)) free = i;
+    }
+    if (at < 0) at = free, memset(&b->catchTally[at], 0, sizeof b->catchTally[at]), b->catchTally[at].species = national;
+    if (catchAside(b, fr, national)) return;
+    if (b->catchTally[at].until) b->catchTally[at].odds = b->catchTally[at].tries = b->catchTally[at].until = 0; /* (set aside and
+                                       back: a fresh go) */
+    b->catchTally[at].at = now;
+    if (b->catchTally[at].odds >= CATCH_ODDS || b->catchTally[at].tries >= CATCH_BALLS) return; /* (a shiny's, on past them) */
+    b->catchTally[at].odds += odds, b->catchTally[at].tries++, b->catchWork += counts;
+    if ((b->catchTally[at].odds >= CATCH_ODDS || b->catchTally[at].tries >= CATCH_BALLS) && mayAside) b->catchTally[at].until = now + CATCH_ASIDE;
+}
+
 /* A move that does no damage but wins the fight: sleep (the foe loses turns), paralysis (a faster one goes after, and a
    quarter of its turns), Leech Seed and poison (HP every turn). Worth a turn only in a fight that'll go on: 3 or more of
    its best hits (4 for poison), or one being caught (asleep or paralyzed, the ball's odds go up). Twice per foe at most:
@@ -464,6 +516,8 @@ static int statusMove(Bot *b, FR *fr, const FRBattler *me, const FRBattler *foe,
     static const char *POISON[] = {"TOXIC", "POISONPOWDER", "POISON GAS"};
     int key = foe->species << 8 | foe->level;
     if (key != b->statusFoe) b->statusFoe = key, b->statusTries = 0;
+    if (catching && frBattlerStatus(fr, 1) & 0x47) b->statusTries = 0; /* (asleep or paralyzed: it took, so once it wears off it's
+                                       tried again; a one-off's catch goes on for dozens of balls, a sleep for a few turns) */
     if (b->statusTries >= 2 || me->hp <= 0 || foe->hp <= 0) return -1;
     double turns = best > 0 ? ceil(foe->hp / best) : 99;
     bool statused = frBattlerStatus(fr, 1) & 0xFF, seeded = frBattlerSeeded(fr, 1);
@@ -587,7 +641,8 @@ static int battle(Bot *b, FR *fr) {
             frState(fr, &s);
             bool shiny = frEnemyData(fr, 0, &wild) && frShiny(wild.personality, wild.otId), fresh = false;
             for (int i = 0; i < s.partyCount; i++) fresh |= i != bt.partySlot && s.party[i].hp * 2 >= s.party[i].maxHp;
-            if ((bt.once || shiny) && fresh && ballsHeld(b, fr)) {
+            if ((bt.once || shiny) && fresh && ballsHeld(b, fr) && (shiny || !catchAside(b, fr, frNational(fr, foeSpecies)))) { /* (not
+                                       one set aside: see catchTry) */
                 snprintf(b->goal, sizeof b->goal, "Next Pokémon out: on with the catch");
                 because(b, "It won't come again: another one out, and more balls");
                 return bt.yesNoCursor ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
@@ -620,16 +675,22 @@ static int battle(Bot *b, FR *fr) {
     b->throwing = false;
     if (bt.safari) { /* no fighting here: run from what's owned; for the rest, bait the hard ones (it halves their catch odds
                         but cuts the chance they run by four) while they aren't eating, else throw; and always throw on a
-                        turn it's going to run after. Rocks never pay. */
+                        turn it's going to run after. Rocks never pay. (Played out with the game's own odds, Seaking, 60 to
+                        catch and 75 to flee, is caught in 46 encounters of 100 so, 32 with balls alone, 31 a rock first: with
+                        the casts between counted, a catch comes about as soon each way.) */
         FRSpecies sp;
         frSpeciesInfo(fr, foeSpecies, &sp);
-        bool want = foeSpecies && !frOwned(fr, frNational(fr, foeSpecies)) && (frFlag(fr, 0x82C) || dexWanted(dexNow(fr), frNational(fr, foeSpecies)));
-        /* (before the Hall of Fame, only what the plan wants: the team's) */
+        int national = frNational(fr, foeSpecies);
+        bool want = foeSpecies && !frOwned(fr, national) && (frFlag(fr, 0x82C) || dexWanted(dexNow(fr), national)) &&
+                    !catchAside(b, fr, national); /* (before the Hall of Fame, only what the plan wants: the team's; never one
+                                       that's had its tries, see catchTry) */
         int choice = !want ? 3 : !bt.fleeing && sp.catchRate <= 76 && bt.eating <= 1 ? 1 : 0;
         static const char *names[4] = {"BALL", "BAIT", "ROCK", "RUN"};
         b->activity = want ? BOT_CATCHING : BOT_BATTLE;
         snprintf(b->goal, sizeof b->goal, want ? "Catch %s: %s" : "Run from %s", foe->name, names[choice]);
         if (want) because(b, "%s isn't in the Pokédex%s", foe->name, choice == 1 ? ": bait first, it's hard to catch and quick to run" : "");
+        if (want && bt.phase == FR_CHOOSE_ACTION && bt.actionCursor == choice && !b->throws++) catchTry(b, fr, national, 0.25, true, true); /* (an
+                                       encounter tried: progress, see catchTry) */
         if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, choice, names[choice]);
         return press(b, FR_B, 4, 8, "B"); /* the text (and NO to a nickname) */
     }
@@ -650,9 +711,10 @@ static int battle(Bot *b, FR *fr) {
        Potions); they're a walk from the Plateau after (see boulderPuzzle) */
     FRState at;
     bool walled = !bt.trainer && !shiny && !frFlag(fr, 0x82C) && !frFlag(fr, 0x899) && (frState(fr, &at), !strncmp(frMapLabel(fr, at.mapGroup, at.mapNum), "VictoryRoad_", 12));
+    bool aside = !shiny && catchAside(b, fr, national); /* (its tries had: set aside a while, see catchTry) */
     bool wanted = !walled && (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
                   (((!frOwned(fr, national) || dexWanted(dexNow(fr), national)) && !fleetHas) || shiny) && ballsHeld(b, fr) &&
-                  (b->throws < 8 || bt.once || shiny); /* (one caught before, wanted again: an in-game trade's bait, see dex.c) */
+                  (b->throws < 8 || bt.once || shiny) && !aside; /* (one caught before, wanted again: an in-game trade's bait, see dex.c) */
     /* Mewtwo: the Master Ball, kept for it, on the first turn. 3 in 255 at full HP, it outspeeds and outhits the team, and
        Recovers; weakening it is the fight that knocks it out (one Hydro Pump's critical hit did, from full HP). */
     int master = frItemId(fr, "MASTER BALL");
@@ -708,6 +770,12 @@ static int battle(Bot *b, FR *fr) {
             if (shiny) because(b, "It's shiny (1 in 8,192): every ball it takes; it's at %d%% HP", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             else because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
+            if ((bt.once || shiny) && bt.phase == FR_CHOOSE_ACTION && bt.actionCursor == 1) { /* a try at a long catch (see catchTry):
+                                       progress if it's weakened */
+                FRSpecies sp;
+                double odds = frSpeciesInfo(fr, foeSpecies, &sp) ? catchOdds(b, fr, b->ball, sp.catchRate, foe->hp, foe->maxHp, foe->status) : 0;
+                catchTry(b, fr, national, odds, foe->hp * 2 <= foe->maxHp || foe->status & 0x67, !shiny);
+            }
             if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
             if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
             return press(b, FR_B, 4, 8, "B");
@@ -722,7 +790,8 @@ static int battle(Bot *b, FR *fr) {
        Route 1's Pidgey that way) and it'd win in two turns with HP to spare: then it's safer fought, and the EXP's free. */
     double taken = 0, hit = me->hp > 0 && foe->hp > 0 ? teamHit(fr, me->species, me->level, me->moves, foe, &taken) : 0;
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
-    bool spent = bt.once && foeSpecies && !frOwned(fr, national) && !ballsHeld(b, fr); /* a one-off out of balls: away, and back with
+    bool spent = bt.once && foeSpecies && !frOwned(fr, national) && (!ballsHeld(b, fr) || aside); /* a one-off out of balls (or set aside
+                                       after its tries, see catchTry): away, and back with
                                        more (run 6 fought on, and knocked out Zapdos at 11%) */
     /* After the Hall of Fame the one put first can be one raised for the Pokédex, far under the wild ones where the story goes:
        slower and outmatched, running fails turn after turn, each a free hit. Someone who'd win quickly comes in first (once a
@@ -756,7 +825,7 @@ static int battle(Bot *b, FR *fr) {
                                        one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
                                        one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
-        because(b, spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
+        because(b, spent && aside ? "Tried long enough: back in a while" : spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
         if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
     }
@@ -3790,6 +3859,11 @@ static int decide(Bot *b, FR *fr) {
     if (!b->scopeItem) b->scopeItem = frItemId(fr, "SILPH SCOPE");
     ghostsHidden = !frHasItem(fr, b->scopeItem);
     if (s.partyCount && b->mission == BOT_PLAY && s.overworld && !s.battle) teamWants(b, fr, &s);
+    bool aside[DEX_SPECIES] = {0}; /* what its long catches have set aside a while (see catchTry), for the plan */
+    for (int i = 0; i < 8; i++)
+        if (b->catchTally[i].species > 0 && b->catchTally[i].species < DEX_SPECIES && catchAside(b, fr, b->catchTally[i].species))
+            aside[b->catchTally[i].species] = true;
+    dexAside(aside);
     if (s.partyCount && frFrames(fr) - b->dexAt > 120) b->dex = *dexNow(fr), b->dexAt = frFrames(fr); /* the plan, for showing */
     storyFrom = b->storyFrom;
     if (!b->storyDone && b->mission == BOT_PLAY && s.partyCount) /* where the story's at from the start (the window shows the next
@@ -3846,6 +3920,7 @@ static int decide(Bot *b, FR *fr) {
     }
     long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges) + b->explored / 8; /* only what can't go back: wins,
                                       not battles (crossing grass back and forth between two goals meets plenty, all run from) */
+    progress += b->catchWork; /* (a long catch's tries, while they're getting somewhere: see catchTry) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
     /* ...and every ball thrown in a battle (the bag's balls going down in one, its bag screen too: each is spent for good): a
@@ -4333,6 +4408,20 @@ static int decide(Bot *b, FR *fr) {
                                 Hideout's lift that was the floor list, its cursor on the floor it was already on, and run 3 picked that
                                 over and over, "Done shopping", through four stalls) */
         b->breedStep = BREED_NONE, b->breedStore = false; /* (breedJob says, below) */
+        /* A story step done, wherever it comes in the story and whatever this plan's stage: what was shut may be open now, so the
+           ways given up on, what was set aside and the scenes counted get another look, as when the steps done from the first move
+           on (below). Three Island's bikers stand in the way to Bond Bridge till they're beaten, and the way, given up on while
+           they stood there, stayed shut half an hour after: the steps done from the first were held at the Rock Smash lesson still
+           to come, and run 3, back from the Center for PP, stood "no way there from here" for Berry Forest till a stall's repair
+           forgot it. */
+        int stepsDone = 0;
+        for (int k = 0; k < STORY_COUNT; k++) stepsDone += stepDone(fr, &s, k);
+        if (stepsDone > b->stepsDone) {
+            worldForget(fr);
+            memset(b->skipUntil, 0, sizeof b->skipUntil);
+            memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
+        }
+        b->stepsDone = stepsDone;
         bool oneOff = atOneOff(b, fr, &s); /* at a one-off battle with the way open: its errand, nothing else here (see atOneOff) */
         bool hurtNow = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt; /* (as the stage's own hurt, below) */
         for (int i = 0; i < s.partyCount; i++) hurtNow |= s.party[i].hp > 0 && poisoned(&s.party[i]);

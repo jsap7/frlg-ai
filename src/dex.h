@@ -100,6 +100,8 @@ bool dexFleetHas(int national);   /* ...one of them */
    after its Hall of Fame); lack, a run past its Hall of Fame hasn't got it in its Pokédex (1: one of this game, 2: of the
    other); breeding, another run's breeding it (Bot.breedFor), first. For this thread's plans and dexBreed. */
 void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding);
+void dexAside(const bool *aside); /* species set aside a while (by national number: bot.c's catchTry, tried long enough without a
+                                     catch): not wanted till they're let go (the plan has them later), for this thread's plans */
 /* After the Hall of Fame: a Kanto species to hatch at Four Island's Day Care, 0 for none. One that no run of the fleet
    holds to lend (every one evolved: the starters' first forms, Omanyte, Dratini) and some run lacks (this one, or one a
    loan from this one then fills), from a parent of its family this run holds (party, PC, or the Day Care itself) and a
