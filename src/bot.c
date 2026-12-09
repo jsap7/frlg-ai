@@ -394,7 +394,7 @@ static int shopReserve(FR *fr) { return frFlag(fr, 0x820) ? SHOP_RESERVE : 500; 
    Porygon. What the bag holds only to be sold goes to a Mart once money's short (never healing items, balls, stones, TMs,
    or what a Pokémon could hold), the dearest first. */
 static const char *VALUABLES[7] = {"NUGGET", "STAR PIECE", "BIG PEARL", "BIG MUSHROOM", "STARDUST", "PEARL", "TINYMUSHROOM"};
-enum { SELL_BELOW = 30000, MONEY_LOW = 10000 }; /* MONEY_LOW: with no valuables left, the League again for its prize money (see
+enum { SELL_BELOW = 30000, MONEY_LOW = 3000 }; /* (3000, not 10000: with loans and breeding a Champion barely spends, and run 5 at ₽7,868 spent hours training a Lv 26 Raichu and a Lv 21 Jynx for a money rematch instead of trading) MONEY_LOW: with no valuables left, the League again for its prize money (see
                                                    moneyRematch) */
 
 static int valuableId(FR *fr, int k) { /* (looked up once: FireRed's and LeafGreen's are the same) */
