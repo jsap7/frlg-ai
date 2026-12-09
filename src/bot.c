@@ -1428,14 +1428,18 @@ static bool walkTo(FR *fr, const FRMap *m, int x, int y, int tx, int ty) {
 
 static _Thread_local bool rematching; /* a legendary knocked out, or Oak's scene spent: the League again, which brings it back
                                          (see decide, dexRematch) */
+/* Had: in its own Pokédex, or after the Hall of Fame in another run's (then it comes by trade, see dexPlan: no run does a
+   legendary's puzzle for one the fleet already has). */
+static bool had(FR *fr, int national) { return frOwned(fr, national) || (frFlag(fr, 0x82C) && dexFleetHas(national)); }
+
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
-    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && frOwned(fr, 144)) return true; /* (Articuno's) */
+    if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && had(fr, 144)) return true; /* (Articuno's) */
     if ((!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
          (STORY[step].item && (!strcmp(STORY[step].item, "HM06") || !strcmp(STORY[step].item, "HM07")))) && !sevii())
         return true;
     if (STORY[step].after && !frFlag(fr, STORY[step].after)) return true;
-    if (STORY[step].map && !strcmp(STORY[step].map, "CeruleanCave_B1F") && frOwned(fr, 150)) return true; /* (Mewtwo, however it came:
+    if (STORY[step].map && !strcmp(STORY[step].map, "CeruleanCave_B1F") && had(fr, 150)) return true; /* (Mewtwo, however it came:
                                        not fought for nothing) */
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
                                        the Hall of Fame; the Champion till the Hall of Fame again */

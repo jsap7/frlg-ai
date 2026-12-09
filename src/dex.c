@@ -633,6 +633,11 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         } else if (fleetOwned[s] && !post && !needed[s]) { /* another run has it: by trade after the Hall of Fame, not a hunt now */
             e->action = DEX_LATER, e->need = DEX_NEED_CHAMPION, e->map = -1;
             snprintf(e->text, sizeof e->text, "later: from the fleet (another run has it)");
+        } else if (fleetOwned[s] && !needed[s]) { /* ...and after it too: a loan from that run (its party or PC), never a hunt
+                                                     (post-game runs spent days hunting, and stuck at legendaries' puzzles, for
+                                                     what the fleet already had) */
+            e->action = DEX_GET, e->how = DEX_RUN, e->map = -1;
+            snprintf(e->text, sizeof e->text, "by trade: another run has it");
         } else if (open->ok && open->percent > 10) {
             e->action = DEX_CATCH, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, e->text, sizeof e->text);
