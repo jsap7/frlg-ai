@@ -58,6 +58,7 @@ static uint32_t storyOf(FR *fr) { /* FNV-1a over the badge flags, the story vari
     for (int i = 0; i < 8; i++) h = (h ^ frFlag(fr, 0x820 + i)) * 16777619u;
     for (int v = 0x4010; v < 0x4100; v++) h = (h ^ frVar(fr, v)) * 16777619u;
     for (int i = 0; i < keyCount; i++) h = (h ^ frFlag(fr, keys[i]) << 1) * 16777619u;
+    h = (h ^ (frMoney(fr) >= WORLD_SAFARI_FEE)) * 16777619u; /* (the Safari Zone's desk: see gate) */
     return h;
 }
 
@@ -87,11 +88,16 @@ static bool guarding(const char *name) { return name && (strstr(name, "Guard") |
 enum { GOT_BICYCLE = 0x271, GOT_TEA = 0x2A6, WARP_PAD = 0x67 };
 
 /* A trigger tile that turns you back (a guard's, a guide's, a locked door's), while active, and, if it names a badge,
-   until you have it; Cycling Road's gates, until you have the Bicycle; Saffron's, until you have the Tea. */
+   until you have it; Cycling Road's gates, until you have the Bicycle; Saffron's, until you have the Tea; the Safari Zone's
+   desk, without the money for a trip. */
 static bool gate(FR *fr, const FRMap *m, int i) {
     static const char *badges[] = {"Boulder", "Cascade", "Thunder", "Rainbow", "Soul", "Marsh", "Volcano", "Earth"};
     const char *name = m->coords[i].active ? frSymName(fr, m->coords[i].script) : NULL;
     if (name && strstr(name, "NeedBike")) return keyFlag(GOT_BICYCLE), !frFlag(fr, GOT_BICYCLE);
+    if (name && strstr(name, "SafariZone_Entrance_EventScript_EntryTrigger")) return frMoney(fr) < WORLD_SAFARI_FEE; /* (only active
+                                    on the way in: mid-trip they're off) the attendant sends you back without ₽500, so all of the
+                                    Safari Zone is out of reach till there's the money (run 2, ₽30 after the Hall of Fame, walked up
+                                    to the desk for a Nugget in there and back, for days) */
     if (name && strstr(name, "Entrance_EventScript_GuardTrigger")) return keyFlag(GOT_TEA), !frFlag(fr, GOT_TEA); /* Saffron's
                                     gates: with the Tea, stepping on one hands it over and opens all four */
     /* Gym doors whose locks are only worked out on arriving in town (a temporary var, or one set then): Cinnabar's opens

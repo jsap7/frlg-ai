@@ -15,6 +15,8 @@ typedef struct {
     char plan[160];  /* the maps on the way, for showing: "Route 2 → Viridian City → Viridian City · Mart" */
 } WorldRoute;
 
+enum { WORLD_SAFARI_FEE = 500 }; /* a Safari Zone trip: without it, its desk is a wall (all of the Safari Zone out of reach) */
+
 /* The nearest place `accept` likes, crossing at most maxDepth doors and edges from where the player stands. */
 bool worldRoute(FR *fr, int map, int x, int y, int maxDepth, bool (^accept)(int map, int area), WorldRoute *out);
 void worldBlock(FR *fr, int map, int area, const FRExit *exit, long until); /* leave that way out of this run's routes until
