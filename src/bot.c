@@ -119,6 +119,7 @@ void botInit(Bot *b, int starter, int mission) {
     b->mission = mission;
     b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
     b->todoAt = -100000, b->healShopAt = b->leagueShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
+    b->walledAt = -100000; /* (0 read as walled in the Mansion for a bot's first 20 game seconds) */
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
@@ -2072,12 +2073,15 @@ typedef struct { int count, area[4]; } Areas;
 
 /* The areas a story target is reached from: its own tile's, or, on a blocked one (a sign, Snorlax lying across the
    road), each beside it: only one side of Snorlax is the near one. */
+static Areas scriptArea(FR *fr, int map, uint32_t want);
 static Areas targetArea(FR *fr, int map, const char *label, const char *target) {
-    static _Thread_local FRMap m;
-    Areas out = {0};
     char script[96];
     snprintf(script, sizeof script, "%s%s", label, target);
-    uint32_t want = frSym(fr, script);
+    return scriptArea(fr, map, frSym(fr, script));
+}
+static Areas scriptArea(FR *fr, int map, uint32_t want) { /* (by its script's address) */
+    static _Thread_local FRMap m;
+    Areas out = {0};
     int tiles[8][2], count = 0;
     if (map < 0 || !want || !frMapAt(fr, map >> 8, map & 255, &m)) return out;
     for (int i = 0; i < m.templateCount && !count; i++)
@@ -2170,13 +2174,19 @@ static int boulderMove(const FRMap *m, const Bot *b, int id, int px, int py, int
    isn't as the way needs it there. Each press changes the world's plan. */
 static bool inMansion(FR *fr, int map) { return map >= 0 && !strncmp(frMapLabel(fr, map >> 8, map & 255), "PokemonMansion_", 15); }
 
-static bool mansionStatue(FR *fr, int map, int *x, int *y) {
+static bool mansionStatue(FR *fr, int map, int px, int py, int *x, int *y) { /* (px, py: where the player stands) */
     const char *label = frMapLabel(fr, map >> 8, map & 255);
     if (!inMansion(fr, map)) return false;
     bool on = frFlag(fr, 0x26C), key = frHasItem(fr, frItemId(fr, "SECRET KEY"));
     if (!strcmp(label + 15, "2F") && on && !key) return *x = 2, *y = 16, true;
     if (!strcmp(label + 15, "3F") && !on && !key) return *x = 12, *y = 5, true;
     if (strcmp(label + 15, "B1F")) return false;
+    /* On, B1F's stairs (34,29) and the Secret Key's room (its ball at (5,7)) are on either side of it: with the one it wants
+       on its side already, there's nothing to press, and whatever's in the way isn't the switch. (Runs 3 and 4 had pressed
+       (24,29) on for the way out, then stood under it for (27,5), out of reach across the floor, the planner not seeing the
+       switch had moved.) */
+    int own = worldArea(fr, map, px, py, true);
+    if (on && own && own == worldArea(fr, map, key ? 34 : 5, key ? 29 : 7, true)) return false;
     bool far = key ? on : !on; /* (27,5): off to on on the way in, back off on the way out */
     return *x = far ? 27 : 24, *y = far ? 5 : 29, true;
 }
@@ -3118,6 +3128,20 @@ static int scriptPrice(FR *fr, uint32_t script) {
     return least;
 }
 
+/* Someone on a map (a script: a giver, a trader) in reach as the planner sees it: the part of the map they stand in or
+   beside, not the map alone. Lapras's giver is on Silph Co 7F's far side, reached only by the warp pad up from behind 3F's
+   card-key door: run 1, on 7F's near side, had them in reach for being on the same floor, and stood there "no way
+   through" for five minutes at a time, the card-key door (the story's next step) waiting. */
+static bool personInReach(FR *fr, int here, int x, int y, int depth, int map, uint32_t script, WorldRoute *r) {
+    Areas at = script ? scriptArea(fr, map, script) : (Areas){0};
+    if (!at.count && here == map) return memset(r, 0, sizeof *r), r->map = here, true; /* (not found on it: the map will do) */
+    return worldRoute(fr, here, x, y, depth, ^bool(int m, int area) {
+        bool near = !at.count;
+        for (int k = 0; k < at.count; k++) near |= area == at.area[k];
+        return m == map && near;
+    }, r);
+}
+
 /* A Pokémon someone hands over or trades for (the plan's GET by a gift or an in-game trade), open now and reachable: its
    national number, or 0. A trade only with what they want in the party. Before the Hall of Fame, only one a few doors
    off (not a detour from the story); after it, any. Worked out every 5 game seconds. */
@@ -3136,8 +3160,7 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         if (((id ^ (uint32_t)g->species * 2654435761u) >> 16 & 1) == 0) continue; /* this run passes on it */
         if (frMoney(fr) < scriptPrice(fr, g->script)) continue; /* (sold, not given: not without the money) */
         WorldRoute r;
-        int map = g->map;
-        if (here == map || worldRoute(fr, here, s->x, s->y, 8, ^bool(int m, int area) { return m == map; }, &r)) b->getNational = g->species, b->getGift = i;
+        if (personInReach(fr, here, s->x, s->y, 8, g->map, g->script, &r)) b->getNational = g->species, b->getGift = i;
     }
     int nearest = 1000, gifted = b->getNational; /* the nearest errand, not the lowest number (run 3, in Cerulean Cave for Mewtwo,
                                        turned round for Zapdos, #145, and back, over and over) */
@@ -3178,8 +3201,11 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         int map = e->how == DEX_FOSSIL && !frHasItem(fr, e->param) && b->fossilGiven != n && amberMap(fr, e->param) >= 0 ? amberMap(fr, e->param) : e->map,
             reach = depth + (n == b->getWas ? 8 : 0); /* (further for the one it's on: run 4 went into Cinnabar's Center for
                                        Slowbro, one door further from the trade, gave it up, went out, and took it up again, for an hour) */
-        if (has && (here == map || worldRoute(fr, here, s->x, s->y, reach, ^bool(int m, int area) { return m == map; }, &r))) {
-            int doors = here == map ? 0 : r.doors;
+        bool someone = e->how == DEX_GIFT || e->how == DEX_TRADE; /* (someone to talk to, where they stand; a one-off's or a fossil's
+                                       map, as before: boulders pushed aside still count where they started) */
+        if (has && (someone ? personInReach(fr, here, s->x, s->y, reach, map, e->script, &r)
+                            : here == map || worldRoute(fr, here, s->x, s->y, reach, ^bool(int m, int area) { return m == map; }, &r))) {
+            int doors = here == map && !someone ? 0 : r.doors;
             if (n == b->getWas) doors -= 2; /* (the one it's on, a little ahead: not swapped for one as near) */
             if (doors < nearest) nearest = doors, b->getNational = n;
         }
@@ -3722,7 +3748,7 @@ static int decide(Bot *b, FR *fr) {
     } else { /* errands: a place (by name, or the nearest of a kind) and maybe someone to talk to there */
         static _Thread_local char who[96], wantedNames[96], text[96];
         const char *person = NULL, *what = "Head for Viridian City", *kindOf = NULL; /* kindOf: a label ending, like "_Mart" */
-        bool shop = false, hunt = false, train = false, pc = false, gymStep = false;
+        bool shop = false, hunt = false, train = false, pc = false, gymStep = false, toSomeone = false; /* toSomeone: a gift or trade */
         int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1, stoneSlot = -1, stone = 0, storeMap = -1;
         WorldRoute stoneRoute;
         if (frFindMap(fr, "CeladonCity_DepartmentStore_4F", &g, &n)) storeMap = g << 8 | n;
@@ -4077,6 +4103,10 @@ static int decide(Bot *b, FR *fr) {
             }
             destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person); /* (where they stand:
                                        the museum's back room for the Old Amber, by its own door) */
+            toSomeone = e->how == DEX_GIFT || e->how == DEX_TRADE;
+            if (e->script && e->script != b->recentObject[0]) /* (what a stall counts: an errand has no object, and run 1's stalls on
+                                       Lapras's giver were never counted, each starting over as if it were the first) */
+                b->recentObject[1] = b->recentObject[0], b->recentObject[0] = e->script;
             b->activity = BOT_STORY;
             because(b, "For the Pokédex: %s", e->text);
             if (e->how == DEX_STATIC && here == e->map && !s.locked) { /* there: who leads into it, a strong one that can put it to
@@ -4440,7 +4470,8 @@ static int decide(Bot *b, FR *fr) {
                                                              nearest (run 6 raised a Lv 27 Doduo on Route 2's Lv 3 Pidgeys) */
             int odds = pass ? (best * 2 / 3 > 1 ? best * 2 / 3 : 1) : 20, reach = train ? (pass ? 8 : 24) : depth; /* (training at its
                                        level: as far as it takes, flown to; run 2 raised a Lv 25 Hitmonchan in Victory Road's 40s) */
-            if (pass == 2 && (!destArea.count || inMansion(fr, destination))) break; /* (the Mansion: its switches, below) */
+            if (pass == 2 && (!destArea.count || inMansion(fr, destination) || toSomeone)) break; /* (the Mansion: its switches, below;
+                                       someone giving or trading out of reach: not their map for them, but later, below) */
             if (pass == 2) destArea.count = 0; /* the story target's own area out of reach as the ROM lays it out (Lt. Surge behind
                                             beams the switches take down): its map will do, and what's there gets solved on arrival */
             found = worldRoute(fr, here, s.x, s.y, reach, ^bool(int map, int area) {
@@ -4475,9 +4506,16 @@ static int decide(Bot *b, FR *fr) {
                 return press(b, FR_START, 4, 12, "START");
             }
         }
-        if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) /* the story further than that (run 5: Viridian to Mr. Fuji's
+        if (!found && !hunt && !kindOf && destination >= 0 && depth >= 24) { /* the story further than that (run 5: Viridian to Mr. Fuji's
                                                                              floor, by Rock Tunnel, is 30 doors) */
-            found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) { return map == destination; }, &r);
+            bool strict = destArea.count && (inMansion(fr, destination) || toSomeone); /* (where they stand, as above: the Secret Key
+                                       across B1F from its stairs was "in reach" by the map alone, and it walked into "no way") */
+            found = worldRoute(fr, here, s.x, s.y, 48, ^bool(int map, int area) {
+                bool near = !strict;
+                for (int k = 0; k < destArea.count && !near; k++) near = area == destArea.area[k];
+                return map == destination && near;
+            }, &r);
+        }
         if (!found && !hunt && !kindOf && destination >= 0 && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
                                        Kanto from one: by the Seagallop (its sailor, and the row: see the choice list) */
             int port = seagallop(b, fr, here, s.x, s.y, destination, &r);
@@ -4539,8 +4577,14 @@ static int decide(Bot *b, FR *fr) {
             snprintf(b->goal, sizeof b->goal, "Caught everything nearby! (%d new)", b->caught);
             return press(b, 0, 0, 1, "-");
         }
-        if (!found && (inMansion(fr, here) || inMansion(fr, destination))) { /* a floor further on the Mansion's way: the part of
-                                   it by its statue (3F's other stairs come up in a pocket with neither the statue nor the holes) */
+        bool mansionWay = false; /* the Mansion's switch is what's in the way: it's going somewhere in there, or it's shut in (a
+                                   way out open, it's somewhere too far for this walk: out, and flown, as from anywhere else) */
+        if (!found && (inMansion(fr, here) || inMansion(fr, destination))) {
+            WorldRoute out;
+            mansionWay = inMansion(fr, destination) || !worldRoute(fr, here, s.x, s.y, 6, ^bool(int map, int area) { return !inMansion(fr, map); }, &out);
+        }
+        if (mansionWay) { /* a floor further on the Mansion's way: the part of it by its statue (3F's other stairs come up in a
+                             pocket with neither the statue nor the holes) */
             static const struct { const char *label; int x, y; } floors[3] = {{"PokemonMansion_B1F", -1, -1}, {"PokemonMansion_3F", 12, 6},
                                                                               {"PokemonMansion_2F", 2, 17}};
             for (int i = 0; i < (frHasItem(fr, frItemId(fr, "SECRET KEY")) ? 1 : 3) && !found; i++) {
@@ -4554,7 +4598,7 @@ static int decide(Bot *b, FR *fr) {
             }
             if (found) hunt = pc = false, person = NULL, b->object = 0;
         }
-        if ((!found || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, &statueX, &statueY)) { /* a
+        if (((!found && mansionWay) || (inMansion(fr, here) && frFrames(fr) - b->walledAt < 1200)) && mansionStatue(fr, here, s.x, s.y, &statueX, &statueY)) { /* a
                                        switch first: when the world sees no way, or saw one the switch has shut (it's laid out as the
                                        ROM has it; runs 2 and 5 stood at B1F's stairs, the way the world saw walled off) */
             found = true, hunt = pc = false, person = NULL, b->object = 0, r.map = here, r.doors = 0;
