@@ -729,7 +729,8 @@ static double against(FR *fr, const FRBattler *six, int n, const int *trainers, 
     return s;
 }
 
-int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, int keep, int out[6]) {
+int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *trainers, int trainerCount, int cap, const int *hms, int hmCount, const int *keep,
+               int keepCount, const bool *barred, int out[6]) {
     static _Thread_local FRBattler grown[420];
     static _Thread_local double alone[420];
     FRBattler theirs[4][6], six[6];
@@ -748,7 +749,9 @@ int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *tra
         for (int k = 0; k < i; k++)
             if (!taken[k] && grown[k].species == grown[i].species) taken[alone[k] >= alone[i] ? i : k] = true;
     }
-    if (keep >= 0 && keep < count) out[chosen] = keep, six[chosen++] = grown[keep], taken[keep] = true;
+    for (int i = 0; barred && i < count; i++) taken[i] |= barred[i];
+    for (int k = 0; k < keepCount && chosen < 6; k++)
+        if (keep[k] >= 0 && keep[k] < count) out[chosen] = keep[k], six[chosen++] = grown[keep[k]], taken[keep[k]] = true;
     for (int h = 0; h < hmCount; h++) { /* a field move the way needs: whoever knows it and does best alone */
         int best = -1;
         for (int c = 0; c < chosen; c++) best = knowsMove(have[out[c]].moves, hms[h]) ? -2 : best;
@@ -779,6 +782,228 @@ int teamChoose(FR *fr, const FRMon *have, int count, int inParty, const int *tra
         out[chosen] = best, six[chosen++] = grown[best], taken[best] = true;
     }
     return chosen;
+}
+
+/* A six (as FRMon: a party's, with its stats; or only species, level and moves, from the PC or the wild), healed, everyone
+   under `level` raised to it as the bot would (as healedParty's). */
+static void raisedSix(FR *fr, const FRMon *six, int n, int level, FRBattler *out) {
+    for (int i = 0; i < n; i++) {
+        FRMon mon = six[i];
+        int moves[4], at = level > mon.level ? level : mon.level;
+        memcpy(moves, mon.moves, sizeof moves);
+        if (!mon.maxHp || !mon.attack) { /* (no stats of its own: as the game would make one) */
+            int species = teamGrow(fr, mon.speciesId, mon.level, moves, at);
+            build(fr, species, at, 15, moves, &out[i]);
+            continue;
+        }
+        FRState one = {.partyCount = 1};
+        int slot, count;
+        one.party[0] = mon;
+        healedParty(fr, &one, 0, level, &out[i], &slot, &count);
+    }
+}
+
+/* Whether a six (raised to `level`) beats each of them, healed, with no one down, `bag` to heal with in each fight. */
+static bool sixPasses(FR *fr, const FRMon *six, int n, int level, const int *trainers, int count, FRBattler theirs[][6], const int *m, const int *bag,
+                      int bagCount) {
+    FRBattler ours[6];
+    raisedSix(fr, six, n, level, ours);
+    for (int t = 0; t < count; t++) {
+        TeamPlan plan;
+        if (!m[t]) continue;
+        teamPlanAgainst(fr, ours, n, theirs[t], m[t], trainers[t], -1, -1, TEAM_FREE, 101, bag, bagCount, &plan);
+        if (!plan.win || plan.fainted) return false;
+    }
+    return true;
+}
+
+/* teamUnique's: what it's choosing from and against. */
+typedef struct {
+    const FRMon *have;
+    const int *family;
+    const double *bonus;
+    const bool *stays;
+    int inParty, count, most, bagCount;
+    const int *trainers, *m, *bag;
+    FRBattler (*theirs)[6];
+} Unique;
+
+/* A set of the free ones (up to 3, indexes into have) with the rest of the party (those it stays[] keeps in, then its
+   strongest) to make six: minus the EXP (thousands) it'd take to raise them all to that six's League floor, plus their
+   bonuses; a six not ready even at `most` counts by the fights it loses then. floor: that six's (most + 1: none). */
+static double uniqueSet(FR *fr, const Unique *u, const int *set, int want, int *floor) {
+    FRMon six[6];
+    int n = 0;
+    double worth = 0;
+    bool in[6] = {0};
+    for (int k = 0; k < want; k++) {
+        six[n++] = u->have[set[k]], worth += u->bonus[set[k]];
+        if (set[k] < u->inParty) in[set[k]] = true;
+    }
+    for (int i = 0; i < u->inParty && n < 6; i++)
+        if (!in[i] && u->stays && u->stays[i] && u->have[i].speciesId) six[n++] = u->have[i], in[i] = true;
+    while (n < 6) {
+        int top = -1;
+        for (int i = 0; i < u->inParty; i++)
+            if (!in[i] && u->have[i].speciesId && (top < 0 || u->have[i].level > u->have[top].level)) top = i;
+        if (top < 0) break;
+        six[n++] = u->have[top], in[top] = true;
+    }
+    int lo = 0, hi = u->most, most = u->most, count = u->count; /* the floor, by halves: from the lowest's level (more levels only help) */
+    for (int k = 0; k < n; k++) lo = !k || six[k].level < lo ? six[k].level : lo;
+    lo = lo < most ? lo : most;
+    if (sixPasses(fr, six, n, lo, u->trainers, count, u->theirs, u->m, u->bag, u->bagCount)) hi = lo;
+    else if (!sixPasses(fr, six, n, most, u->trainers, count, u->theirs, u->m, u->bag, u->bagCount)) hi = most + 1;
+    else
+        while (hi - lo > 1) {
+            int mid = (lo + hi) / 2;
+            if (sixPasses(fr, six, n, mid, u->trainers, count, u->theirs, u->m, u->bag, u->bagCount)) hi = mid;
+            else lo = mid;
+        }
+    double exp = 0;
+    for (int k = 0; k < n; k++) { /* (one that can't knock things out itself yet gets half of each battle: a Magikarp) */
+        FRSpecies sp;
+        int to = hi < most ? hi : most;
+        frSpeciesInfo(fr, six[k].speciesId, &sp);
+        if (to > six[k].level)
+            exp += (frExperience(fr, sp.growth, to) - frExperience(fr, sp.growth, six[k].level)) *
+                   (teamFighting(fr, six[k].speciesId, six[k].level, six[k].moves, six[k].level) < six[k].level ? 2 : 1);
+    }
+    if (hi > most) { /* not ready at `most`: by the fights lost then, then the EXP */
+        FRBattler ours[6];
+        raisedSix(fr, six, n, most, ours);
+        for (int t = 0; t < count; t++) {
+            TeamPlan plan;
+            teamPlanAgainst(fr, ours, n, u->theirs[t], u->m[t], u->trainers[t], -1, -1, TEAM_FREE, 101, u->bag, u->bagCount, &plan);
+            exp += plan.win && !plan.fainted ? 0 : plan.win ? 2e5 : 1e6 - plan.score * 1e4;
+        }
+    }
+    if (getenv("UNIQUE_DEBUG")) { /* DEBUG */
+        fprintf(stderr, "  set");
+        for (int k = 0; k < n; k++) fprintf(stderr, " %d/%d", six[k].speciesId, six[k].level);
+        fprintf(stderr, ": floor %d, %.0fk EXP, bonus %.1f -> %.1f\n", hi, exp / 1000, worth, -exp / 1000 + worth);
+    }
+    if (floor) *floor = hi;
+    return -exp / 1000 + worth;
+}
+
+int teamUnique(FR *fr, const FRMon *have, int count, int inParty, const int *family, const double *bonus, const bool *stays, const int *trainers,
+               int trainerCount, int level, int most, const int *bag, int bagCount, int want, int out[6], int *floor) {
+    static _Thread_local FRBattler grown[900];
+    static _Thread_local double alone[900];
+    static _Thread_local FRBattler theirs[8][6];
+    int m[8], first[24], firsts = 0, pool[10], pools = 0, chosen = 0;
+    double one[24];
+    count = count < 900 ? count : 900, trainerCount = trainerCount < 8 ? trainerCount : 8, want = want < 3 ? want : 3, inParty = inParty < 6 ? inParty : 6;
+    if (floor) *floor = most;
+    if (want <= 0) return 0;
+    for (int t = 0; t < trainerCount; t++) {
+        FRTrainerMon team[6];
+        m[t] = frTrainerTeam(fr, trainers[t], team);
+        for (int j = 0; j < m[t]; j++) build(fr, team[j].species, team[j].level, team[j].iv, team[j].moves, &theirs[t][j]);
+    }
+    Unique u = {have, family, bonus, stays, inParty, trainerCount, most, bagCount, trainers, m, bag, theirs};
+    for (int i = 0; i < count; i++)
+        if (family[i] > 0) atCap(fr, have[i].speciesId, have[i].level, have[i].moves, level, &grown[i]), alone[i] = against(fr, &grown[i], 1, trainers, trainerCount, theirs, m);
+    /* the free ones to look at: the party's, and the best of each other family alone at `level` (with its bonus), 24 in all */
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < count; i++) {
+            if (family[i] <= 0 || (pass == 0) != (i < inParty)) continue;
+            int at = -1;
+            for (int p = 0; p < firsts; p++) at = family[first[p]] == family[i] ? p : at;
+            if (at >= 0) {
+                if (first[at] >= inParty && alone[i] + bonus[i] > alone[first[at]] + bonus[first[at]]) first[at] = i;
+                continue;
+            }
+            if (firsts < 24) first[firsts++] = i;
+            else {
+                int worst = -1;
+                for (int p = 0; p < firsts; p++)
+                    if (first[p] >= inParty && (worst < 0 || alone[first[p]] + bonus[first[p]] < alone[first[worst]] + bonus[first[worst]])) worst = p;
+                if (worst >= 0 && alone[i] + bonus[i] > alone[first[worst]] + bonus[first[worst]]) first[worst] = i;
+            }
+        }
+    /* ...each with the party's strongest five: the 10 that do best that way to choose from */
+    for (int p = 0; p < firsts; p++) {
+        one[p] = uniqueSet(fr, &u, &first[p], 1, NULL);
+        int at = pools < 10 ? pools++ : 10;
+        while (at > 0 && one[pool[at - 1]] < one[p]) {
+            if (at < 10) pool[at] = pool[at - 1];
+            at--;
+        }
+        if (at < 10) pool[at] = p;
+    }
+    for (int p = 0; p < pools; p++) pool[p] = first[pool[p]];
+    /* then each set of `want` of those (a family once): the best (uniqueSet) */
+    double best = -1e18;
+    int pick[3] = {-1, -1, -1};
+    for (int a = 0; a < pools; a++)
+        for (int b = want > 1 ? a + 1 : pools - 1; b < pools; b++)
+            for (int c = want > 2 ? b + 1 : pools - 1; c < pools; c++) {
+                int set[3] = {pool[a], want > 1 ? pool[b] : -1, want > 2 ? pool[c] : -1}, at;
+                if ((set[1] >= 0 && family[set[1]] == family[set[0]]) || (set[2] >= 0 && (family[set[2]] == family[set[0]] || family[set[2]] == family[set[1]])))
+                    continue;
+                double score = uniqueSet(fr, &u, set, want, &at);
+                if (score > best) best = score, pick[0] = set[0], pick[1] = set[1], pick[2] = set[2], floor ? *floor = at : 0;
+            }
+    for (int k = 0; k < want; k++)
+        if (pick[k] >= 0) out[chosen++] = pick[k];
+    return chosen;
+}
+
+/* Training (teamTrainRate): the frames a wild battle takes besides its turns (it coming out, the EXP, a level), one turn
+   (both sides' moves), a step, and a trip to a Pokémon Center and back; and how much of the trainee's HP (or the party's)
+   goes between trips. */
+enum { TRAIN_BATTLE = 600, TRAIN_TURN = 330, TRAIN_STEP = 16, TRAIN_HEAL = 2400 };
+#define TRAIN_SPENT 0.5
+
+double teamTrainRate(FR *fr, const FRState *s, int trainee, const FRWild *wild, int n, int rate, int cap) {
+    FRBattler me, bench[6], them;
+    int benches = 0;
+    bool under[6] = {0}; /* (on the bench, under the cap: who can share the EXP) */
+    double partyHp = 0;
+    if (trainee < 0 || trainee >= s->partyCount || !s->party[trainee].speciesId || rate <= 0) return 0;
+    for (int i = 0; i < s->partyCount; i++) { /* everyone healed, their PP back */
+        FRMon mon = s->party[i];
+        if (!mon.speciesId) continue;
+        mon.hp = mon.maxHp, mon.status = 0;
+        for (int k = 0; k < 4; k++) {
+            FRMove m;
+            mon.pp[k] = mon.moves[k] && frMoveInfo(fr, mon.moves[k], &m) ? m.pp : 0;
+        }
+        teamBattler(fr, &mon, i == trainee ? &me : &bench[benches]);
+        partyHp += mon.maxHp;
+        if (i != trainee) under[benches++] = mon.level < cap;
+    }
+    double exp = 0, frames = 0, spent = 0, of = 0;
+    for (int w = 0; w < n; w++) {
+        FRSpecies sp;
+        int moves[4], level = (wild[w].minLevel + wild[w].maxLevel) / 2;
+        if (!frSpeciesInfo(fr, wild[w].species, &sp)) continue;
+        teamWildMoves(fr, wild[w].species, level, moves);
+        build(fr, wild[w].species, level, 15, moves, &them);
+        double hit = strongest(fr, &me, &them), taken = strongest(fr, &them, &me) * 1.1, turns = hit > 0 ? ceil(them.hp / hit) : 99;
+        double e = sp.expYield * level / 7.0, t, h;
+        double hits = me.speed > them.speed ? turns - 1 : turns;
+        if (turns <= 3 && taken * hits < me.maxHp) { /* it knocks it out itself (see battle's "outmatched"), taking its hits */
+            t = TRAIN_TURN * turns, h = taken * hits / fmax(1, me.maxHp);
+        } else { /* outmatched: whoever on the bench does it fastest comes in (taking the hit as they do), and they share the EXP */
+            int best = -1;
+            double fewest = 1e9, hurt = 0;
+            for (int k = 0; k < benches; k++) {
+                double bh = strongest(fr, &bench[k], &them), bt = bh > 0 ? ceil(them.hp / bh) : 99, btaken = strongest(fr, &them, &bench[k]) * 1.1;
+                if (!under[k] || bt > 3 || btaken * (bt + 1) >= bench[k].maxHp || bt >= fewest) continue;
+                best = k, fewest = bt, hurt = btaken * (bt + 1);
+            }
+            if (best < 0) e = 0, t = TRAIN_TURN * 4, h = 0.25; /* (nothing to gain there: a run, or a fight that only costs) */
+            else e /= 2, t = TRAIN_TURN * (1 + fewest), h = hurt / fmax(1, partyHp);
+        }
+        exp += wild[w].percent * e, frames += wild[w].percent * (TRAIN_BATTLE + t), spent += wild[w].percent * h, of += wild[w].percent;
+    }
+    if (of <= 0 || exp <= 0) return 0;
+    exp /= of, frames /= of, spent /= of;
+    frames += 1600.0 / (16 * rate) * TRAIN_STEP + spent / TRAIN_SPENT * TRAIN_HEAL;
+    return exp / frames;
 }
 
 int teamAnswer(FR *fr, const FRMon *have, int count, int trainer, int foe, int cap) {
