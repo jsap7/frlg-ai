@@ -1546,11 +1546,13 @@ static const struct {
     {STEP_BOULDER, "Sevii · Mt. Ember, the other aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 10, 14, 46, 0, 1}, /* (three left:
                                        fewer leave the boulder in the only way north, or it standing where the boulder was) */
     /* The summit: (10,12)'s up, (9,12)'s left, (8,11)'s left, (8,10)'s up then right twice, and (9,8) leads up to Moltres at
-       (9,6). Each done when there, or once Moltres is gone (its flag, 0x52). */
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, a boulder up", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 2, 10, 11, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 3, 8, 12, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 4, 7, 11, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 5, 10, 9, 0, 1},
+       (9,6). Each done when there, or once Moltres is gone for good: fought (its script's 0x2BD, knocked out or caught). Not by
+       its object's flag (0x52), which running from it sets too, till the summit's loaded again: run 6, out of balls, ran from
+       it, and with the summit's steps done that way, never went back. */
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, a boulder up", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 2, 10, 11, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 3, 8, 12, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 4, 7, 11, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 5, 10, 9, 0, 1},
     /* Sevii after the League again: Oak's National Dex, Celio's Ruby, the Rainbow Pass. Oak's scene, on coming into Pallet
        Town, plays while VAR 0x4050 is 2, which only the Hall of Fame sets (each time, till the National Dex); with One Island
        visited (0x89B) and 60 Kanto Pokémon owned he takes you to the lab for it (0x4055 at 8), else it's spent (0x4050 at 3)
@@ -1689,6 +1691,37 @@ static bool walkTo(FR *fr, const FRMap *m, int x, int y, int tx, int ty) {
     return false;
 }
 
+/* The planner's areas go by where boulders start (world.c reads the map as the ROM lays it out), so one pushed off its tile
+   opens a way the planner doesn't see. With no way from where it stands, a boulder on this map moved: each other area of the
+   map the live map walks to (the bot's own steps, the boulders where they are), nearest first and 6 at most, till `attempt`
+   finds a way from a tile of it; that tile's area is then the start. Run 6, both of Mt. Ember's boulders at its foot pushed
+   aside, stood where the first had been, (22,45), the way up through where the second had been, and saw "no way there from
+   here" to the summit for two minutes, twice (stuck-06-1-1/2); on the summit, its four pushed, it saw no way down to a Mart
+   for Moltres's balls. */
+static bool liveAreas(Bot *b, FR *fr, const FRMap *m, int here, int x, int y, bool (^attempt)(int x, int y)) {
+    static _Thread_local uint32_t boulder;
+    static _Thread_local uint8_t goal[128 * 128];
+    static _Thread_local uint16_t area[128 * 128];
+    if (!boulder) boulder = frSym(fr, "EventScript_StrengthBoulder");
+    int w = m->width, n = w * m->height;
+    bool moved = false;
+    for (int i = 0; i < m->templateCount && !moved; i++)
+        for (int j = 0; boulder && m->templates[i].script == boulder && j < m->liveCount; j++)
+            moved |= m->live[j].localId == m->templates[i].localId && (m->live[j].x != m->templates[i].x || m->live[j].y != m->templates[i].y);
+    if (!moved || n > 128 * 128 || x < 0 || y < 0 || x >= w || y >= m->height) return false;
+    int own = worldArea(fr, here, x, y, false);
+    for (int i = 0; i < n; i++) area[i] = (uint16_t)worldArea(fr, here, i % w, i / w, false), goal[i] = area[i] && area[i] != own;
+    for (int tries = 0; tries < 6; tries++) {
+        int length = route(b, m, x, y, goal, false);
+        if (length <= 0 || length > BOT_MAX_PATH) return false;
+        int tx = b->path[length - 1][0], ty = b->path[length - 1][1], a = area[ty * w + tx];
+        if (attempt(tx, ty)) return true;
+        for (int i = 0; i < n; i++)
+            if (area[i] == a) goal[i] = 0;
+    }
+    return false;
+}
+
 static _Thread_local bool rematching; /* a legendary knocked out, or Oak's scene spent: the League again, which brings it back
                                          (see decide, dexRematch) */
 /* Had: in its own Pokédex, or after the Hall of Fame in another run's (then it comes by trade, see dexPlan: no run does a
@@ -1721,8 +1754,9 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
             int g, n;
             bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
-            if ((had(fr, 146) || frFlag(fr, 0x52)) && (had(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone till
-                                       the League again: run 1 went back and forth between them and Celio, with Moltres knocked out) */
+            if ((had(fr, 146) || frFlag(fr, 0x2BD)) && (had(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone for
+                                       good, fought: run 1 went back and forth between them and Celio, with Moltres knocked out; not
+                                       its object's flag, 0x52, which running from it sets till the summit's next loaded) */
             if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (the Summit, and the Summit Path's floors) */
             if (!strcmp(here, "MtEmber_Exterior") && s->y < 30) return true; /* up the mountain, by the Summit's and the Summit Path's
                                        doors: past them (run 1, out of the Summit at (29,8), went back for the boulders at the foot,
@@ -1944,10 +1978,18 @@ static bool afterRainbow(FR *fr, int step) {
     return rainbow >= 0 && mewtwo > rainbow && step > rainbow && step <= mewtwo;
 }
 
+static bool legendAside(const Bot *b, FR *fr, int step);
 static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
     if (frFlag(fr, 0x82C) && afterRainbow(fr, step) && dexFleetHas(150) && kantoOwned(fr) < 150) return true;
-    return stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
-           beforeRainbow(fr, step) || (frFlag(fr, 0x82C) && skipped(b, fr, 0x80000000u + step)); /* (a post-game step its stalls set aside) */
+    if (stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
+        beforeRainbow(fr, step) || (frFlag(fr, 0x82C) && skipped(b, fr, 0x80000000u + step)) || /* (a post-game step its stalls set aside) */
+        legendAside(b, fr, step)) /* (a legendary's boulders, what they're for set aside: see legendAside) */
+        return true;
+    /* A boulder after one set aside that isn't done: a puzzle's boulders go in order (and Mt. Ember's foot is the way to its summit),
+       so it waits with that one. Mt. Ember's summit, "a boulder up" set aside by two stalls at the foot, was on to "one left", whose
+       boulder that one's blocks: Strength, stuck, out and in to put them back, and again, for hours (stuck-06-1-3 to 6) */
+    return frFlag(fr, 0x82C) && step > 0 && STORY[step].kind == STEP_BOULDER && STORY[step - 1].kind == STEP_BOULDER && !stepDone(fr, s, step - 1) &&
+           storyPast(b, fr, s, step - 1);
 }
 
 /* A stall on something (see decide): counted, and from the second, set aside for 2 game hours, then 4, 6... Post-game runs
@@ -3490,6 +3532,50 @@ static bool stoneWay(Bot *b, FR *fr, int here, int x, int y, int stone, int stor
     return farReach(b, fr, here, x, y, frFlag(fr, 0x82C) ? 48 : 12, storeMap);
 }
 
+/* A Mart for balls: a walk away (24 doors, the Plateau's counter too), or a sail (One Island and Mt. Ember have none: Three
+   Island's, or Vermilion's, by the Seagallop) */
+static bool martWay(Bot *b, FR *fr, int here, int x, int y) {
+    if (martNear(fr, here, x, y)) return true;
+    WorldRoute r;
+    int row = b->choiceRow, rows = b->sailRows, to = b->sailTo;
+    bool sails = seagallop(b, fr, here, x, y, -1, "_Mart", &r) >= 0;
+    b->choiceRow = row, b->sailRows = rows, b->sailTo = to;
+    return sails;
+}
+
+/* The one a post-game boulder puzzle's step is for, still to get (national number), or 0: Seafoam's boulders, Articuno; Mt.
+   Ember's, at its foot and on its summit, Moltres (not had, nor fought: 0x2BD), and past the foot LeafGreen's Magmar in the
+   grass; none that a long catch set aside a while (see catchTry), nor a one-off the errand counts as gone (Bot.gone, which it
+   won't go for). Not the Ruby Path's (the Ruby). */
+static int legendPast(const Bot *b, FR *fr, int step) {
+    const char *map = STORY[step].map;
+    bool (^wanted)(int) = ^bool(int n) {
+        bool gone = false;
+        for (int k = 0; k < b->goneCount; k++) gone |= b->gone[k] == n;
+        return !had(fr, n) && !catchAside(b, fr, n) && !gone;
+    };
+    if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map) return 0;
+    if (!strncmp(map, "SeafoamIslands_", 15)) return wanted(144) ? 144 : 0;
+    bool summit = !strcmp(map, "MtEmber_Summit");
+    if (!summit && strcmp(map, "MtEmber_Exterior")) return 0;
+    if (wanted(146) && !frFlag(fr, 0x2BD)) return 146;
+    bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24);
+    return !summit && leafGreen && wanted(126) ? 126 : 0;
+}
+
+/* A legendary's boulder puzzle (Seafoam's, Mt. Ember's: see legendPast) with nothing left it's for now: what's still to get
+   there set aside by a long catch's tally (two game hours), or counted gone, so the boulders wait too (had or fought, they're
+   done already). After a knock-out's soft reset, Moltres counted gone by the errand (it went on the list as it was knocked out,
+   and stayed when the reset brought it back), run 6 pushed the summit's four again (the reset put them back), found nothing to
+   do there, went off to wait at a Center, and the summit's steps had it straight back up to push them, for good. */
+static bool legendAside(const Bot *b, FR *fr, int step) {
+    const char *map = STORY[step].map;
+    if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map ||
+        (strncmp(map, "SeafoamIslands_", 15) && strcmp(map, "MtEmber_Summit") && strcmp(map, "MtEmber_Exterior")))
+        return false;
+    return !legendPast(b, fr, step);
+}
+
 /* The Old Amber, not yet in the bag: Pewter's museum, where a scientist at the back gives it (-1 for any other fossil). */
 static int amberMap(FR *fr, int item) {
     char name[16];
@@ -3974,8 +4060,11 @@ static int decide(Bot *b, FR *fr) {
         uint32_t k = ((uint32_t)(s.mapGroup << 8 | s.mapNum) * 2654435761u ^ (uint32_t)s.x * 73856093u ^ (uint32_t)s.y * 19349663u) & 4095;
         if (!(b->tilesSeen[k >> 3] >> (k & 7) & 1)) b->tilesSeen[k >> 3] |= 1 << (k & 7), b->explored++;
     }
-    long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges) + b->explored / 8; /* only what can't go back: wins,
-                                      not battles (crossing grass back and forth between two goals meets plenty, all run from) */
+    if (b->storyDone > b->storyPeak) b->storyPeak = b->storyDone;
+    long progress = b->wins + b->caught + 50L * b->storyPeak + 1000L * __builtin_popcount(s.badges) + b->explored / 8; /* only what can't go back: wins,
+                                      not battles (crossing grass back and forth between two goals meets plenty, all run from); the story
+                                      at its furthest, not as it stands (a boulder puzzle's steps come undone as its map's left, and Mt.
+                                      Ember's summit, pushed, left and pushed again, counted each time: an hour's loop, never a stall) */
     progress += b->catchWork; /* (a long catch's tries, while they're getting somewhere: see catchTry) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
@@ -5011,6 +5100,16 @@ static int decide(Bot *b, FR *fr) {
                                                                                                                  : "Getting there moves the story on");
                 if (here == destination && STORY[step].targets[0]) trigger = step;
                 else if (here == destination) return press(b, 0, 0, 20, "wait");
+            } else if (STORY[step].kind == STEP_BOULDER && !ballsHeld(b, fr) && legendPast(b, fr, step) && frMoney(fr) >= 1000 && martWay(b, fr, here, s.x, s.y)) {
+                /* boulders a legendary's past (Seafoam's, Mt. Ember's) with no balls to throw at it: balls first, by the Seagallop if
+                   need be, since leaving for them puts the boulders back (run 6, Moltres's four pushed with only the Master Ball, set
+                   off for balls; below the foot's two, put back, the puzzle came first again, and up it went, and down, for good) */
+                char name[16];
+                frSpeciesName(fr, legendPast(b, fr, step), name);
+                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
+                snprintf(text, sizeof text, "Buy balls for %s first", name);
+                what = text;
+                because(b, "%s is past these boulders, and there are no balls to throw at it", name);
             } else if (STORY[step].kind == STEP_BOULDER) { /* to the boulder; on its map, Strength and the pushes (below) */
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
                 what = text;
@@ -5295,11 +5394,35 @@ static int decide(Bot *b, FR *fr) {
                 return map == destination && near;
             }, &r);
         }
+        if (!found && !hunt && (destination >= 0 || kindOf)) { /* a way the planner doesn't see, past boulders pushed aside, from
+                                       another part of this map (see liveAreas) */
+            bool strict = destArea.count && (inMansion(fr, destination) || toSomeone);
+            const Areas near = destArea;
+            const char *of = kindOf;
+            const int to = destination;
+            WorldRoute *way = &r;
+            found = liveAreas(b, fr, &m, here, s.x, s.y, ^bool(int x, int y) {
+                return worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
+                    bool ok = !strict;
+                    for (int k = 0; k < near.count && !ok; k++) ok = area == near.area[k];
+                    if (of && !strcmp(of, "_Mart") && !strcmp(frMapLabel(fr, map >> 8, map & 255), "IndigoPlateau_PokemonCenter_1F")) return true;
+                    return of ? labelEndsWith(fr, map, of) : map == to && ok;
+                }, way);
+            });
+        }
         if (!found && !hunt && (destination >= 0 || kindOf) && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
                                        Kanto from one: by the Seagallop (its sailor, and the row: see the choice list); a Mart too (a
                                        one-off's balls: One Island has none, and Mt. Ember's summit, Moltres's boulders pushed, went
                                        "no way there from here, later" and out to wait, which put them back, and up again, for good) */
             int port = seagallop(b, fr, here, s.x, s.y, destination, kindOf, &r);
+            if (port < 0) { /* (no walk to a port from here: from past boulders pushed aside, see liveAreas) */
+                WorldRoute was = r, *way = &r;
+                __block int sailed = -1;
+                const char *of = kindOf;
+                const int to = destination;
+                if (!liveAreas(b, fr, &m, here, s.x, s.y, ^bool(int x, int y) { return (sailed = seagallop(b, fr, here, x, y, to, of, way)) >= 0; })) r = was;
+                else port = sailed;
+            }
             static _Thread_local char sail[96];
             if (port >= 0) {
                 found = true, person = PORTS[port].sailor, destArea.count = 0, shop = pc = false; /* (the sailor's words aren't a Mart's
