@@ -1,6 +1,6 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party every
 // 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
-// where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. POS=1: the map and tile with each goal. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything (FLEET="1 4 7": those). In place of in.state, "new": a new game from power-on as the
+// where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. POS=1: the map and tile with each goal. PCREST=1: as after a PC loop (its jobs, the side jobs and HM lessons rest half an hour). MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything (FLEET="1 4 7": those). In place of in.state, "new": a new game from power-on as the
 // fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there.
 #include "bot.h"
 #include <stdio.h>
@@ -36,6 +36,9 @@ int main(int argc, char **argv) {
         dexFleet(owned);
     }
     if (getenv("FLYTO") && !botFlyTo(&b, fr, getenv("FLYTO"))) return printf("%s isn't a town to fly to\n", getenv("FLYTO")), 1; /* FLYTO=PalletTown */
+    if (getenv("PCREST")) /* PCREST=1: as just after the PC watchdog (a PC loop): the PC's jobs, the side jobs and HM lessons rest half
+                             an hour (a save holds the game, not that) */
+        b.pcBlockUntil = b.quietUntil = b.teachRetry = frFrames(fr) + 30 * 3600;
     long frames = atol(argv[2]);
     int had = -1, stop = getenv("BADGES") ? atoi(getenv("BADGES")) : 9;
     bool quiet = getenv("QUIET");

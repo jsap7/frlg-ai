@@ -1470,6 +1470,23 @@ static int edgeGoal(FR *fr, const FRMap *m, const Bot *b, const FRExit *e, int t
     return e->dir == FR_SOUTH ? 0 : e->dir == FR_NORTH ? 1 : e->dir == FR_WEST ? 2 : 3;
 }
 
+/* Over a map edge from land at (x, y) onto water there (on the map it leads to, lined up as edgeGoal has it): walking only
+   bumps into it, so it's Surf first, facing it, as onto water on the same map. The planner links an edge's areas whatever
+   they are, and edgeGoal's tiles include land with water across: run 3, on Cinnabar's north shore at (15,0) under Route 21's
+   sea, pushed north for twenty game minutes, a minute at a time, the edge given up on and taken again from the water beside
+   it, the nearest tile still (15,0) (stuck-03-1-6: "Raise DROWZEE into HYPNO", in the fleet). */
+static bool waterAcross(FR *fr, const FRMap *m, const FRExit *e, int x, int y) {
+    static _Thread_local FRMap there;
+    if (!e->edge || x < 0 || y < 0 || x >= m->width || y >= m->height || m->water[y * m->width + x] || !frMapAt(fr, e->group, e->num, &there))
+        return false;
+    bool across = e->dir == FR_NORTH || e->dir == FR_SOUTH;
+    int k = (across ? x : y) - e->offset;
+    int nx = across ? k : e->dir == FR_WEST ? there.width - 1 : 0, ny = across ? (e->dir == FR_NORTH ? there.height - 1 : 0) : k;
+    if (nx < 0 || ny < 0 || nx >= there.width || ny >= there.height) return false;
+    int i = ny * there.width + nx;
+    return there.water[i] && !there.wall[i] && !frRough(there.behavior[i]);
+}
+
 static bool labelEndsWith(FR *fr, int map, const char *suffix) {
     const char *label = frMapLabel(fr, map >> 8, map & 255);
     size_t a = strlen(label), b = strlen(suffix);
@@ -1628,11 +1645,13 @@ static const struct {
     {STEP_BOULDER, "Sevii · Mt. Ember, the other aside", "MtEmber_Exterior", {NULL}, 0, NULL, NULL, {0}, 0, 10, 14, 46, 0, 1}, /* (three left:
                                        fewer leave the boulder in the only way north, or it standing where the boulder was) */
     /* The summit: (10,12)'s up, (9,12)'s left, (8,11)'s left, (8,10)'s up then right twice, and (9,8) leads up to Moltres at
-       (9,6). Each done when there, or once Moltres is gone (its flag, 0x52). */
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, a boulder up", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 2, 10, 11, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 3, 8, 12, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 4, 7, 11, 0, 1},
-    {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x52, 5, 10, 9, 0, 1},
+       (9,6). Each done when there, or once Moltres is gone for good: fought (its script's 0x2BD, knocked out or caught). Not by
+       its object's flag (0x52), which running from it sets too, till the summit's loaded again: run 6, out of balls, ran from
+       it, and with the summit's steps done that way, never went back. */
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, a boulder up", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 2, 10, 11, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, one left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 3, 8, 12, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, another left", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 4, 7, 11, 0, 1},
+    {STEP_BOULDER, "Sevii · Mt. Ember summit, the last aside", "MtEmber_Summit", {NULL}, 0, NULL, NULL, {0}, 0x2BD, 5, 10, 9, 0, 1},
     /* Sevii after the League again: Oak's National Dex, Celio's Ruby, the Rainbow Pass. Oak's scene, on coming into Pallet
        Town, plays while VAR 0x4050 is 2, which only the Hall of Fame sets (each time, till the National Dex); with One Island
        visited (0x89B) and 60 Kanto Pokémon owned he takes you to the lab for it (0x4055 at 8), else it's spent (0x4050 at 3)
@@ -1771,6 +1790,37 @@ static bool walkTo(FR *fr, const FRMap *m, int x, int y, int tx, int ty) {
     return false;
 }
 
+/* The planner's areas go by where boulders start (world.c reads the map as the ROM lays it out), so one pushed off its tile
+   opens a way the planner doesn't see. With no way from where it stands, a boulder on this map moved: each other area of the
+   map the live map walks to (the bot's own steps, the boulders where they are), nearest first and 6 at most, till `attempt`
+   finds a way from a tile of it; that tile's area is then the start. Run 6, both of Mt. Ember's boulders at its foot pushed
+   aside, stood where the first had been, (22,45), the way up through where the second had been, and saw "no way there from
+   here" to the summit for two minutes, twice (stuck-06-1-1/2); on the summit, its four pushed, it saw no way down to a Mart
+   for Moltres's balls. */
+static bool liveAreas(Bot *b, FR *fr, const FRMap *m, int here, int x, int y, bool (^attempt)(int x, int y)) {
+    static _Thread_local uint32_t boulder;
+    static _Thread_local uint8_t goal[128 * 128];
+    static _Thread_local uint16_t area[128 * 128];
+    if (!boulder) boulder = frSym(fr, "EventScript_StrengthBoulder");
+    int w = m->width, n = w * m->height;
+    bool moved = false;
+    for (int i = 0; i < m->templateCount && !moved; i++)
+        for (int j = 0; boulder && m->templates[i].script == boulder && j < m->liveCount; j++)
+            moved |= m->live[j].localId == m->templates[i].localId && (m->live[j].x != m->templates[i].x || m->live[j].y != m->templates[i].y);
+    if (!moved || n > 128 * 128 || x < 0 || y < 0 || x >= w || y >= m->height) return false;
+    int own = worldArea(fr, here, x, y, false);
+    for (int i = 0; i < n; i++) area[i] = (uint16_t)worldArea(fr, here, i % w, i / w, false), goal[i] = area[i] && area[i] != own;
+    for (int tries = 0; tries < 6; tries++) {
+        int length = route(b, m, x, y, goal, false);
+        if (length <= 0 || length > BOT_MAX_PATH) return false;
+        int tx = b->path[length - 1][0], ty = b->path[length - 1][1], a = area[ty * w + tx];
+        if (attempt(tx, ty)) return true;
+        for (int i = 0; i < n; i++)
+            if (area[i] == a) goal[i] = 0;
+    }
+    return false;
+}
+
 static _Thread_local bool rematching; /* a legendary knocked out, or Oak's scene spent: the League again, which brings it back
                                          (see decide, dexRematch) */
 /* Had: in its own Pokédex, or after the Hall of Fame in another run's (then it comes by trade, see dexPlan: no run does a
@@ -1803,8 +1853,9 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
             int g, n;
             bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
-            if ((had(fr, 146) || frFlag(fr, 0x52)) && (had(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone till
-                                       the League again: run 1 went back and forth between them and Celio, with Moltres knocked out) */
+            if ((had(fr, 146) || frFlag(fr, 0x2BD)) && (had(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone for
+                                       good, fought: run 1 went back and forth between them and Celio, with Moltres knocked out; not
+                                       its object's flag, 0x52, which running from it sets till the summit's next loaded) */
             if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (the Summit, and the Summit Path's floors) */
             if (!strcmp(here, "MtEmber_Exterior") && s->y < 30) return true; /* up the mountain, by the Summit's and the Summit Path's
                                        doors: past them (run 1, out of the Summit at (29,8), went back for the boulders at the foot,
@@ -1917,51 +1968,61 @@ static int ferryRows(FR *fr, int from, int rows[12]) {
     return n;
 }
 
-/* A way by sea to `destination`, which no walk from here reaches: the nearest port with a sailing to one it can be walked to
-   from. Returns the port (r: the way there) and sets the row to choose (b->choiceRow, of b->sailRows) and where to (b->sailTo);
-   -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see the choice list in decide). Which ports walk there is
-   worked out once a game minute. */
+/* A way by sea to `destination` (or, kindOf, the nearest map whose label ends so: a Mart), which no walk from here reaches: the
+   nearest port with a sailing to one it can be walked to from. Returns the port (r: the way there) and sets the row to choose
+   (b->choiceRow, of b->sailRows) and where to (b->sailTo); -1 if there's none, or the ferry's resting (b->ferryRest: a loop, see
+   the choice list in decide). Which ports walk there is worked out once a game minute, for each of the last 4 places asked
+   after (a side job's check, then the story's, in one plan). */
 static int flyer(FR *fr, const FRState *s);
 static bool onSevii(FR *fr, int map);
-static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, WorldRoute *r) {
-    static _Thread_local struct { FR *fr; int destination; long at; int maps[8], goes; } c; /* goes: bit p, port p's landing walks there */
-    if (!sevii() || frFrames(fr) < b->ferryRest) return -1;
-    if (c.fr != fr || c.destination != destination || frFrames(fr) - c.at > 3600 || frFrames(fr) < c.at) {
-        c.fr = fr, c.destination = destination, c.at = frFrames(fr), c.goes = 0;
+static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, const char *kindOf, WorldRoute *r) {
+    static _Thread_local struct { FR *fr; int destination; const char *kindOf; long at; int maps[8], goes; } cache[4]; /* goes: bit p,
+                                       port p's landing walks there */
+    if (!sevii() || frFrames(fr) < b->ferryRest || (destination < 0 && !kindOf)) return -1;
+    if (kindOf) destination = -1;
+    int slot = 0;
+    for (int i = 0; i < 4; i++) {
+        if (cache[i].fr == fr && cache[i].destination == destination && cache[i].kindOf == kindOf) { slot = i; break; }
+        if (cache[i].at < cache[slot].at) slot = i;
+    }
+    typeof(cache[0]) *c = &cache[slot];
+    if (c->fr != fr || c->destination != destination || c->kindOf != kindOf || frFrames(fr) - c->at > 3600 || frFrames(fr) < c->at) {
+        c->fr = fr, c->destination = destination, c->kindOf = kindOf, c->at = frFrames(fr), c->goes = 0;
         FRState st;
         frState(fr, &st);
-        bool flies = flyer(fr, &st) >= 0 && !onSevii(fr, destination); /* (landed in Kanto, it flies the rest: run 1 on Kindle Road saw no
-                                       way to the Indigo Plateau, Victory Road's boulders walling the walk as the ROM has them) */
+        bool flies = !kindOf && flyer(fr, &st) >= 0 && !onSevii(fr, destination); /* (landed in Kanto, it flies the rest: run 1 on Kindle
+                                       Road saw no way to the Indigo Plateau, Victory Road's boulders walling the walk as the ROM has them) */
         for (int p = 0, g, n; p < 8; p++) {
             WorldRoute t;
-            c.maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
-            if (c.maps[p] >= 0 && ((flies && !onSevii(fr, c.maps[p])) ||
-                                   worldRoute(fr, c.maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) { return map == destination; }, &t)))
-                c.goes |= 1 << p;
+            c->maps[p] = frFindMap(fr, PORTS[p].map, &g, &n) ? g << 8 | n : -1;
+            if (c->maps[p] >= 0 && ((flies && !onSevii(fr, c->maps[p])) || worldRoute(fr, c->maps[p], PORTS[p].x, PORTS[p].y, 48, ^bool(int map, int area) {
+                    return kindOf ? labelEndsWith(fr, map, kindOf) : map == destination;
+                }, &t)))
+                c->goes |= 1 << p;
         }
     }
     int rows[8][12], count[8], sails = 0; /* sails: bit p, port p has a sailing there */
     for (int p = 0; p < 8; p++) {
-        count[p] = c.maps[p] >= 0 ? ferryRows(fr, p, rows[p]) : 0;
-        for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c.goes >> rows[p][k] & 1) << p;
+        count[p] = c->maps[p] >= 0 ? ferryRows(fr, p, rows[p]) : 0;
+        for (int k = 0; k < count[p]; k++) sails |= (rows[p][k] >= 0 && c->goes >> rows[p][k] & 1) << p;
     }
     const int from = sails;
     if (!sails) return -1;
     if (!worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
             for (int p = 0; p < 8; p++)
-                if (map == c.maps[p] && from >> p & 1) return true;
+                if (map == c->maps[p] && from >> p & 1) return true;
             return false;
         }, r)) { /* a sailing there, but no walk to its port from here (the Indigo Plateau, Victory Road's boulders as the ROM has
                     them): -2, and the port in r->map, to fly to (run 1 stood outside the Plateau wanting Mt. Ember) */
         for (int p = 0; p < 8; p++)
-            if (from >> p & 1) return r->map = c.maps[p], -2;
+            if (from >> p & 1) return r->map = c->maps[p], -2;
         return -1;
     }
     int port = 0;
-    while (port < 7 && c.maps[port] != r->map) port++;
+    while (port < 7 && c->maps[port] != r->map) port++;
     bool paged = frVar(fr, 0x4076) >= 5;
     for (int k = 0; k < count[port]; k++)
-        if (rows[port][k] >= 0 && c.goes >> rows[port][k] & 1) { /* (the second page's: OTHER first, see the choice list) */
+        if (rows[port][k] >= 0 && c->goes >> rows[port][k] & 1) { /* (the second page's: OTHER first, see the choice list) */
             bool second = paged && k >= FERRY_PAGE;
             return b->choiceRow = second ? k - FERRY_PAGE : k, b->sailRows = paged ? (second ? count[port] - FERRY_PAGE : FERRY_PAGE) : count[port],
                    b->sailTo = rows[port][k], port;
@@ -2016,10 +2077,18 @@ static bool afterRainbow(FR *fr, int step) {
     return rainbow >= 0 && mewtwo > rainbow && step > rainbow && step <= mewtwo;
 }
 
+static bool legendAside(const Bot *b, FR *fr, int step);
 static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
     if (frFlag(fr, 0x82C) && afterRainbow(fr, step) && dexFleetHas(150) && kantoOwned(fr) < 150) return true;
-    return stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
-           beforeRainbow(fr, step) || (frFlag(fr, 0x82C) && skipped(b, fr, 0x80000000u + step)); /* (a post-game step its stalls set aside) */
+    if (stepDone(fr, s, step) || (errand(step) && skipped(b, fr, errandScript(fr, step))) || (STORY[step].kind == STEP_TEACH && frFrames(fr) < b->teachRetry) ||
+        beforeRainbow(fr, step) || (frFlag(fr, 0x82C) && skipped(b, fr, 0x80000000u + step)) || /* (a post-game step its stalls set aside) */
+        legendAside(b, fr, step)) /* (a legendary's boulders, what they're for set aside: see legendAside) */
+        return true;
+    /* A boulder after one set aside that isn't done: a puzzle's boulders go in order (and Mt. Ember's foot is the way to its summit),
+       so it waits with that one. Mt. Ember's summit, "a boulder up" set aside by two stalls at the foot, was on to "one left", whose
+       boulder that one's blocks: Strength, stuck, out and in to put them back, and again, for hours (stuck-06-1-3 to 6) */
+    return frFlag(fr, 0x82C) && step > 0 && STORY[step].kind == STEP_BOULDER && STORY[step - 1].kind == STEP_BOULDER && !stepDone(fr, s, step - 1) &&
+           storyPast(b, fr, s, step - 1);
 }
 
 /* A stall on something (see decide): counted, and from the second, set aside for 2 game hours, then 4, 6... Post-game runs
@@ -3534,6 +3603,84 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
     return b->stoneItem != 0;
 }
 
+/* A side job's place in reach: a walk of so many doors, or a sail away by the Seagallop, as the story goes (see seagallop: a
+   way, not just the map; the sailing's row isn't kept, the job's plan works it out again). */
+static bool farReach(Bot *b, FR *fr, int here, int x, int y, int depth, int destination) {
+    WorldRoute r;
+    if (destination < 0) return false;
+    if (here == destination || worldRoute(fr, here, x, y, depth, ^bool(int map, int area) { return map == destination; }, &r)) return true;
+    int row = b->choiceRow, rows = b->sailRows, to = b->sailTo;
+    bool sails = seagallop(b, fr, here, x, y, destination, NULL, &r) >= 0;
+    b->choiceRow = row, b->sailRows = rows, b->sailTo = to;
+    return sails;
+}
+
+/* A stone job's way to its stone, where it'll go for it: Celadon's store for one it sells, or (after the Hall of Fame) where one
+   it doesn't is hidden. It looked for either, then went to the store: run 5 on One Island, a Fire Stone hidden on Mt. Ember in
+   reach and Bill not home yet (the Seagallop lists no Vermilion till then), stood in One Island's Center and at its harbor, "Buy
+   a FIRE STONE in Celadon (no way there from here)", two minutes each (stuck-05-1-3/4). Unreachable, the job waits, the story
+   and the rest go on. */
+static bool stoneWay(Bot *b, FR *fr, int here, int x, int y, int stone, int storeMap) {
+    static const char *SOLD[4] = {"FIRE STONE", "WATER STONE", "THUNDERSTONE", "LEAF STONE"};
+    char item[16];
+    bool sold = false;
+    frItemName(fr, stone, item);
+    for (int j = 0; j < 4; j++) sold |= !strcmp(item, SOLD[j]);
+    int hm, hx, hy;
+    if (!sold) return frFlag(fr, 0x82C) && hiddenItem(fr, stone, &hm, &hx, &hy) && farReach(b, fr, here, x, y, 48, hm);
+    return farReach(b, fr, here, x, y, frFlag(fr, 0x82C) ? 48 : 12, storeMap);
+}
+
+/* A Mart for balls: a walk away (24 doors, the Plateau's counter too), or a sail (One Island and Mt. Ember have none: Three
+   Island's, or Vermilion's, by the Seagallop) */
+static bool martWay(Bot *b, FR *fr, int here, int x, int y) {
+    if (martNear(fr, here, x, y)) return true;
+    WorldRoute r;
+    int row = b->choiceRow, rows = b->sailRows, to = b->sailTo;
+    bool sails = seagallop(b, fr, here, x, y, -1, "_Mart", &r) >= 0;
+    b->choiceRow = row, b->sailRows = rows, b->sailTo = to;
+    return sails;
+}
+
+/* The one a post-game boulder puzzle's step is for, still to get (national number), or 0: Seafoam's boulders, Articuno; Mt.
+   Ember's, at its foot and on its summit, Moltres (not had, nor fought: 0x2BD), and past the foot LeafGreen's Magmar in the
+   grass; none that a long catch set aside a while (see catchTry), nor a one-off the errand counts as gone (Bot.gone, which it
+   won't go for). Not the Ruby Path's (the Ruby). */
+static int legendPast(const Bot *b, FR *fr, int step) {
+    const char *map = STORY[step].map;
+    bool (^wanted)(int) = ^bool(int n) {
+        bool gone = false;
+        for (int k = 0; k < b->goneCount; k++) gone |= b->gone[k] == n;
+        return !had(fr, n) && !catchAside(b, fr, n) && !gone;
+    };
+    if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map) return 0;
+    if (!strncmp(map, "SeafoamIslands_", 15)) return wanted(144) ? 144 : 0;
+    bool summit = !strcmp(map, "MtEmber_Summit");
+    if (!summit && strcmp(map, "MtEmber_Exterior")) return 0;
+    if (wanted(146) && !frFlag(fr, 0x2BD)) return 146;
+    bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24);
+    return !summit && leafGreen && wanted(126) ? 126 : 0;
+}
+
+/* No balls to throw and none to be had now (short of money, or no Mart a walk or a sail away: the Seagallop resting after a
+   loop), after the Hall of Fame: worked out as each plan starts (see decide), for legendAside */
+static _Thread_local bool ballsOut;
+
+/* A legendary's boulder puzzle (Seafoam's, Mt. Ember's: see legendPast) with nothing left it's for now: what's still to get
+   there set aside by a long catch's tally (two game hours), or counted gone, so the boulders wait too (had or fought, they're
+   done already); or nothing to throw at it and no balls to be had (pushed for nothing, they'd only be pushed again: the errand
+   finds no balls to go for, out it goes, and back up). After a knock-out's soft reset, Moltres counted gone by the errand (it
+   went on the list as it was knocked out, and stayed when the reset brought it back), run 6 pushed the summit's four again
+   (the reset put them back), found nothing to do there, went off to wait at a Center, and the summit's steps had it straight
+   back up to push them, for good. */
+static bool legendAside(const Bot *b, FR *fr, int step) {
+    const char *map = STORY[step].map;
+    if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map ||
+        (strncmp(map, "SeafoamIslands_", 15) && strcmp(map, "MtEmber_Summit") && strcmp(map, "MtEmber_Exterior")))
+        return false;
+    return !legendPast(b, fr, step) || ballsOut;
+}
+
 /* The Old Amber, not yet in the bag: Pewter's museum, where a scientist at the back gives it (-1 for any other fossil). */
 static int amberMap(FR *fr, int item) {
     char name[16];
@@ -3967,6 +4114,8 @@ static int decide(Bot *b, FR *fr) {
                 if (!known && b->goneCount < 4) b->gone[b->goneCount++] = n;
             }
     }
+    if (s.overworld && !s.battle && s.partyCount) /* (see ballsOut: the walk and the sail to a Mart only with none in the bag) */
+        ballsOut = frFlag(fr, 0x82C) && !ballsHeld(b, fr) && (frMoney(fr) < 1000 || !martWay(b, fr, s.mapGroup << 8 | s.mapNum, s.x, s.y));
     rematching = false; /* (only once it's ready for all of them: see leagueReady) */
     bool shut = frFlag(fr, 0x840) && !frFlag(fr, 0x844); /* the League's shut from the National Dex till Celio's machine links with
                                        Hoenn (the Plateau's door guard: Lorelei's away), and a rematch waited at its door for good */
@@ -4043,8 +4192,11 @@ static int decide(Bot *b, FR *fr) {
         uint32_t k = ((uint32_t)(s.mapGroup << 8 | s.mapNum) * 2654435761u ^ (uint32_t)s.x * 73856093u ^ (uint32_t)s.y * 19349663u) & 4095;
         if (!(b->tilesSeen[k >> 3] >> (k & 7) & 1)) b->tilesSeen[k >> 3] |= 1 << (k & 7), b->explored++;
     }
-    long progress = b->wins + b->caught + 50L * b->storyDone + 1000L * __builtin_popcount(s.badges) + b->explored / 8; /* only what can't go back: wins,
-                                      not battles (crossing grass back and forth between two goals meets plenty, all run from) */
+    if (b->storyDone > b->storyPeak) b->storyPeak = b->storyDone;
+    long progress = b->wins + b->caught + 50L * b->storyPeak + 1000L * __builtin_popcount(s.badges) + b->explored / 8; /* only what can't go back: wins,
+                                      not battles (crossing grass back and forth between two goals meets plenty, all run from); the story
+                                      at its furthest, not as it stands (a boulder puzzle's steps come undone as its map's left, and Mt.
+                                      Ember's summit, pushed, left and pushed again, counted each time: an hour's loop, never a stall) */
     progress += b->catchWork; /* (a long catch's tries, while they're getting somewhere: see catchTry) */
     for (int i = 0; i < s.partyCount; i++) progress += s.party[i].level;
     if (frFlag(fr, 0x82C)) progress += breedProgress(fr); /* (walking for an egg or a hatch: see breedProgress) */
@@ -4499,7 +4651,6 @@ static int decide(Bot *b, FR *fr) {
         bool breeding = false; /* the Day Care's errand (see breedJob) */
         Breeding breed;
         int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1, stoneSlot = -1, stone = 0, storeMap = -1;
-        WorldRoute stoneRoute;
         if (frFindMap(fr, "CeladonCity_DepartmentStore_4F", &g, &n)) storeMap = g << 8 | n;
         Areas destArea = {0};
         for (int i = 0; i < s.partyCount; i++) hp += s.party[i].hp, maxHp += s.party[i].maxHp;
@@ -4910,19 +5061,23 @@ static int decide(Bot *b, FR *fr) {
             if (b->cornerPerson == SLOT_MACHINE) because(b, "Porygon (%d coins of %d): the clerk sells no more past 9950", frCoins(fr), b->cornerPrice);
             else because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !boulderPuzzle(fr, &s) && !oneOff && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
-                   (frHasItem(fr, stone) || worldRoute(fr, here, s.x, s.y, frFlag(fr, 0x82C) ? 48 : 12, ^bool(int map, int area) {
-                       int hm, hx, hy; /* (the store, or where one's hidden) */
-                       return map == storeMap || (frFlag(fr, 0x82C) && hiddenItem(fr, stone, &hm, &hx, &hy) && map == hm);
-                   }, &stoneRoute))) {
+                   (frHasItem(fr, stone) || stoneWay(b, fr, here, s.x, s.y, stone, storeMap))) { /* (where it'll go for it: see stoneWay) */
             char item[16];
             frItemName(fr, stone, item);
             static _Thread_local char stoneText[64];
-            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party */
+            if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party whose field moves another
+                                       has or can learn (spareFromField, as the six's pick goes; this went by level alone, and run 4, its
+                                       Pidgeot as weak as any after the League, put away its only flyer for a Clefairy's Moon Stone: with
+                                       Teach Fly back, its trips to the PC tripped the watchdog, which rests the lessons too, and it
+                                       walked on to Bill with no flyer and stalled on Route 2, stuck-04-1-2), else the weakest */
                 int weakest = -1;
-                for (int i = 1; i < s.partyCount; i++)
-                    if (weakest < 0 || s.party[i].level < s.party[weakest].level) weakest = i;
+                for (int pass = 0; pass < 2 && weakest < 0; pass++)
+                    for (int i = 1; i < s.partyCount; i++)
+                        if ((pass || spareFromField(fr, &s, i, b->stonePick.species)) && !eggIn(fr, i) &&
+                            (weakest < 0 || s.party[i].level < s.party[weakest].level))
+                            weakest = i;
                 b->fetch = b->stonePick, b->teamOp = TEAM_FETCH, b->swapping = true;
-                if (weakest >= 0) b->storeSpecies = s.party[weakest].speciesId, b->storeLevel = s.party[weakest].level;
+                b->storeSpecies = weakest >= 0 ? s.party[weakest].speciesId : 0, b->storeLevel = weakest >= 0 ? s.party[weakest].level : 0;
                 snprintf(stoneText, sizeof stoneText, "Take %s out of the PC: a %s for it", b->stonePick.name, item);
                 kindOf = "_PokemonCenter_1F", pc = true, what = stoneText;
                 because(b, "It evolves into something stronger for the team");
@@ -5017,7 +5172,8 @@ static int decide(Bot *b, FR *fr) {
                         b->fetch = (TeamPick){true, -1, st[i].box, st[i].slot, st[i].speciesId, st[i].level, st[i].level, 0, ""}; /* (as swapFor's:
                                                     not the trainee's, which with no gym left ahead read STORY[-1]) */
                         memcpy(b->fetch.name, st[i].species, sizeof b->fetch.name);
-                        b->teamOp = TEAM_FETCH, b->swapping = true;
+                        b->teamOp = TEAM_FETCH, b->swapping = true, b->storeSpecies = 0; /* (the PC's own pick makes room, keeping field
+                                                    moves: not whoever the last job meant to put away) */
                         break;
                     }
                 kindOf = "_PokemonCenter_1F", pc = true, person = NULL, destination = -1, depth = 8, destArea.count = 0;
@@ -5084,6 +5240,17 @@ static int decide(Bot *b, FR *fr) {
                                                                                                                  : "Getting there moves the story on");
                 if (here == destination && STORY[step].targets[0]) trigger = step;
                 else if (here == destination) return press(b, 0, 0, 20, "wait");
+            } else if (STORY[step].kind == STEP_BOULDER && !ballsHeld(b, fr) && legendPast(b, fr, step) && !ballsOut) { /* (balls to be had:
+                                       see ballsOut) */
+                /* boulders a legendary's past (Seafoam's, Mt. Ember's) with no balls to throw at it: balls first, by the Seagallop if
+                   need be, since leaving for them puts the boulders back (run 6, Moltres's four pushed with only the Master Ball, set
+                   off for balls; below the foot's two, put back, the puzzle came first again, and up it went, and down, for good) */
+                char name[16];
+                frSpeciesName(fr, legendPast(b, fr, step), name);
+                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
+                snprintf(text, sizeof text, "Buy balls for %s first", name);
+                what = text;
+                because(b, "%s is past these boulders, and there are no balls to throw at it", name);
             } else if (STORY[step].kind == STEP_BOULDER) { /* to the boulder; on its map, Strength and the pushes (below) */
                 snprintf(text, sizeof text, "Story: %s", STORY[step].name);
                 what = text;
@@ -5368,12 +5535,39 @@ static int decide(Bot *b, FR *fr) {
                 return map == destination && near;
             }, &r);
         }
-        if (!found && !hunt && !kindOf && destination >= 0 && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
-                                       Kanto from one: by the Seagallop (its sailor, and the row: see the choice list) */
-            int port = seagallop(b, fr, here, s.x, s.y, destination, &r);
+        if (!found && !hunt && (destination >= 0 || kindOf)) { /* a way the planner doesn't see, past boulders pushed aside, from
+                                       another part of this map (see liveAreas) */
+            bool strict = destArea.count && (inMansion(fr, destination) || toSomeone);
+            const Areas near = destArea;
+            const char *of = kindOf;
+            const int to = destination;
+            WorldRoute *way = &r;
+            found = liveAreas(b, fr, &m, here, s.x, s.y, ^bool(int x, int y) {
+                return worldRoute(fr, here, x, y, 48, ^bool(int map, int area) {
+                    bool ok = !strict;
+                    for (int k = 0; k < near.count && !ok; k++) ok = area == near.area[k];
+                    if (of && !strcmp(of, "_Mart") && !strcmp(frMapLabel(fr, map >> 8, map & 255), "IndigoPlateau_PokemonCenter_1F")) return true;
+                    return of ? labelEndsWith(fr, map, of) : map == to && ok;
+                }, way);
+            });
+        }
+        if (!found && !hunt && (destination >= 0 || kindOf) && stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY) { /* another island, or
+                                       Kanto from one: by the Seagallop (its sailor, and the row: see the choice list); a Mart too (a
+                                       one-off's balls: One Island has none, and Mt. Ember's summit, Moltres's boulders pushed, went
+                                       "no way there from here, later" and out to wait, which put them back, and up again, for good) */
+            int port = seagallop(b, fr, here, s.x, s.y, destination, kindOf, &r);
+            if (port < 0) { /* (no walk to a port from here: from past boulders pushed aside, see liveAreas) */
+                WorldRoute was = r, *way = &r;
+                __block int sailed = -1;
+                const char *of = kindOf;
+                const int to = destination;
+                if (!liveAreas(b, fr, &m, here, s.x, s.y, ^bool(int x, int y) { return (sailed = seagallop(b, fr, here, x, y, to, of, way)) >= 0; })) r = was;
+                else port = sailed;
+            }
             static _Thread_local char sail[96];
             if (port >= 0) {
-                found = true, person = PORTS[port].sailor, destArea.count = 0;
+                found = true, person = PORTS[port].sailor, destArea.count = 0, shop = pc = false; /* (the sailor's words aren't a Mart's
+                                       clerk's, nor a PC) */
                 snprintf(sail, sizeof sail, "Sail from %s to %s", PORTS[port].name, PORTS[b->sailTo].name);
                 what = sail;
                 because(b, "No walking there: the Seagallop sails to %s", PORTS[b->sailTo].name);
@@ -5406,7 +5600,7 @@ static int decide(Bot *b, FR *fr) {
                     return press(b, 0, 0, 20, "wait");
                 }
                 found = worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &r);
-                person = NULL, what = "The Seagallop rests a while: to a Pokémon Center to wait";
+                person = NULL, shop = pc = false, what = "The Seagallop rests a while: to a Pokémon Center to wait";
             }
         }
         if (found && train && b->mission == BOT_PLAY && r.map != here && r.doors >= 6 && s.overworld && !s.locked) { /* far: flown to */
@@ -5851,6 +6045,13 @@ static int decide(Bot *b, FR *fr) {
         if (kind == TRIGGER) { /* stepping on it should have started a scene; if not, try another */
             if (++b->idleOnTarget > 2) avoid(b, s.x, s.y), b->idleOnTarget = 0;
             return press(b, 0, 0, 8, "wait");
+        }
+        if (kind == EDGE && away && !s.surfing && m.surf && waterAcross(fr, &m, &leaving, s.x, s.y)) { /* water over the edge: facing
+                                       it (by the game's facing), A, YES to Surf (see waterAcross) */
+            snprintf(b->action, sizeof b->action, "Surf");
+            if (frFacing(fr) != push) return press(b, KEY[push], 6, 6, DIR[push]);
+            b->facing = -1, b->talking = true, b->sameSpot = 0;
+            return press(b, FR_A, 4, 12, "A: Surf");
         }
         if (kind == EDGE) return press(b, KEY[push], 40, 0, DIR[push]);
         if (kind == FISH) { /* face the water, then the rod (see rodMenus). By the game's facing, not the press: one that
