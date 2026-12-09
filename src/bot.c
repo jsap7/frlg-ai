@@ -2506,11 +2506,37 @@ static bool swapFor(Bot *b, FR *fr, const FRState *s, int gym) {
     return b->sixSwap;
 }
 
+/* Not ready for them (luck against it too: see team.c's readyAt), and no one alone gets it there (teamTrainee found no one):
+   the plan's fighters (who take theirs down) up to the cap, the lowest first; once they're there, in. The cap's a ceiling,
+   and no one but them trains for it. Run 6 went into Misty with Pikachu 20, Paras 21 and Charmeleon 25 (cap 23), a team the
+   plan on averages called ready, and lost at 2 timings of 24. True if one's to train (out: who, to the cap). */
+static bool fightersToCap(const Bot *b, FR *fr, const FRState *s, int trainer, TeamPick *out) {
+    TeamPlan plan;
+    int low = -1;
+    if (b->cap >= 100 || trainer <= 0) return false;
+    teamPlan(fr, s, trainer, 101, -1, &plan);
+    for (int j = 0; j < 6; j++) {
+        int i = plan.answer[j];
+        if (i < 0 || i >= s->partyCount || !s->party[i].speciesId || s->party[i].level >= b->cap) continue;
+        if (teamFighting(fr, s->party[i].speciesId, s->party[i].level, s->party[i].moves, b->cap) <= s->party[i].level) continue;
+        if (low < 0 || s->party[i].level < s->party[low].level) low = i;
+    }
+    if (low < 0) return false;
+    const FRMon *m = &s->party[low];
+    *out = (TeamPick){true, low, 0, 0, m->speciesId, m->level, b->cap, 0, ""};
+    memcpy(out->name, m->species, sizeof out->name);
+    return true;
+}
+
 /* Sized up with the team plan (team.h): ready if the party, healed, would beat their team with an answer for each of
-   theirs and HP to spare (half its HP against one that beat an earlier run). If not, who's to train for them, and to
-   what level (teamTrainee). */
+   theirs and HP to spare (half its HP against one that beat an earlier run), luck against it too. If not, who's to train
+   for them, and to what level (teamTrainee); if no one alone gets it there, its fighters to the cap first (fightersToCap),
+   then in, as long as it'd win on averages with no one down. */
 static bool readyAgainst(const Bot *b, FR *fr, const FRState *s, int trainer, TeamPick *trainee) {
-    return teamTrainee(fr, s, trainer, b->cap, lostTo(b, trainer, NULL), trainee) && trainee->need <= s->party[trainee->partySlot].level;
+    int tough = lostTo(b, trainer, NULL);
+    if (teamTrainee(fr, s, trainer, b->cap, tough, trainee)) return trainee->need <= s->party[trainee->partySlot].level;
+    if (!teamWins(fr, s, trainer, tough)) return false; /* (it'd lose: the one that comes closest trains, as far as it goes) */
+    return !fightersToCap(b, fr, s, trainer, trainee);
 }
 
 /* A fight that needn't be won, that those under the cap couldn't win by themselves (healed, with no one down): the
@@ -2945,6 +2971,7 @@ static void planFighter(Bot *b, FR *fr, const FRState *s, int step) {
         return;
     }
     teamTrainee(fr, s, leader, b->cap, tough, &b->pick);
+    if (!b->pick.found) fightersToCap(b, fr, s, leader, &b->pick);
     if (!b->pick.found && b->pick.partySlot >= 0 && b->pick.need > b->pick.level && !teamWins(fr, s, leader, tough)) b->pick.found = true;
     /* A balanced team all the way, not one carry: no one that can fight falls more than BAND levels behind the strongest
        (the cap holds that one). The one furthest behind trains first, ready or not (runs reached the League with a Lv 68

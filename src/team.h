@@ -15,7 +15,8 @@ typedef struct {
 
 /* Team against team: theirs played out against ours, a duel at a time, HP and PP carried over, theirs coming out as the
    game's AI sends them and ours as the plan answers them (see team.c). Ready: ours win, none of ours goes down, and each
-   answer still has TEAM_SPARE of its HP when its foe's down. */
+   answer still has TEAM_SPARE of its HP when its foe's down (sizing up a fight to come, teamTrainee: and with luck against
+   it, theirs hitting a third harder and ours a tenth softer, it still wins with no one down). */
 enum { TEAM_SPARE_PERCENT = 25 };
 #define TEAM_SPARE (TEAM_SPARE_PERCENT / 100.0)
 #define TOUGH_SPARE 0.5 /* ...or against one that beat an earlier run (a lesson), half its HP */

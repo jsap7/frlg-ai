@@ -1,5 +1,5 @@
 // e4 state delay frames: waits `delay` frames without input (the game's randomness moves on), then plays the bot; prints
-// battles' ends, items used and the outcome
+// battles' ends, items used and the outcome (VERBOSE=1: every goal, with its reason)
 #include "bot.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,12 +9,12 @@ int main(int argc, char **argv) {
     frLoadState(fr, argv[1]);
     frRun(fr, 0, atoi(argv[2]));
     Bot b; botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
-    char last[200] = "";
+    char last[300] = "";
     for (long f = 0; f < atol(argv[3]) && !b.done; f++) {
         frRun(fr, botStep(&b, fr), 1);
-        if (strstr(b.goal, "Use a") || strstr(b.goal, "Challenge") || strstr(b.goal, "Blacked") || strstr(b.goal, "Heal ") || strstr(b.goal, "Champion")) {
+        if (getenv("VERBOSE") || strstr(b.goal, "Use a") || strstr(b.goal, "Challenge") || strstr(b.goal, "Blacked") || strstr(b.goal, "Heal ") || strstr(b.goal, "Champion")) {
             FRState s; frState(fr, &s);
-            char line[200]; snprintf(line, sizeof line, "%d.%d %s", s.mapGroup, s.mapNum, b.goal);
+            char line[300]; snprintf(line, sizeof line, getenv("VERBOSE") ? "%d.%d %s · %s" : "%d.%d %s", s.mapGroup, s.mapNum, b.goal, b.why);
             if (strcmp(line, last)) printf("%7ld %s\n", f, line), strcpy(last, line);
         }
     }

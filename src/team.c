@@ -212,6 +212,11 @@ double teamWorth(FR *fr, int species, int move) {
      instead): asleep, ours loses 2.5 turns; confused, half its turns for 2.5 and hits itself on those; paralyzed, a quarter
      of its turns and three quarters of its speed; poisoned, an eighth of its HP a turn, whoever it faces next;
    - blow up below half HP (Selfdestruct, Explosion: Defense halves for it, so twice the hit);
+   - in a long duel (ours needs 3 turns or more to knock it out), a stat move first, two at most: up its own (Harden,
+     Double Team, Swords Dance...) or down ours (Growl, Leer, Sand-Attack), two stages either way at most; ours' wear off
+     as it switches out. The AI doesn't always, so such a turn costs ours half the hit it would have taken. Misty's Staryu Hardened against Paras's Scratch (15 HP a hit, then 11, 9, 7) while the plan had
+     Paras wearing it down, and Starmie beat what was left (2 timings of 24); a hit that may confuse (Water Pulse) does
+     so at its odds;
    - send in their next as GetMostSuitableMonToSwitchInto picks: the one ours hits hardest by type (sic), if it has a
      super-effective move on ours, else the next such; else the one with the hardest hit.
    A move that goes first (Quick Attack, ExtremeSpeed) and would knock the other out goes first, whatever the speeds (the
@@ -219,6 +224,11 @@ double teamWorth(FR *fr, int species, int move) {
    Ours never blow up unless it'd take theirs down and go down anyway. The bag (only in battle: sizing a team up, it's the
    margin) heals the one out once it's about to go down, if an item buys it a turn, or wakes it with a Full Restore. */
 enum { STALL = 40 }; /* turns: neither down by then, and ours has lost */
+/* Theirs hit 10% harder than the average roll, ours as the average; sizing a team up for a fight to come (readyAt), the plan
+   must also hold when luck goes against it (ROUGH_THEIRS, ROUGH_OURS: a critical hit or two of theirs, low rolls of ours). */
+#define ROUGH_THEIRS 1.3
+#define ROUGH_OURS 0.9
+static _Thread_local double rollTheirs = 1.1, rollOurs = 1;
 
 typedef struct {
     FRBattler b[2][6]; /* [0] ours, [1] theirs */
@@ -226,6 +236,8 @@ typedef struct {
     double hit[2][6][6][4]; /* [side][attacker][defender][move], per turn */
     double self[6];         /* ours hitting itself, confused */
     int effect[2][6][4], priority[2][6][4];
+    bool physical[2][6][4];  /* a move that hits by Attack and Defense (by its type, as in Gen 3), else the special stats */
+    double confuse[6][4];    /* theirs: the chance a hit of theirs confuses too (Water Pulse's 20%) */
     double odds[2][6][6][4]; /* a status move's chance to take (0 if the type can't be hit by it) */
     int items[4], itemCount; /* theirs: HP each restores (999 all, 1999 a Full Restore) */
     int cap;                 /* ours at this level or over shouldn't take theirs down if another can: past the cap */
@@ -242,7 +254,11 @@ typedef struct {
     double spare[6];   /* ...with what fraction of its HP left */
     double margin;     /* the least HP fraction ours had left on taking one of theirs down */
     int first;         /* ours chosen first (the lead), -1 till then */
+    int8_t stage[2][6][6]; /* stat stages from here, by stat moves (theirs: Harden, Double Team, Growl...): attack, defense,
+                              special attack, special defense, accuracy, evasion */
+    int boosts[6];     /* theirs: stat moves used so far (two at most) */
 } Field;
+enum { ST_ATK, ST_DEF, ST_SPA, ST_SPD, ST_ACC, ST_EVA };
 
 static double hpFrac(const Match *mt, const Field *f, int side, int i) { return fmax(0, f->hp[side][i]) / fmax(1, mt->b[side][i].maxHp); }
 
@@ -254,12 +270,21 @@ static double struggle(const Match *mt, int side, int a, int d) {
     return ((2.0 * x->level / 5 + 2) * 50 * x->attack / fmax(1, y->defense) / 50 + 2) * 0.925;
 }
 
+/* What the stat stages from here do to a hit: attack against defense (or the special ones), accuracy against evasion. */
+static double staged(const Match *mt, const Field *f, int side, int a, int d, int k) {
+    bool phys = mt->physical[side][a][k];
+    int s1 = f->stage[side][a][phys ? ST_ATK : ST_SPA] - f->stage[!side][d][phys ? ST_DEF : ST_SPD], s2 = f->stage[side][a][ST_ACC] - f->stage[!side][d][ST_EVA];
+    double power = s1 >= 0 ? (2 + s1) / 2.0 : 2.0 / (2 - s1), aim = s2 >= 0 ? 1 : 3.0 / (3 - s2);
+    return power * aim;
+}
+
 static int bestMove(const Match *mt, const Field *f, int side, int a, int d, bool explode, double *damage) {
     int best = -1;
     *damage = 0;
     for (int k = 0; k < 4; k++) {
         if (!mt->b[side][a].moves[k] || f->pp[side][a][k] <= 0 || (explodes(mt->effect[side][a][k]) && !explode)) continue;
-        if (mt->hit[side][a][d][k] > *damage) *damage = mt->hit[side][a][d][k], best = k;
+        double hit = mt->hit[side][a][d][k] * staged(mt, f, side, a, d, k);
+        if (hit > *damage) *damage = hit, best = k;
     }
     if (best < 0) *damage = struggle(mt, side, a, d) * (side ? 1.1 : 1);
     return best;
@@ -301,9 +326,45 @@ static void theirTurn(const Match *mt, Field *f, int i, int j, bool *used) {
         if (e == EFFECT_PARALYZE && !used[2] && f->para[i] < odds) return used[2] = true, f->pp[1][j][q]--, (void)(f->para[i] = odds);
         if ((e == EFFECT_TOXIC || e == EFFECT_POISON) && !used[3] && f->poison[i] < odds) return used[3] = true, f->pp[1][j][q]--, (void)(f->poison[i] = odds);
     }
+    double ours;
+    bestMove(mt, f, 0, i, j, false, &ours);
+    if (f->boosts[j] < 2 && (ours <= 0 || *hp / ours >= 3)) /* a long duel ahead: a stat move first (see statMove) */
+        for (int q = 0; q < 4; q++) {
+            int e = mt->effect[1][j][q], self = -1, self2 = -1, foe = -1, by = 1;
+            if (!t->moves[q] || f->pp[1][j][q] <= 0) continue;
+            switch (e) {
+            case 10: self = ST_ATK; break;                        /* Meditate, Sharpen */
+            case 50: self = ST_ATK, by = 2; break;                /* Swords Dance */
+            case 11: case 156: self = ST_DEF; break;              /* Harden, Withdraw, Defense Curl */
+            case 51: self = ST_DEF, by = 2; break;                /* Barrier, Acid Armor, Iron Defense */
+            case 13: self = ST_SPA; break;                        /* Growth */
+            case 14: self = ST_SPD; break;
+            case 54: self = ST_SPD, by = 2; break;                /* Amnesia */
+            case 16: case 108: self = ST_EVA; break;              /* Double Team, Minimize */
+            case 206: self = ST_DEF, self2 = ST_SPD; break;       /* Cosmic Power */
+            case 208: self = ST_ATK, self2 = ST_DEF; break;       /* Bulk Up */
+            case 211: self = ST_SPA, self2 = ST_SPD; break;       /* Calm Mind */
+            case 18: foe = ST_ATK; break;                         /* Growl */
+            case 58: foe = ST_ATK, by = 2; break;                 /* Charm */
+            case 19: foe = ST_DEF; break;                         /* Tail Whip, Leer */
+            case 59: foe = ST_DEF, by = 2; break;                 /* Screech */
+            case 23: foe = ST_ACC; break;                         /* Sand-Attack, Smokescreen, Flash */
+            }
+            if (self >= 0 && f->stage[1][j][self] < 2) {
+                f->stage[1][j][self] = (int8_t)(f->stage[1][j][self] + by > 2 ? 2 : f->stage[1][j][self] + by);
+                if (self2 >= 0 && f->stage[1][j][self2] < 2) f->stage[1][j][self2]++;
+                return f->boosts[j]++, f->pp[1][j][q]--, (void)(*mine -= damage / 2); /* (as likely to have hit instead: half a hit) */
+            }
+            if (foe >= 0 && f->stage[0][i][foe] > -2 && (foe != ST_ACC || mt->odds[1][j][i][q] > 0)) {
+                f->stage[0][i][foe] = (int8_t)(f->stage[0][i][foe] - by < -2 ? -2 : f->stage[0][i][foe] - by);
+                return f->boosts[j]++, f->pp[1][j][q]--, (void)(*mine -= damage / 2);
+            }
+        }
 attack:
     if (k >= 0) f->pp[1][j][k]--;
     *mine -= damage;
+    if (k >= 0 && mt->confuse[j][k] > 0 && f->confused[i] <= 0 && *mine > 0) f->confused[i] = mt->confuse[j][k] * 2.5; /* (as a status move's, on
+                                                                                                   average) */
 }
 
 /* Ours i's turn against theirs j. */
@@ -367,7 +428,8 @@ static bool duel(const Match *mt, Field *f, int i, int j, bool underFire) {
     if (f->hp[0][i] > 0 && f->hp[1][j] > 0) f->hp[0][i] = 0; /* a stalemate counts as a loss */
     if (getenv("TEAM_DEBUG")) /* DEBUG */
         fprintf(stderr, "  duel %d (%d) vs %d (%d): hp %.0f/%d vs %.0f/%d\n", i, mt->b[0][i].species, j, mt->b[1][j].species, f->hp[0][i], mt->b[0][i].maxHp, f->hp[1][j], mt->b[1][j].maxHp);
-    f->confused[i] = 0; /* (it wears off with the switch) */
+    f->confused[i] = 0; /* (it wears off with the switch, and so do its stat stages) */
+    memset(f->stage[0][i], 0, sizeof f->stage[0][i]);
     if (f->hp[1][j] <= 0) {
         f->answer[j] = i, f->out[1] = -1, f->spare[j] = hpFrac(mt, f, 0, i);
         if (f->hp[0][i] > 0) f->margin = fmin(f->margin, hpFrac(mt, f, 0, i));
@@ -475,12 +537,17 @@ static void setUp(FR *fr, Match *mt, Field *f, const FRBattler *ours, int n, con
                 f->pp[side][a][k] = x->pp[k];
                 mt->effect[side][a][k] = x->moves[k] && frMoveInfo(fr, x->moves[k], &mv) ? mv.effect : 0;
                 mt->priority[side][a][k] = x->moves[k] ? mv.priority : 0;
+                int type = x->moves[k] ? mv.type : 0; /* (Normal, Fighting, Flying, Poison, Ground, Rock, Bug, Ghost, Steel) */
+                mt->physical[side][a][k] = type < 9;
+                if (side && x->moves[k] && mv.effect == 76) /* a hit that may confuse */
+                    mt->confuse[a][k] = x->moves[k] == 352 || x->moves[k] == 146 ? 0.2 : x->moves[k] == 223 ? 1 : 0.1; /* (Water Pulse,
+                                                                                   Dizzy Punch; Dynamic Punch; Confusion, Psybeam...) */
                 x->pp[k] = x->pp[k] ? x->pp[k] : 1; /* (botExpectedDamage skips a move without; the Field keeps count) */
             }
             for (int d = 0; d < mt->n[!side]; d++) {
                 const FRBattler *y = &mt->b[!side][d];
                 for (int k = 0; k < 4; k++) {
-                    mt->hit[side][a][d][k] = botExpectedDamage(fr, x, y, k) * (side ? 1.1 : 1);
+                    mt->hit[side][a][d][k] = botExpectedDamage(fr, x, y, k) * (side ? rollTheirs : rollOurs);
                     double type = x->moves[k] ? frTypeEffect(fr, x->moveType[k], y->types[0], y->types[1]) : 0;
                     mt->odds[side][a][d][k] = type > 0 && !x->power[k] ? (x->accuracy[k] ? x->accuracy[k] / 100.0 : 1) : 0;
                 }
@@ -602,14 +669,23 @@ static void healedParty(FR *fr, const FRState *s, int grow, int level, FRBattler
     }
 }
 
+/* Ready for them (teamTrainee): the plan wins with no one down and HP to spare (TEAM_SPARE, TOUGH_SPARE against one that beat
+   an earlier run), and still wins with no one down when luck goes against it (ROUGH_THEIRS). It was the plan on averages
+   alone: run 6 went into Misty with Pikachu 20, Paras 21 and Charmeleon 25 (cap 23), "ready" with 58% to spare, and lost at
+   2 timings of 24. */
 static bool readyAt(FR *fr, const FRState *s, int trainer, const FRBattler *theirs, int m, int grow, int level, int tough, TeamPlan *plan) {
     FRBattler ours[6];
+    TeamPlan rough;
     int slots[6], n;
     bool held = true;
     healedParty(fr, s, grow, level, ours, slots, &n);
     teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, plan);
     for (int j = 0; j < m; j++) held &= theirs[j].species != tough || plan->spare[j] >= TOUGH_SPARE;
-    return plan->ready && held;
+    if (!plan->ready || !held) return false;
+    rollTheirs = ROUGH_THEIRS, rollOurs = ROUGH_OURS;
+    teamPlanAgainst(fr, ours, n, theirs, m, trainer, -1, -1, TEAM_FREE, 101, NULL, 0, &rough);
+    rollTheirs = 1.1, rollOurs = 1;
+    return rough.win && !rough.fainted;
 }
 
 int teamFloor(FR *fr, const FRState *s, const int *trainers, const int *tough, int count, int most, double spare, const int *bag, int bagCount) {
