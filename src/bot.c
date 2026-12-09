@@ -1439,6 +1439,7 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
          (STORY[step].item && (!strcmp(STORY[step].item, "HM06") || !strcmp(STORY[step].item, "HM07")))) && !sevii())
         return true;
     if (STORY[step].after && !frFlag(fr, STORY[step].after)) return true;
+    if (STORY[step].map && !strncmp(STORY[step].map, "MtEmber_Summit", 14) && had(fr, 146)) return true; /* (Moltres's, as for Articuno) */
     if (STORY[step].map && !strcmp(STORY[step].map, "CeruleanCave_B1F") && had(fr, 150)) return true; /* (Mewtwo, however it came:
                                        not fought for nothing) */
     if (rematching && STORY[step].map && !strncmp(STORY[step].map, "PokemonLeague_", 14)) /* the Elite Four's flags, cleared after
@@ -1457,7 +1458,7 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
             const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
             int g, n;
             bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24); /* (Magmar's there in LeafGreen) */
-            if ((frOwned(fr, 146) || frFlag(fr, 0x52)) && (frOwned(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone till
+            if ((had(fr, 146) || frFlag(fr, 0x52)) && (had(fr, 126) || !leafGreen)) return true; /* (Moltres caught, or gone till
                                        the League again: run 1 went back and forth between them and Celio, with Moltres knocked out) */
             if (!strncmp(here, "MtEmber_Summit", 14)) return true; /* (the Summit, and the Summit Path's floors) */
             if (!strcmp(here, "MtEmber_Exterior") && s->y < 30) return true; /* up the mountain, by the Summit's and the Summit Path's
@@ -1627,7 +1628,7 @@ static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, Wo
    leaving puts B3F's back (run 6 went for Zapdos between two, and did B3F's three times over). */
 static bool seafoamPuzzle(FR *fr, const FRState *s) {
     const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
-    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(here, "SeafoamIslands_", 15)) return true;
+    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !had(fr, 144) && !strncmp(here, "SeafoamIslands_", 15)) return true;
     for (int k = 0; ((!strcmp(here, "MtEmber_Summit") && !frFlag(fr, 0x52)) || !strcmp(here, "MtEmber_Exterior")) && k < STORY_COUNT; k++) /* Mt.
                                        Ember's summit the same: its boulders before Moltres (the errand walked at Moltres with them
                                        in the way: run 1, "No way through"); and its foot's (stepDone says when they're done), as
