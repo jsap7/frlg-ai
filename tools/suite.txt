@@ -10,6 +10,7 @@ safari-broke    | play  | safari-broke-fr1.state   | STARTER=1                  
 mansion-switch  | play  | mansion-fr2.state        | STARTER=2 REACH=CinnabarIsland_Gym     | 80000  | noblack nostall reach
 mansion-key     | play  | mansion-key-lg2.state    | LG=1 STARTER=2 REACH=CinnabarIsland_Gym | 200000 | noblack nostall reach
 mansion-1f      | play  | mansion-1f-fr1.state     | STARTER=1 FLEET=all REACH=CinnabarIsland_Gym | 200000 | noblack nostall reach
+mansion-1f-own  | play  | mansion-1f-fr1.state     | STARTER=1 REACH=CinnabarIsland_Gym     | 200000 | noblack nostall reach
 silph-lapras    | play  | silph-lapras-fr0.state   | STARTER=0                              | 80000  | noblack nostall nogoal:Get_LAPRAS
 misty-a         | e4:0  | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
 misty-b         | e4:37 | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
