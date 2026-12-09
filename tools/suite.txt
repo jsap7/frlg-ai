@@ -1,0 +1,21 @@
+# The regression suite (tools/suite.sh): each line a save that once showed a bug, and what must hold from it now.
+# name | how | save (states/suite/) | env | frames | checks
+#   how: play (tools/play from the save), e4:DELAY (tools/e4: a battle from its start, after DELAY idle frames), new (a new game)
+#   checks: noblack (no blackout), nostall (no stall the fleet would report), reach (REACH=Map in env got there),
+#           badge:N (got badge N), nogoal:TEXT[:MAX] (at most MAX goals with TEXT, _ for a space; 0 if left out), win (e4: the battle won)
+vr3f            | play  | vr3f-lg2.state           | LG=1 STARTER=2 REACH=IndigoPlateau_Exterior | 80000  | noblack nostall reach
+mtember-foot    | play  | mtember-lg0.state        | LG=1 STARTER=0                         | 150000 | noblack nostall nogoal:No_way_through
+mtember-fleet   | play  | mtember-fleet-lg0.state  | LG=1 STARTER=0 FLEET=all               | 60000  | noblack nostall nogoal:Mt._Ember
+safari-broke    | play  | safari-broke-fr1.state   | STARTER=1                              | 100000 | noblack nostall nogoal:Pick_up_the_NUGGET:1
+mansion-switch  | play  | mansion-fr2.state        | STARTER=2 REACH=CinnabarIsland_Gym     | 80000  | noblack nostall reach
+silph-lapras    | play  | silph-lapras-fr0.state   | STARTER=0                              | 80000  | noblack nostall nogoal:Get_LAPRAS
+misty-a         | e4:0  | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
+misty-b         | e4:37 | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
+misty-c         | e4:91 | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
+marowak         | play  | marowak-lg2.state        | LG=1 STARTER=2                         | 40000  | noblack nostall
+sevii-balls     | play  | sevii-balls-lg1.state    | LG=1 STARTER=1 FLEET=all               | 60000  | noblack nogoal:no_way_there
+sevii-stone     | play  | sevii-stone-fr1.state    | STARTER=1 FLEET=all                    | 100000 | noblack nogoal:no_way_there:1
+eight-badges    | play  | eight-badges-fr0.state   | STARTER=0                              | 60000  | noblack nogoal:Raise_ nogoal:Hunt_on
+fleetdex        | play  | fleetdex-fr2.state       | STARTER=2 FLEET=all                    | 30000  | noblack nogoal:Fish_on nogoal:Hunt_on
+newgame-fr1     | new   | -                        | STARTER=1 SEED=11 BADGES=1             | 900000 | noblack badge:1
+newgame-lg2     | new   | -                        | LG=1 STARTER=2 SEED=22 BADGES=1        | 900000 | noblack badge:1

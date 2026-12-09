@@ -1,6 +1,6 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party against
 // the level cap every 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
-// where it got to. QUIET=1: only the badges and the end. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. TAKEN=party: as if the
+// where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything. TAKEN=party: as if the
 // fleet's other runs carried this party's every family. In place of in.state, "new": a new game from power-on as the
 // fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there.
 #include "bot.h"
@@ -41,10 +41,21 @@ int main(int argc, char **argv) {
     long frames = atol(argv[2]);
     int had = -1, stop = getenv("BADGES") ? atoi(getenv("BADGES")) : 9;
     bool quiet = getenv("QUIET");
+    const char *reach = getenv("REACH"); /* REACH=IndigoPlateau_Exterior: stop on getting to that map (prints REACHED) */
+    int stuckWas = b.stuck;
     const char *saveOn = getenv("SAVEON"); /* (and play file.state frames out.state saves the end) */ /* SAVEON=text: save to play-saved.state the first time the goal has that in it */
     for (long f = 0; f < frames && !b.done && !b.blackedOut; f++) {
         frRun(fr, botStep(&b, fr), 1);
         if (saveOn && strstr(b.goal, saveOn)) frSaveState(fr, "play-saved.state"), printf("saved at %ld\n", f), saveOn = NULL;
+        if (b.stuck != stuckWas) stuckWas = b.stuck, printf("STALL at %ld: %s\n", f, b.stuckWhy); /* (every one the fleet would report) */
+        if (reach && f % 60 == 0) {
+            FRState r;
+            frState(fr, &r);
+            if (!strcmp(frMapLabel(fr, r.mapGroup, r.mapNum), reach)) {
+                printf("REACHED %s at %ld\n", reach, f);
+                break;
+            }
+        }
         char line[200];
         snprintf(line, sizeof line, "%s · %s", b.goal, b.why);
         if (!quiet && strncmp(line, last, 40) && !strstr(line, "Wait out") && !strstr(line, "Read on")) printf("%8ld %s\n", f, line), strcpy(last, line);

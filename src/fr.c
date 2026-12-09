@@ -24,6 +24,8 @@ typedef struct {
 
 struct FR {
     struct mCore *core;
+    uint8_t *encounters[43][256]; /* frEncounterType's, per map, read from the ROM once (it never changes) */
+    int encounterW[43][256], encounterH[43][256];
     color_t *video;
     Symbol *symbols;
     int symbolCount;
@@ -124,6 +126,8 @@ void frClose(FR *fr) {
         fr->core->deinit(fr->core);
     }
     free(fr->video);
+    for (int g = 0; g < 43; g++)
+        for (int n = 0; n < 256; n++) free(fr->encounters[g][n]);
     free(fr->symbols);
     free(fr->byAddress);
     free(fr);
@@ -563,14 +567,27 @@ bool frMapSize(FR *fr, int group, int num, int *w, int *h) {
     return true;
 }
 
-int frEncounterType(FR *fr, int group, int num, int x, int y) {
-    uint32_t header = headerOf(fr, group, num), layout = header ? frRead(fr, header, 4) : 0;
-    if (!inROM(layout)) return 0;
-    int w = frRead(fr, layout, 4), h = frRead(fr, layout + 4, 4);
-    if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+static int encounterAt(FR *fr, uint32_t layout, int w, int x, int y) {
     int metatile = frRead(fr, frRead(fr, layout + 12, 4) + 2 * (x + y * w), 2) & 0x3FF, secondary = metatile >= 640;
     uint32_t table = frRead(fr, frRead(fr, layout + 16 + 4 * secondary, 4) + 0x14, 4);
     return inROM(table) ? frRead(fr, table + 4 * (metatile - 640 * secondary), 4) >> 24 & 7 : 0;
+}
+
+/* (A map's whole table, read once: the world planner asks for every tile of a map each time it rebuilds, and reading
+   the ROM a byte at a time through the emulator was half of the bot's thinking time.) */
+int frEncounterType(FR *fr, int group, int num, int x, int y) {
+    if (group < 0 || group >= 43 || num < 0 || num >= 256) return 0;
+    uint8_t *t = fr->encounters[group][num];
+    if (!t) {
+        uint32_t header = headerOf(fr, group, num), layout = header ? frRead(fr, header, 4) : 0;
+        int w = inROM(layout) ? frRead(fr, layout, 4) : 0, h = inROM(layout) ? frRead(fr, layout + 4, 4) : 0;
+        if (w <= 0 || h <= 0 || w * h > 128 * 128) w = h = 0;
+        t = fr->encounters[group][num] = calloc(w * h + 1, 1);
+        fr->encounterW[group][num] = w, fr->encounterH[group][num] = h;
+        for (int i = 0; i < w * h; i++) t[i] = encounterAt(fr, layout, w, i % w, i / w);
+    }
+    int w = fr->encounterW[group][num], h = fr->encounterH[group][num];
+    return x < 0 || y < 0 || x >= w || y >= h ? 0 : t[y * w + x];
 }
 
 const char *frMapLabel(FR *fr, int group, int num) {
