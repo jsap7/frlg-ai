@@ -43,7 +43,6 @@ typedef struct {
     bool leagueStock;                /* ...this trip's for the League's stock (see leagueNeed); its menu last up then; words with the */
     long leagueShopAt;               /*    clerk for it since that never got there */
     int leagueTalks;
-    long leagueFrom;                 /* when the League became the next step, everything else done (0: not yet): see LEAGUE_PREP */
     long teachRetry;                 /* an HM no one can learn: tried again from then */
     long huntAfter;                  /* nowhere to hunt from where it was: not again till then */
     int blank;                       /* frames in a row it decided nothing */
@@ -62,20 +61,6 @@ typedef struct {
     int flyTo, flyFor;               /* flying: the town (flyTarget's index), -1 if not; the destination it was worked out for */
     int fieldMove;                   /* a field move to use from the party menu (a STEP_FIELD's; fieldMenus), 0 if none */
     long fieldAt;                    /* ...since when */
-    uint8_t taken[49];               /* evolution families (by their first's national number, a bit each) another run of the fleet
-                                        has won the League with or carries now: the League's challenger needs 3 that aren't */
-    uint8_t won[49];                 /* ...of those, the ones another run won it with (they stay taken) */
-    uint8_t claimed[49];             /* ...and families another run has claimed (its claim, below): not this run's to plan on */
-    int16_t claim[3];                /* the families (as taken's) this run plans the League's 3 unique ones from, from the 5th
-                                        badge (see planUnique), 0: none; the fleet keeps the other runs off them */
-    int16_t uniqueSpecies[3], uniqueLevel[3]; /* ...who: in the party or the PC (that species at that level), or (wild set) one
-                                        to catch first */
-    uint8_t uniqueWild;              /* ...(bits: which) */
-    int uniqueFloor;                 /* ...and the League's floor the plan had for the six with them (for showing) */
-    uint32_t uniqueKey;              /* ...worked out with the party, the PC and the fleet as they were, when */
-    long uniqueAt;
-    long uniqueHeldAt;               /* ...one of them another run has out, at the League: since then (0: none) */
-    bool wantUnique;                 /* ...and short of them with none in the PC: catching new families */
     long flyAt, flyCheck;            /* ...set off then; last worked out then */
     bool healing;                    /* using one from the bag, on the field: */
     int healItem, healTarget, healFrom; /* ...which, on which party slot, and its HP before */
@@ -100,9 +85,8 @@ typedef struct {
     int stuck;                       /* times it found itself stuck (self-repair or no progress), for the fleet to report */
     char stuckWhy[96];               /* ...and why, the last time */
     int trainTo;                     /* the level to raise its lead to before the next gym */
-    int cap;                         /* the level cap now: the next leader's top level + 2 (100 after the 8th badge) */
-    int planCap;                     /* ...in a battle: as it counts there (101 in one that has to be won, see mustWin) */
-    bool capped;                     /* everyone in the party's at it */
+    int cap;                         /* no level cap (the user's rules): always 101, which team.h reads as none */
+    int planCap;                     /* ...in a battle: as it counts there (101) */
     int lostTo[8][3], lostCount;     /* lessons (see botRecall): trainers who beat an earlier run, the one of theirs that did
                                         it, and what of ours would have answered it (a species, 0 for none) */
     int lostNow[3];                  /* ...and this run's, if it's beaten (with lesson: it, in words) */
@@ -247,7 +231,7 @@ typedef struct {
 
 void botInit(Bot *bot, int starter, int mission);
 bool botFlyTo(Bot *bot, FR *fr, const char *label); /* for tests: fly to that town (its map's label) now; false if it isn't one */
-void botPlanUnique(Bot *bot, FR *fr); /* for tests: the League's unique ones planned now (claim, uniqueSpecies...) */
+int botLeagueFloor(Bot *bot, FR *fr); /* for tests: the level everyone's to be at before the League's first go (see leagueFloor) */
 uint32_t botStep(Bot *bot, FR *fr); /* the keys to hold for the next frame */
 void botTrade(Bot *bot, FR *fr, const char *what); /* the fleet's lined up a trade (what: for showing): to a Pokémon Center's
                                                      2F, and wait there till it's linked */

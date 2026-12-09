@@ -434,13 +434,10 @@ static void publish(Fleet *f, Run *r, int index) {
    and from their cards (each run's own, every 5 game seconds), what they hold to lend, what they lack, and what they're
    breeding (dexFleetHeld): a species every holder had evolved (the starters' first forms) showed as the fleet's, came "by
    trade", and never did. Another run's breeding counts if it's under way and this run's isn't, or else if it's the earlier
-   run (two picking the same at once: one goes on). And for the League's rule (bot.h's taken): the families the others
-   carry or won with, and those they've claimed for their own three unique ones (planUnique); two runs that claim the same
-   family at once: the lower run keeps it, the other plans again. */
+   run (two picking the same at once: one goes on). */
 static void shareFleet(Fleet *f, Run *r, int index) {
     bool owned[387] = {0}, held[DEX_SPECIES] = {0}, breeding[DEX_SPECIES] = {0};
     uint8_t lack[DEX_SPECIES] = {0}; /* (1: a run of this game lacks it, 2: one of the other) */
-    uint8_t taken[49] = {0}, won[49] = {0}, claimed[49] = {0}; /* families the others carry or won with, and have claimed (bot.h) */
     pthread_mutex_lock(&f->lock);
     bool mine = f->runs[index].card.committed, known = true; /* known: every run's card made (till then, what's held isn't) */
     for (int j = 0; j < f->count; j++) {
@@ -454,28 +451,10 @@ static void shareFleet(Fleet *f, Run *r, int index) {
                                        waits for the League as before) */
             if (!c->owned[n]) lack[n] |= f->runs[j].game == r->game ? 1 : 2;
         if (j != index && c->breeding > 0 && c->breeding < DEX_SPECIES && (c->committed != mine ? c->committed : j < index)) breeding[c->breeding] = true;
-        if (j == index) continue;
-        const RunView *v = &f->runs[j].view;
-        for (int i = 0; i < v->state.partyCount && i < 6; i++) {
-            int fam = dexFamily(r->fr, frNational(r->fr, v->state.party[i].speciesId));
-            if (fam > 0 && fam < 387) taken[fam >> 3] |= 1 << (fam & 7);
-        }
-        const StatsGame *g = &f->runs[j].rec.game; /* (its own thread's: a stale read only lags) */
-        for (int i = 0; i < g->hallOfFameCount && i < 6; i++) {
-            int fam = dexFamily(r->fr, frNational(r->fr, g->hallOfFame[i].species));
-            if (fam > 0 && fam < 387) taken[fam >> 3] |= 1 << (fam & 7), won[fam >> 3] |= 1 << (fam & 7);
-        }
-        for (int k = 0; k < 3 && !v->ended; k++) {
-            int fam = v->bot.claim[k];
-            bool ours = false;
-            for (int c = 0; c < 3; c++) ours |= fam && r->bot.claim[c] == fam;
-            if (fam > 0 && fam < 387 && (!ours || j < index)) claimed[fam >> 3] |= 1 << (fam & 7);
-        }
     }
     pthread_mutex_unlock(&f->lock);
     dexFleet(owned);
     dexFleetHeld(known ? held : NULL, known ? lack : NULL, known ? breeding : NULL);
-    memcpy(r->bot.taken, taken, sizeof taken), memcpy(r->bot.won, won, sizeof won), memcpy(r->bot.claimed, claimed, sizeof claimed);
 }
 
 static void play(Fleet *f, Run *r, int index, int frames) {
