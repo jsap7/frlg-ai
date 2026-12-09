@@ -4410,7 +4410,10 @@ static int decide(Bot *b, FR *fr) {
             bool leagueNext = __builtin_popcount(s.badges) >= 8 && !frFlag(fr, 0x82C); /* (8 badges: the League, nothing for the
                                        Pokédex till the Hall of Fame; run 1 raised Weedles, Caterpies and a Goldeen through the PC for
                                        27 game hours there, its League team untrained) */
-            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !leagueNext && !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
+            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !leagueNext && !boulderPuzzle(fr, &s) && /* (not in a boulder
+                                       puzzle, where leaving for the PC sets the boulders back: runs 4 and 5 went from Mt. Ember's
+                                       boulders to the PC for a Paras and back, over and over) */
+                !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
                 WorldRoute near; /* the grass it'd train in: here, or the nearest */
                 int wild = trainingGround(fr, here) ? here : worldRoute(fr, here, s.x, s.y, 4, ^bool(int map, int area) {
                     return worldGrass(fr, map, area) && trainingGround(fr, map);
