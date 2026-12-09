@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <zlib.h>
 #include <stdio.h>
@@ -21,6 +22,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+enum { STUCK_KEPT = 8 }; /* stall saves kept per run (stuck-NN-attempt-count.state): the newest */
 
 typedef struct Fleet Fleet;
 enum { STEADY = 30 }; /* snapshots in a row (about a second) a new badge or catch must read the same for before it counts */
@@ -456,8 +459,18 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         FRState s;
         frState(r->fr, &s);
         char path[256];
-        snprintf(path, sizeof path, "%s/stuck-%02d-%d-%d.state", f->saves[0] ? f->saves : "states/fleet", index + 1, r->attempt, r->bot.stuck);
-        frSaveState(r->fr, path);
+        const char *folder = f->saves[0] ? f->saves : "states/fleet";
+        snprintf(path, sizeof path, "%s/stuck-%02d-%d-%d.state", folder, index + 1, r->attempt, r->bot.stuck);
+        /* Only the last few, and none on a nearly full disk: three runs looping for days wrote 73,000 of these (36 GB),
+           filled the mini's disk, and the fleet died with its saves half written. */
+        struct statvfs disk;
+        bool room = statvfs(folder, &disk) || (double)disk.f_bavail * disk.f_frsize > 5e9;
+        if (!room || !frSaveState(r->fr, path)) snprintf(path, sizeof path, "(no save: %s)", room ? "it failed" : "under 5 GB free");
+        if (r->bot.stuck > STUCK_KEPT) {
+            char old[256];
+            snprintf(old, sizeof old, "%s/stuck-%02d-%d-%d.state", folder, index + 1, r->attempt, r->bot.stuck - STUCK_KEPT);
+            remove(old);
+        }
         printf("Run %d (%s, %s) stuck on %s (%d, %d): %s; saved %s\n", index + 1, GAMES[r->game].name, botStarterName(r->starter),
                frMapLabel(r->fr, s.mapGroup, s.mapNum), s.x, s.y, r->bot.stuckWhy, path);
         event(f, index, EVENT_STUCK, 0, "Stuck, repairing: %s", r->bot.stuckWhy);
@@ -534,7 +547,9 @@ static void card(Fleet *f, Run *r) {
                  (void)area;
                  return endsWith(frMapLabel(fr, map >> 8, map & 255), "_PokemonCenter_2F");
              }, &route);
-    c.rested = !r->tradedAt || frFrames(fr) - r->tradedAt > 30 * 3600;
+    bool idle = frFlag(fr, 0x82C) && frFrames(fr) < r->bot.huntAfter; /* waiting at a Pokémon Center with nothing it can get
+                                                                            itself: trades are all it's there for */
+    c.rested = !r->tradedAt || frFrames(fr) - r->tradedAt > (idle ? 3 : 30) * 3600;
     c.national = frFlag(fr, 0x840); /* FLAG_SYS_NATIONAL_DEX */
     for (int i = 0; i < s.partyCount; i++) {
         FRMonData d;
