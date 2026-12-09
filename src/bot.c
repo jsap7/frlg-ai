@@ -736,8 +736,23 @@ static int battle(Bot *b, FR *fr) {
         b->switched = b->switchTo >= 0;
         if (b->switchTo >= 0) b->switchSpecies = s.party[b->switchTo].speciesId, b->switchLevel = s.party[b->switchTo].level;
     }
+    /* Poisoned or burned: each turn's end takes an eighth (badly poisoned, n sixteenths and climbing: its counter, if the status
+       carries it), whatever else happens that turn (see ticking, below). In the wild, slower and low with healing in the bag:
+       it's fought as a trainer's one is (the plan, its items) rather than run from, as each failed try costs a hit and a tick. */
+    int tickHp = 0;
+    if (me->status & 0x98) {
+        int n = (int)(me->status >> 8 & 15) + 1;
+        tickHp = me->maxHp / 8;
+        if (me->status & 0x80 && me->maxHp * n / 16 > tickHp) tickHp = me->maxHp * n / 16;
+        if (tickHp < 1) tickHp = 1;
+    }
+    FRMon theirParty[6];
+    int theirLeft = 0;
+    for (int i = 0, n = bt.trainer && tickHp ? frEnemyParty(fr, theirParty) : 0; i < n; i++) theirLeft += theirParty[i].speciesId && theirParty[i].hp > 0;
+    bool lastFoe = !bt.trainer || theirLeft <= 1; /* (knocking it out ends the battle: no turn's end after) */
+    bool tickRisk = !bt.trainer && !wanted && tickHp && me->hp > 0 && me->hp <= tickHp * 2 && me->speed < foe->speed && healsHeld(fr) > 0;
     if (!bt.trainer && !wanted && (!stay || spent) && (b->passing || spent) && (!fight || spent) && !b->cantRun && me->hp > 0 && foe->hp > 0 &&
-        (b->switchTo < 0 || spent || !frFlag(fr, 0x82C))) { /* (not with that one on the way in) (a
+        !tickRisk && (b->switchTo < 0 || spent || !frFlag(fr, 0x82C))) { /* (not with that one on the way in) (a
                                        one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
                                        one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
@@ -756,7 +771,9 @@ static int battle(Bot *b, FR *fr) {
     /* Trapped (Shadow Tag, Arena Trap: no running, and no switching) where neither side can hurt the other: a wild Wobbuffet
        (Counter, Mirror Coat) against one with no damaging PP left Hardened for 10 game minutes a battle in Cerulean Cave,
        Struggle only once every move's PP was gone. Balls end it (a catch it doesn't want, as it's the only way out). */
-    if (!bt.trainer && b->cantRun && !wanted && me->hp > 0 && foe->hp > 0 && bestScore <= 0 && danger <= 0 && ballsHeld(b, fr) && b->throws < 30) {
+    if (!bt.trainer && b->cantRun && (!wanted || helpless || (!bt.once && me->hp * 100 < me->maxHp * b->runAt)) && me->hp > 0 && foe->hp > 0 &&
+        bestScore <= 0 && danger <= 0 && ballsHeld(b, fr) && b->throws < 30) { /* (the guard as the catch code's own, above: a wanted
+                                       one it can't weaken, or with the one out low, isn't being caught there either) */
         b->throwing = true, b->activity = BOT_CATCHING;
         snprintf(b->goal, sizeof b->goal, "Catch %s: no way out", foe->name);
         because(b, "Trapped, and neither can hurt the other: a ball ends it");
@@ -766,7 +783,7 @@ static int battle(Bot *b, FR *fr) {
     if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer, b->foeHeals = 0, b->reswitched = false;
     /* A wild one there's no running from and that isn't to be caught (Pokémon Tower's Marowak) is fought as a trainer's is:
        the plan's switches and items (run 6's Vaporeon fainted to it with ten Potions and a Hyper Potion in the bag). */
-    bool fights = bt.trainer || (stay && !wanted && !bt.doubles);
+    bool fights = bt.trainer || (stay && !wanted && !bt.doubles) || tickRisk;
     /* A stalemate: two healing items on the one out against this one of theirs and it's no lower than at the first (Recover, a
        Super Potion: run 6's Paras, Super Potion after Super Potion while Misty's Starmie healed), or the one out can't take it
        down in 8 turns (its accuracy cut by SmokeScreen: run 6's Paras scratched at a Horsea for 30 turns). No more items for
@@ -785,10 +802,11 @@ static int battle(Bot *b, FR *fr) {
        Poliwrath, Surf for the last 64 of the Champion's Arcanine, was switched out for Alakazam, and ExtremeSpeed finished it. */
     bool finishing = false;
     uint32_t mine0 = frBattlerStatus(fr, 0);
-    /* Poisoned or burned and low: each turn's end takes an eighth (more, badly poisoned), whatever it knocks out first. A
-       poisoned Charmeleon, walking Route 3 to a Center with Mankey down, met its Bug Catchers one after another, Embered each
-       in one hit with no item, and fainted of the poison at a turn's end: a blackout. Low means two of those ticks. */
-    int tickHp = me->status & 0x98 ? (me->maxHp / 8 > 1 ? me->maxHp / 8 : 1) : 0;
+    /* Poisoned or burned and low (two ticks of it, see tickHp): a poisoned Charmeleon, walking Route 3 to a Center with Mankey
+       down, met its Bug Catchers one after another, Embered each in one hit with no item, and fainted of the poison at a turn's
+       end: a blackout. Knocking one out first is still the move unless the tick would take the rest with more of theirs to
+       come (the last one's knock-out ends the battle); otherwise healing comes before fighting on, unless the plan has someone
+       better to switch to. */
     bool ticking = fights && tickHp && me->hp > 0 && me->hp <= tickHp * 2;
     if (fights && me->hp > 0 && foe->hp > 0 && bestScore > 0 && (mine0 & 7) <= 1 && !(mine0 & 0x20) && !(me->status2 & 7)) { /* (not asleep,
                                                                                                     frozen or confused: it acts) */
@@ -800,7 +818,7 @@ static int battle(Bot *b, FR *fr) {
             FRMove mv;
             quick |= foe->moves[k] && frMoveInfo(fr, foe->moves[k], &mv) && mv.priority > 0 && botExpectedDamage(fr, foe, me, k) * 1.25 >= me->hp;
         }
-        finishing = bestScore / 0.925 * 0.85 >= foe->hp && ((mine > theirs && !quick) || me->hp > danger) && !ticking;
+        finishing = bestScore / 0.925 * 0.85 >= foe->hp && ((mine > theirs && !quick) || me->hp > danger) && !(me->hp <= tickHp && !lastFoe);
     }
     uint32_t turn = (uint32_t)(bt.turn << 16 ^ bt.foeSlot << 8 ^ bt.partySlot) | 1u << 31;
     if (fights && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0 && turn != b->planKey) {
@@ -834,7 +852,7 @@ static int battle(Bot *b, FR *fr) {
             int back = restores < me->maxHp - me->hp ? restores : me->maxHp - me->hp;
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
             if ((plan.score - cost > best && (!thrifty || plan.fainted < faints)) || (losing && (ailing || (low && back * 1.25 > danger))) ||
-                ticking) /* (the plan doesn't count the tick: see ticking) */
+                (ticking && b->switchTo < 0)) /* (the plan doesn't count the tick: see ticking) */
                 best = fmax(best, plan.score - cost), b->healItem = heal, b->switchTo = -1;
         }
         int revive = frItemId(fr, "MAX REVIVE");
@@ -2015,8 +2033,12 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
     int revive = frHasItem(fr, frItemId(fr, "REVIVE")) ? frItemId(fr, "REVIVE") : frHasItem(fr, frItemId(fr, "MAX REVIVE")) ? frItemId(fr, "MAX REVIVE") : 0;
     int cure = frHasItem(fr, frItemId(fr, "ANTIDOTE")) ? frItemId(fr, "ANTIDOTE") : frHasItem(fr, frItemId(fr, "FULL HEAL")) ? frItemId(fr, "FULL HEAL") : 0;
     bool sick = false; /* poisoned: the bag even with a Center near (it can faint on the way) */
-    for (int i = 0; i < s->partyCount; i++) sick |= s->party[i].hp > 0 && poisoned(&s->party[i]);
-    if ((!healsHeld(fr) && !revive && !cure && !league) || (!stuckHere && !sick && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near)))
+    int standing = 0;
+    for (int i = 0; i < s->partyCount; i++) sick |= s->party[i].hp > 0 && poisoned(&s->party[i]), standing += s->party[i].speciesId && s->party[i].hp > 0;
+    bool centerNear = !stuckHere && worldRoute(fr, here, x, y, 2, ^bool(int map, int area) { return labelEndsWith(fr, map, "_PokemonCenter_1F"); }, &near);
+    bool last = standing <= 1; /* the last one standing: if it goes down on the way (a trainer who spots it, poison), it's a
+                                  blackout, and that restarts the game */
+    if ((!healsHeld(fr) && !revive && !cure && !league) || (!sick && centerNear))
         return false;
     for (int i = 0; cure && i < s->partyCount; i++) /* poisoned: it loses HP as it walks, and can faint of it (run 2's Squirtles,
                                                       60 games running, walking to Viridian's Center after a Weedle) */
@@ -2036,11 +2058,11 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
             return true;
         }
     }
-    int target = -1, needy = 0, held = 0, down = 0, item = 0, standing = 0;
+    int target = -1, needy = 0, held = 0, down = 0, item = 0;
     for (int i = 0; i < s->partyCount; i++) {
         down += s->party[i].speciesId && s->party[i].hp == 0;
-        standing += s->party[i].speciesId && s->party[i].hp > 0;
-        int need = poisoned(&s->party[i]) && at < 75 ? 75 : at; /* (poisoned with no cure: it loses HP with every few steps) */
+        int need = poisoned(&s->party[i]) && at < 75 && (!centerNear || last) ? 75 : at; /* (poisoned with no cure, a walk from a
+                                       Center or the last one up: it loses HP with every few steps) */
         if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * need) {
             needy++;
             if (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp) target = i;
@@ -2050,8 +2072,6 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
     /* The bag only if it'll do: one fainted with no Revive, or more hurt than there are items, and it's off to a Center
        anyway after (a Potion on Caterpie, then the Center for Metapod), so straight there, items kept. In the League there's
        no Center to go to: whatever there is. */
-    bool last = standing <= 1; /* the last one standing: if it goes down on the way (a trainer who spots it, poison), it's a
-                                  blackout, and that restarts the game */
     if (target >= 0 && (league || (!down && held >= needy) || poisoned(&s->party[target]) || last)) {
         int missing = s->party[target].maxHp - s->party[target].hp;
         for (int k = 0; k < HEAL_KINDS && !item; k++)
@@ -4299,8 +4319,11 @@ static int decide(Bot *b, FR *fr) {
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
                                                                    on with what's left */
             int keyRoom = !strcmp(label, "PokemonMansion_B1F") && !frFlag(fr, 0x1A8) ? worldArea(fr, here, s.x, s.y, true) : 0;
-            if (hurt && keyRoom && keyRoom == worldArea(fr, here, 5, 7, true) && abs(s.x - 5) + abs(s.y - 7) <= 8 && teamHp >= 25)
-                hurt = false; /* the Secret Key's ball (5,7) a few steps away in the same room, the team not in danger: picked up first,
+            static _Thread_local struct { FR *fr; long until; } keyFirst; /* (once it's for the key it stays for it while that holds:
+                                       a way round a wall can take it further from the ball than 8 tiles, then back) */
+            bool nearKey = abs(s.x - 5) + abs(s.y - 7) <= 8 || (keyFirst.fr == fr && frFrames(fr) < keyFirst.until && frFrames(fr) + 600 >= keyFirst.until);
+            if (hurt && keyRoom && keyRoom == worldArea(fr, here, 5, 7, true) && nearKey && teamHp >= 25)
+                hurt = false, keyFirst.fr = fr, keyFirst.until = frFrames(fr) + 600; /* the Secret Key's ball (5,7) a few steps away in the same room, the team not in danger: picked up first,
                                  then out to heal through the switches (run 6 stood beside it for hours, its lead fainted, for a Center
                                  the switch shut off). Further off, or the team low, it goes out to heal first (a blackout restarts) */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
