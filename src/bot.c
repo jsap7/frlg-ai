@@ -3428,6 +3428,8 @@ static int decide(Bot *b, FR *fr) {
         b->avoidCount = b->noWay = 0, b->sticky = 0, b->todoAt = -100000, b->movedAt = frFrames(fr), b->repairs++;
         memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps);
         b->stuck++;
+        b->quietUntil = frFrames(fr) + 30 * 3600; /* the side jobs (a stone, Porygon, raising, the six) rest half an hour, as after a
+                                       10-minute stall: run 2 stood in One Island's Center for "a Fire Stone in Celadon", no way there */
         snprintf(b->stuckWhy, sizeof b->stuckWhy, "Still for 2 minutes: %s", b->goal);
         snprintf(b->goal, sizeof b->goal, "Stuck: starting its plans over");
         because(b, "Two minutes on one tile");
@@ -3980,7 +3982,15 @@ static int decide(Bot *b, FR *fr) {
                 bool walledIn = !strncmp(label, "VictoryRoad_", 12); /* leaving Victory Road sets its boulders back: no Mart
                                                      trips from inside (it pushed 1F's onto the switch, went for balls, and
                                                      came back to push it again); the Plateau's Mart is on the way */
-                bool armed = ballsHeld(b, fr) || (frMoney(fr) >= 200 && !walledIn), seen = b->wantBalls && !ballsHeld(b, fr);
+                bool armed = ballsHeld(b, fr), seen = b->wantBalls && !ballsHeld(b, fr);
+                if (!armed && frMoney(fr) >= 200 && !walledIn) { /* money for balls only counts with a Mart it can get to: run 5, out
+                                       of balls at Mt. Ember (the Sevii Marts are a ferry away), stood "no way there" for hours */
+                    WorldRoute mart;
+                    armed = worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) {
+                        (void)area;
+                        return labelEndsWith(fr, map, "_Mart") || !strcmp(frMapLabel(fr, map >> 8, map & 255), "IndigoPlateau_PokemonCenter_1F");
+                    }, &mart);
+                }
                 for (int i = 0; i < b->todo.count && !seen; i++) seen |= b->todo.items[i].kind == FRONTIER_CATCH && !b->todo.items[i].done;
                 stage = armed && seen && frFrames(fr) >= b->huntAfter && !boulderPuzzle(fr, &s) && !oneOff &&
                         !(__builtin_popcount(s.badges) >= 8 && !frFlag(fr, 0x82C)) /* (8 badges: the League first, the Pokédex after) */ && worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) {
