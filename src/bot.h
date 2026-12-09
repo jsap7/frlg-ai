@@ -163,6 +163,9 @@ typedef struct {
     int16_t gone[4];                     /* legendaries found knocked out (back after the League again), how many */
     int goneCount;
     long rematchAfter;                   /* not ready for that rematch, and no one to train for it: not till then */
+    bool forMoney;                       /* ...a rematch for the League's prize money (short of it after the Hall of Fame) */
+    bool moneyReady;                     /* ...no story left to do first, or ready for it as the party stands; and when that was */
+    long moneyReadyAt;                   /*    looked at */
     int hiddenMap, hiddenX, hiddenY;     /* a hidden item being gone for (a Moon Stone), -1 for none */
     long pcOpens[4], pcSeenAt, pcBlockUntil; /* the PC watchdog: its last four openings, last seen, and no PC till then */
     int pcOpenIx, pcLoops;               /* ...openings counted, and loops caught */

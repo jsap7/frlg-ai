@@ -118,7 +118,7 @@ void botInit(Bot *b, int starter, int mission) {
     b->starter = starter;
     b->mission = mission;
     b->startOwned = b->huntMap = b->choiceRow = -1; /* (a choice row of 0 picked SOMEONE'S PC on a bot just started at the PC) */
-    b->todoAt = -100000, b->healShopAt = -30 * 3600, b->flyTo = -1;
+    b->todoAt = -100000, b->healShopAt = -30 * 3600, b->flyTo = -1, b->moneyReadyAt = -100000;
     b->run = 1;
     b->healAt = 40, b->runAt = 25;
     b->lastMap = b->facing = -1;
@@ -385,7 +385,8 @@ static int shopReserve(FR *fr) { return frFlag(fr, 0x820) ? SHOP_RESERVE : 500; 
    Porygon. What the bag holds only to be sold goes to a Mart once money's short (never healing items, balls, stones, TMs,
    or what a Pokémon could hold), the dearest first. */
 static const char *VALUABLES[7] = {"NUGGET", "STAR PIECE", "BIG PEARL", "BIG MUSHROOM", "STARDUST", "PEARL", "TINYMUSHROOM"};
-enum { SELL_BELOW = 30000 };
+enum { SELL_BELOW = 30000, MONEY_LOW = 10000 }; /* MONEY_LOW: with no valuables left, the League again for its prize money (see
+                                                   moneyRematch) */
 
 static int valuableId(FR *fr, int k) { /* (looked up once: FireRed's and LeafGreen's are the same) */
     static _Thread_local int ids[7];
@@ -879,7 +880,7 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         if (sh->items[i] == b->buyItem) row = i, item = b->buyItem, want = 1;
     for (int k = 0; k < 3 && row < 0; k++)
         for (int i = 0; i < sh->itemCount; i++)
-            if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i]) && (k == 2 || frMoney(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
+            if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i]) && (k == 2 || frMoney(fr) - shopReserve(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
     for (int k = 1; k >= 0 && row < 0; k--) /* only pricier ones on sale: the cheaper of those */
         for (int i = 0; i < sh->itemCount; i++)
             if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i])) row = i, b->ball = b->balls[k];
@@ -888,8 +889,11 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     for (int i = 0; i < sh->itemCount && !frFlag(fr, 0x820); i++)
         cureShort |= sh->items[i] == frItemId(fr, "ANTIDOTE") && frItemCount(fr, sh->items[i]) < 2 && frMoney(fr) - shopReserve(fr) >= frItemPrice(fr, sh->items[i]);
     if (item) {}
-    else if (balls < ballsFor && row >= 0 && ((heals >= 3 && !cureShort) || !balls)) item = b->ball, want = ballsFor - balls; /* (healing items first when
-                                       short: run 2's ¥3000 went on ten balls and a Potion, and Weedle's poison did the rest) */
+    else if (balls < ballsFor && row >= 0 && ((heals >= 3 && !cureShort) || !balls)) /* (healing items first when short: run 2's
+                                       ¥3000 went on ten balls and a Potion, and Weedle's poison did the rest) */
+        item = b->ball, want = ballsFor - balls, keep = shopReserve(fr); /* balls keep some back too, past the five always carried
+                                       (see afford): run 2's stock-ups for legendaries after the Hall of Fame spent ₽37,000 down to
+                                       ₽28, and a Safari Zone trip was out of reach for good */
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
         row = -1, keep = shopReserve(fr);
         for (int k = 3; k >= 0 && !item; k--)
@@ -910,8 +914,11 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
             for (int i = 0; i < sh->itemCount && (!item || want <= 0); i++)
                 if (sh->items[i] == frItemId(fr, REPELS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i], want = 5 - repels;
     }
-    int price = item ? frItemPrice(fr, item) : 0;
-    bool enough = !item || want <= 0 || !price || frMoney(fr) - keep < price;
+    int price = item ? frItemPrice(fr, item) : 0, afford = price ? (frMoney(fr) - keep) / price : 0;
+    if (price && item == b->ball && balls < 5 && afford < 5 - balls) /* the five always carried (a shiny can come any time): out of
+                                       what's kept back, if need be */
+        afford = 5 - balls < frMoney(fr) / price ? 5 - balls : frMoney(fr) / price;
+    bool enough = !item || want <= 0 || !price || afford <= 0;
     if (enough) snprintf(b->goal, sizeof b->goal, "Done shopping: %d balls, %d healing items", balls, heals);
     else if (item == b->buyItem) {
         char name[16];
@@ -926,7 +933,6 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     }
     if (sh->phase == FR_SHOP_QUANTITY) {
         if (enough) return press(b, FR_B, 4, 12, "B");
-        int afford = (frMoney(fr) - keep) / price;
         if (want > afford) want = afford;
         if (sh->quantity != want) return press(b, sh->quantity < want ? FR_UP : FR_DOWN, 4, 6, sh->quantity < want ? "up" : "down");
         return press(b, FR_A, 4, 12, "A");
@@ -1679,6 +1685,33 @@ static bool dexRematch(const Bot *b, FR *fr, const FRState *s) {
     int step = 0;
     while (step < STORY_COUNT && storyPast(b, fr, s, step)) step++; /* (with rematching off: the League's done) */
     return step < STORY_COUNT && STORY[step].var == 0x4055;
+}
+
+/* The League again for its prize money: after the Hall of Fame its trainers are beaten, Sevii's once each, and valuables run
+   out; the League pays every time (₽29,100 for the Elite Four and the Champion, more for their rematch teams after Celio's
+   machine). Under MONEY_LOW with none to sell (or selling resting after a try that sold none), the League open (shut from the
+   National Dex till Celio's machine), and a way back to Kanto (on Sevii, the Seagallop lists Vermilion only once Bill's
+   sailed home: 0x4071 at 4). Ready for all of them first, as for the National Dex (see leagueReady: a loss would end the
+   run), training till then; but with story still to do (Sevii, whose trainers pay too), that first, unless it's ready now
+   (both looked at every 5 game minutes; once it's set off, on till the money's come, or the rematch is put off: see
+   planFighter). Run 2, ₽30 and nothing to sell, walked up to the Safari Zone's desk and back for days; runs 4 and 5 were
+   down to ₽7,570 and ₽4,162. */
+static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, int *low, int *need);
+static bool moneyRematch(Bot *b, FR *fr, const FRState *s) {
+    int here = s->mapGroup << 8 | s->mapNum, money = frMoney(fr);
+    if (money < 0 || money > 999999) return b->forMoney; /* (a frame as the save block moves reads nonsense: -1710339082 on run 2's
+                                       replay; as it was, rather than the story's steps flipping and what they reset) */
+    if (!frFlag(fr, 0x82C) || (frFlag(fr, 0x840) && !frFlag(fr, 0x844)) || b->mission != BOT_PLAY || b->rush || frFrames(fr) < b->rematchAfter ||
+        money >= MONEY_LOW || (valuables(fr, NULL) && frFrames(fr) >= b->sellAfter) || (onSevii(fr, here) && frVar(fr, 0x4071) < 4))
+        return false;
+    if (b->forMoney) return true;
+    if (frFrames(fr) - b->moneyReadyAt > 5 * 3600 || frFrames(fr) < b->moneyReadyAt) {
+        int step = 0, failing, low, need;
+        while (step < STORY_COUNT && storyPast(b, fr, s, step)) step++; /* (with rematching off: the League's done) */
+        b->moneyReady = step == STORY_COUNT || notYet(fr, step) || leagueReady(b, fr, s, &failing, &low, &need);
+        b->moneyReadyAt = frFrames(fr);
+    }
+    return b->moneyReady;
 }
 
 /* Teaching a TM or HM: to whoever in the party can learn it and gives up the least for it (a free slot, or a move
@@ -2869,6 +2902,17 @@ static DexEntry errandEntry(const Bot *b, FR *fr) {
     return e;
 }
 
+/* What a script asks for before it gives anything (its checkmoney, the least of them): the Magikarp salesman's ₽500, a
+   "gift" that's sold; 0 if nothing. Without the money he says so and gives nothing, and the errand would go on. */
+static int scriptPrice(FR *fr, uint32_t script) {
+    __block int least = 0;
+    frScriptEach(fr, script, ^(uint32_t a, int op) {
+        int amount = op == 0x92 ? (int)frRead(fr, a + 1, 4) : 0; /* checkmoney amount, ignore */
+        if (amount > 0 && (!least || amount < least)) least = amount;
+    });
+    return least;
+}
+
 /* A Pokémon someone hands over or trades for (the plan's GET by a gift or an in-game trade), open now and reachable: its
    national number, or 0. A trade only with what they want in the party. Before the Hall of Fame, only one a few doors
    off (not a detour from the story); after it, any. Worked out every 5 game seconds. */
@@ -2885,6 +2929,7 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         const DexSource *g = &t->sources[i];
         if (g->how != DEX_GIFT || !g->script || g->map < 0 || frOwned(fr, g->species) || skipped(b, fr, g->script) || !dexOpen(fr, g->need)) continue;
         if (((id ^ (uint32_t)g->species * 2654435761u) >> 16 & 1) == 0) continue; /* this run passes on it */
+        if (frMoney(fr) < scriptPrice(fr, g->script)) continue; /* (sold, not given: not without the money) */
         WorldRoute r;
         int map = g->map;
         if (here == map || worldRoute(fr, here, s->x, s->y, 8, ^bool(int m, int area) { return m == map; }, &r)) b->getNational = g->species, b->getGift = i;
@@ -2895,8 +2940,10 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         const DexEntry *e = &p->e[n];
         bool post = frFlag(fr, 0x82C); /* a one-off battle (the birds, Mewtwo): after the Hall of Fame, with a team for it */
         if (e->action != DEX_GET || !e->script || e->map < 0 || skipped(b, fr, e->script) ||
-            (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)))
-            continue;
+            (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)) ||
+            (e->how == DEX_GIFT && frMoney(fr) < scriptPrice(fr, e->script)) || /* (the Magikarp salesman's: see scriptPrice) */
+            (e->how == DEX_STATIC && !ballsHeld(b, fr) && frMoney(fr) < 1000 && !(n == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")))))
+            continue; /* (a one-off with no balls to throw, nor the money for five: it'd only run, "back with more", and back) */
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
         bool fought = false;
         for (int k = 0; k < b->goneCount; k++) fought |= b->gone[k] == n;
@@ -3027,6 +3074,8 @@ static int decide(Bot *b, FR *fr) {
                                        Hoenn (the Plateau's door guard: Lorelei's away), and a rematch waited at its door for good */
     (void)shut; /* (a knocked-out legendary no longer sends it back to the League: it never comes back in FireRed and LeafGreen) */
     rematching = rematching || dexRematch(b, fr, &s); /* (and for Oak's National Dex scene) */
+    b->forMoney = !rematching && moneyRematch(b, fr, &s);
+    rematching = rematching || b->forMoney; /* (and for its prize money) */
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
     else if (frFlag(fr, 0x82C) && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14)) rematching = true; /* in the League
@@ -3312,7 +3361,7 @@ static int decide(Bot *b, FR *fr) {
             const char *name = frSymName(fr, here.coords[i].script);
             if (name && strstr(name, "SafariZone_Entrance_EventScript_EntryTrigger")) { /* the Safari Zone's desk: YES to going in
                                                                                        if there's $500 (no scene to wall off) */
-                b->talking = frMoney(fr) >= 500;
+                b->talking = frMoney(fr) >= WORLD_SAFARI_FEE;
                 break;
             }
             if (storyTrigger(fr, frMapLabel(fr, here.group, here.num), here.coords[i].script) >= 0) { /* a story step's own scene (the
@@ -3812,7 +3861,8 @@ static int decide(Bot *b, FR *fr) {
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
             WorldRoute mart;
-            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && frMoney(fr) >= 1200 && (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) &&
+            if (e->how == DEX_STATIC && ballsHeld(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
+                (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) && /* (what's kept back stays: see shop) */
                 (!ballsHeld(b, fr) || (here != e->map &&
                 worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)))) { /* (whatever
                                        balls the money buys; not once it's there, nor with no Mart a walk away, if it has some: run 5
@@ -3947,7 +3997,7 @@ static int decide(Bot *b, FR *fr) {
                 int level, wild = frScriptWild(fr, frSym(fr, who), &level);
                 WorldRoute mart;
                 bool sure = frNational(fr, wild) == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")); /* (Mewtwo: the Master Ball, kept for it) */
-                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsHeld(b, fr) < 15 && frMoney(fr) >= 1200 && !sure && frFrames(fr) >= b->quietUntil &&
+                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsHeld(b, fr) < 15 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) && !sure && frFrames(fr) >= b->quietUntil &&
                     worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)) { /* (with no
                                        Mart a walk away, on with what it has: run 3, on One Island, waited for one for Mewtwo for hours) */
                     /* a battle there's no second go at (Snorlax): plenty of balls first */
@@ -4052,7 +4102,8 @@ static int decide(Bot *b, FR *fr) {
                     destArea = targetArea(fr, destination, STORY[step].map, person);
                     snprintf(text, sizeof text, "Challenge %s", STORY[step].name);
                     what = text;
-                    because(b, "%s is Lv %d and at full HP", lead->species, lead->level);
+                    if (b->forMoney && league && !inLeague) because(b, "₽%d, and nothing left to sell: the League pays out again", frMoney(fr));
+                    else because(b, "%s is Lv %d and at full HP", lead->species, lead->level);
                     if (here == destination && !strcmp(STORY[step].map, "VermilionCity_Gym") && !frFlag(fr, 0x264)) {
                         /* Lt. Surge's door: two switches in the trash cans, the second next to the first; the game keeps
                            which ones in variables 0x4000 and 0x4001 (flag 1: the first is found; 0x264: both) */
