@@ -2,7 +2,7 @@
 // (every run's game, lead, goal, Pokédex and badges at a glance, the Pokédex they've filled between them, and a feed of
 // what's happening) and one run up close (its game; what it's doing now and why; what's around it: wild Pokémon, a
 // trainer's team, the story, its training; what the bot sees: the battle as it reckons it, or its map; its party against
-// the level cap; the next leader; its gyms and League). A third, the full Pokédex, opens from the fleet's. Each of the
+// the next leader's levels; the next leader; its gyms and League). A third, the full Pokédex, opens from the fleet's. Each of the
 // two has a stats page behind it, from the stats recorder (stats.h): the fleet's (every game kept, the records, how the
 // runs compare) and a run's (a game's splits, team at each badge, battles, Pokédex, money and time). Hovering a species
 // in a Pokédex, or a Pokémon in a party, shows a card about it. The badges', trainers' and Pokémon's pictures come from
@@ -30,8 +30,8 @@ enum { PAGE_FLEET = -1, PAGE_DEX = -2 }; /* what `selected` holds when it isn't 
 enum { TIP_NONE, TIP_SPECIES, TIP_MON }; /* what a hover card is about: a species (fleet-wide), or one run's Pokémon */
 static const unsigned RUNS[6] = {0xFF6B5E, 0xFF9F43, 0xFFD166, 0x5FD18B, 0x46C8FF, 0xB794FF}; /* the stats pages tell runs apart by these */
 
-/* The gyms in badge order (the bot's order too), and the League. top: the leader's strongest Pokémon's level, which sets
-   the level cap (+2); read from the ROM when it's there, these if not. */
+/* The gyms in badge order (the bot's order too), and the League. top: the leader's strongest Pokémon's level (there's no
+   level cap: the bot trains till the fight's won with margin); read from the ROM when it's there, these if not. */
 static const struct { const char *name, *title, *picture, *city, *badge; int top; } LEADERS[8] = {
     {"BROCK", "Brock", "LeaderBrock", "Pewter", "Boulder", 14}, {"MISTY", "Misty", "LeaderMisty", "Cerulean", "Cascade", 21},
     {"LT. SURGE", "Lt. Surge", "LeaderLtSurge", "Vermilion", "Thunder", 24}, {"ERIKA", "Erika", "LeaderErika", "Celadon", "Rainbow", 29},
@@ -2176,7 +2176,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
 - (CGFloat)drawParty:(RunView *)v cap:(int)cap x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w {
     NSFont *lf = pixel(12), *cf = sans(12, 400);
     int g = nextGym(v->state.badges);
-    NSString *capText = cap ? [NSString stringWithFormat:@"Cap Lv %d · %s %d + 2", cap, LEADERS[g].title, gymTop[g]] : @"No level cap in the League";
+    NSString *capText = cap ? [NSString stringWithFormat:@"%s's top Pokémon Lv %d", LEADERS[g].title, gymTop[g]] : @"The League";
     CGFloat base = baseOf(cf, y);
     textAt(@"PARTY", lf, hex(TEXT2, 1), 2, x, base, 0);
     textAt(capText, cf, hex(TEXT2, 1), 0, x + w, base, 2);
@@ -2188,14 +2188,14 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     NSFont *nf = pixel(12), *hf = mono(11), *bf = pixel(9);
     for (int i = 0; i < v->state.partyCount; i++) {
         const FRMon *m = &v->state.party[i];
-        BOOL active = v->battle.active && i == v->battle.partySlot, over = cap && m->level > cap;
+        BOOL active = v->battle.active && i == v->battle.partySlot;
         CGFloat rh = 2 + 6 + 24 + 4 + lineOf(hf) + 6;
         if (active) box(TL(x, y, w, rh), FLAME, 0.08, FLAME, 0.35, 10);
         CGFloat ry = y + 7;
         drawIcon([self icon:m->speciesId shadow:NO], TL(x + 9, ry - 4, 32, 32), 1);
         CGFloat ty = ry + (24 - lineOf(nf)) / 2;
         NSString *lv = [NSString stringWithFormat:@"Lv%d", m->level];
-        CGFloat lw = text(lv, nf, over ? OVER : SOFT, 0, x + w - 9, ty, 2), chip = 0;
+        CGFloat lw = text(lv, nf, SOFT, 0, x + w - 9, ty, 2), chip = 0;
         if (active) {
             chip = widthOf(@"IN BATTLE", bf, 1) + 12;
             CGFloat ch = lineOf(bf) + 4;
@@ -2232,7 +2232,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
     } else {
         int g = nextGym(v->state.badges);
         *picture = LEADERS[g].picture, *who = @(LEADERS[g].name), *label = [NSString stringWithFormat:@"NEXT GYM · %d OF 8", g + 1];
-        *detail = [NSString stringWithFormat:@"%s · top Pokémon Lv %d · cap %d", LEADERS[g].city, gymTop[g], gymTop[g] + 2];
+        *detail = [NSString stringWithFormat:@"%s · top Pokémon Lv %d", LEADERS[g].city, gymTop[g]];
     }
 }
 
@@ -2311,7 +2311,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
         textAt(who, wf, hex(TEXT, 1), 1, NSMinX(button) - 18 - ww, base, 0);
         textAt(@"Next: ", nf, hex(TEXT2, 1), 0, NSMinX(button) - 18 - ww, base, 2);
         y += row;
-        if (leadersOpen) { /* each leader: picture, badge, when it came (play time) or what's next, and the cap they set */
+        if (leadersOpen) { /* each leader: picture, badge, when it came (play time) or what's next, and their top level */
             y += 16;
             CGFloat cw = (w - 7 * 10) / 8, ch = 24 + 64 + 6 + lineOf(pixel(13)) + 6 + 32 + 6 + lineOf(mono(12)) + 6 + lineOf(sans(11, 400)) + 2;
             for (int k = 0; k < 8; k++) {
@@ -2328,7 +2328,7 @@ static NSArray<NSString *> *planStops(const Bot *b) {
                 NSString *when = v->state.badges >> k & 1 ? (at ? [NSString stringWithFormat:@"%d:%02d", at / 3600, at / 60 % 60] : @"earned") : k == g ? @"next" : @"—";
                 text(when, mono(12), k == g ? ACCENT : TEXT2, 0, mx, cy, 1);
                 cy += lineOf(mono(12)) + 6;
-                text([NSString stringWithFormat:@"cap %d", gymTop[k] + 2], sans(11, 400), TEXT2, 0, mx, cy, 1);
+                text([NSString stringWithFormat:@"top Lv %d", gymTop[k]], sans(11, 400), TEXT2, 0, mx, cy, 1);
             }
             y += ch + 10;
             cw = (w - 4 * 10) / 5, ch = 24 + 64 + 6 + lineOf(pixel(13)) + 6 + lineOf(sans(12, 400)) + 6 + lineOf(sans(12, 400)) + 2;
@@ -3608,7 +3608,7 @@ static CGFloat tileRow(int n, NSString *const *labels, NSString *const *values, 
             NSString *result = fight && fight->result == 2 ? @"Lost" : held ? [NSString stringWithFormat:@"Won · %@ try", ordinal(tries)] : fight ? @"In battle" : @"Not yet";
             text(result, rf, fight && fight->result == 2 ? RED : held ? GREEN : TEXT3, 0, mid, cy, 1);
             cy += lineOf(rf) + 6;
-            NSString *detail = kept ? [NSString stringWithFormat:@"%d turns · %@", fight->turns, hm(fight->at.play)] : held ? @"not kept" : [NSString stringWithFormat:@"cap %d", gymTop[b] + 2];
+            NSString *detail = kept ? [NSString stringWithFormat:@"%d turns · %@", fight->turns, hm(fight->at.play)] : held ? @"not kept" : [NSString stringWithFormat:@"top Lv %d", gymTop[b]];
             text(detail, rf, TEXT2, 0, mid, cy, 1);
             cy += lineOf(rf) + 6;
             int out = 0;

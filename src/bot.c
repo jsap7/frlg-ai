@@ -4182,10 +4182,11 @@ static int decide(Bot *b, FR *fr) {
                                        in a boulder puzzle that leaving sets back (see boulderPuzzle) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
                                                                    on with what's left */
-            if (hurt && !strcmp(label, "PokemonMansion_B1F") && !frFlag(fr, 0x1A8) && worldArea(fr, here, s.x, s.y, true) &&
-                worldArea(fr, here, s.x, s.y, true) == worldArea(fr, here, 5, 7, true))
-                hurt = false; /* the Secret Key's ball (5,7) in the same room: picked up first, a few steps, then out to heal through
-                                 the switches (run 6 stood beside it for hours, its lead fainted, for a Center the switch shut off) */
+            int keyRoom = !strcmp(label, "PokemonMansion_B1F") && !frFlag(fr, 0x1A8) ? worldArea(fr, here, s.x, s.y, true) : 0;
+            if (hurt && keyRoom && keyRoom == worldArea(fr, here, 5, 7, true) && abs(s.x - 5) + abs(s.y - 7) <= 8 && teamHp >= 25)
+                hurt = false; /* the Secret Key's ball (5,7) a few steps away in the same room, the team not in danger: picked up first,
+                                 then out to heal through the switches (run 6 stood beside it for hours, its lead fainted, for a Center
+                                 the switch shut off). Further off, or the team low, it goes out to heal first (a blackout restarts) */
             /* The next gym's fighter leads from the start, to train on the way (they share the EXP with whoever comes in
                when it's outmatched), rather than only once everything else is done. */
             int gym = nextGym(fr, &s), done = 0;
