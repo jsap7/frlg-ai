@@ -50,6 +50,8 @@ typedef struct {
     bool wants[DEX_KANTO + 1];  /* ...and what its Pokédex plan says to get by trading, now */
     int storedCount;            /* after the Hall of Fame: one of each Kanto species in its PC and not its party, to lend */
     struct { int species, id, box, slot, level; } stored[160]; /* (national; the game's id, and where) */
+    uint8_t copies[DEX_KANTO + 1]; /* how many of each it holds to lend (the party's, not eggs; after the Hall of Fame the PC's too):
+                                      an Eevee for each Eeveelution still to make (see dexBreed) */
 } Card;
 
 typedef struct {
@@ -431,22 +433,22 @@ static void publish(Fleet *f, Run *r, int index) {
 }
 
 /* What the fleet's runs have between them, for this run's Pokédex plan (dexFleet): read from each one's published view;
-   and from their cards (each run's own, every 5 game seconds), what they hold to lend, what they lack, and what they're
-   breeding (dexFleetHeld): a species every holder had evolved (the starters' first forms) showed as the fleet's, came "by
-   trade", and never did. Another run's breeding counts if it's under way and this run's isn't, or else if it's the earlier
-   run (two picking the same at once: one goes on). */
+   and from their cards (each run's own, every 5 game seconds), how many of each the others hold to lend (this run counts its
+   own as they are, not as its card last had them: a hatchling would count once there and once again), what they lack, and
+   what they're breeding (dexFleetHeld): a species every holder had evolved (the starters' first forms) showed as the fleet's,
+   came "by trade", and never did. Another run's breeding counts if it's under way and this run's isn't, or else if it's the
+   earlier run (two picking the same at once: one goes on). */
 static void shareFleet(Fleet *f, Run *r, int index) {
-    bool owned[387] = {0}, held[DEX_SPECIES] = {0}, breeding[DEX_SPECIES] = {0};
-    uint8_t lack[DEX_SPECIES] = {0}; /* (1: a run of this game lacks it, 2: one of the other) */
+    bool owned[387] = {0}, breeding[DEX_SPECIES] = {0};
+    uint8_t lack[DEX_SPECIES] = {0}, held[DEX_SPECIES] = {0}; /* (lack: 1, a run of this game lacks it, 2: one of the other; held: how
+                                                                  many the other runs hold between them) */
     pthread_mutex_lock(&f->lock);
     bool mine = f->runs[index].card.committed, known = true; /* known: every run's card made (till then, what's held isn't) */
     for (int j = 0; j < f->count; j++) {
         for (int n = 1; n < 387; n++) owned[n] |= f->runs[j].view.owned[n];
         const Card *c = &f->runs[j].card;
         known &= c->count > 0;
-        for (int i = 0; i < c->count && i < 6; i++)
-            if (!c->party[i].egg && c->party[i].species > 0 && c->party[i].species < DEX_SPECIES) held[c->party[i].species] = true;
-        for (int k = 0; k < c->storedCount; k++) held[c->stored[k].species] = true;
+        for (int n = 1; n <= DEX_KANTO && j != index; n++) held[n] = held[n] + c->copies[n] > 255 ? 255 : held[n] + c->copies[n];
         for (int n = 1; c->count && c->champion && n <= DEX_KANTO; n++) /* (a Champion's: one still in its story gets its own, or
                                        waits for the League as before) */
             if (!c->owned[n]) lack[n] |= f->runs[j].game == r->game ? 1 : 2;
@@ -586,6 +588,7 @@ static void card(Fleet *f, Run *r) {
         c.party[i].species = frNational(fr, d.speciesId), c.party[i].personality = d.personality;
         c.party[i].fit = !d.egg && standing - (s.party[i].hp > 0) > 0;
         c.party[i].egg = d.egg;
+        if (!d.egg && c.party[i].species > 0 && c.party[i].species <= DEX_KANTO && c.copies[c.party[i].species] < 255) c.copies[c.party[i].species]++;
         for (int k = 0; k < table->count && d.item != everstone; k++) /* a trade evolution (method 5: no item needed) */
             if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species)
                 c.party[i].into = table->sources[k].species;
@@ -596,6 +599,7 @@ static void card(Fleet *f, Run *r) {
         for (int i = 0; i < c.count; i++) listed[c.party[i].species > 0 && c.party[i].species <= DEX_KANTO ? c.party[i].species : 0] = true;
         for (int i = 0, n = frStored(fr, st, 420); i < n && c.storedCount < 160; i++) {
             int nat = frNational(fr, st[i].speciesId);
+            if (nat > 0 && nat <= DEX_KANTO && c.copies[nat] < 255) c.copies[nat]++;
             if (nat <= 0 || nat > DEX_KANTO || listed[nat]) continue;
             listed[nat] = true;
             c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level};

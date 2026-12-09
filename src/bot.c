@@ -3556,10 +3556,14 @@ static int slots(Bot *b, FR *fr, const FRSlots *sl) {
 
 /* A stone for the team: a party member that evolves with one the bag has, or Celadon's Department Store sells (Fire,
    Water, Thunder, Leaf). Eevee becomes what the team lacks most (Water, Electric or Fire, the order by trainer ID, so
-   runs differ). slot and stone: who and which; worked out every 5 game seconds. */
+   runs differ). After the Hall of Fame, for the Pokédex: what this run lacks, and first what the fleet has to make (no run
+   holds one to lend: Vaporeon and Flareon, with every run's Eevee a Jolteon), for which a stone's bought out of the money
+   kept back; and never on the fleet's last one of a kind a run lacks (see dexKeepOne). slot and stone: who and which
+   (stoneInto: what it'll become); worked out every 5 game seconds. */
+static _Thread_local int stoneInto;
 static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
     if (frFrames(fr) - b->stoneAt < 300) return *slot = b->stoneSlot, *stone = b->stoneItem, b->stoneItem != 0;
-    b->stoneAt = frFrames(fr), b->stoneItem = 0, b->stoneSlot = -1;
+    b->stoneAt = frFrames(fr), b->stoneItem = 0, b->stoneSlot = -1, stoneInto = 0;
     static const char *SOLD[4] = {"FIRE STONE", "WATER STONE", "THUNDERSTONE", "LEAF STONE"};
     const DexTable *t = dexTable(fr);
     bool typed[18] = {0};
@@ -3568,31 +3572,41 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
         frSpeciesInfo(fr, s->party[i].speciesId, &sp);
         typed[sp.types[0] % 18] = typed[sp.types[1] % 18] = true;
     }
-    int turn = frTrainerIdNumber(fr) % 3;
+    int turn = frTrainerIdNumber(fr) % 3, rank = 0; /* (rank: the pick's, 2 for one the fleet has to make, 1 any other) */
+    bool post = frFlag(fr, 0x82C);
     static _Thread_local FRStored st[420];
     int stored = frStored(fr, st, 420);
-    for (int i = 0; i < s->partyCount + stored && !b->stoneItem; i++) { /* the party, then the PC (a gift that went there) */
-        bool party = i < s->partyCount;
-        int from = frNational(fr, party ? s->party[i].speciesId : st[i - s->partyCount].speciesId), best = 0, bestScore = -1;
+    for (int i = 0; i < s->partyCount + stored && rank < 2; i++) { /* the party, then the PC (a gift that went there); the first that
+                                       has one, unless one further on has one the fleet has to make */
+        bool party = i < s->partyCount, make = false;
+        int from = frNational(fr, party ? s->party[i].speciesId : st[i - s->partyCount].speciesId), best = 0, bestScore = -1, into = 0;
         for (int k = 0; k < t->count; k++) {
             const DexSource *e = &t->sources[k];
             if (e->how != DEX_EVOLVE || e->method != 7 || e->from != from || (party && s->party[i].hp <= 0)) continue;
-            if (frFlag(fr, 0x82C) && frOwned(fr, e->species)) continue; /* (after the Hall of Fame, for the Pokédex: run 1 spent a Moon
-                                                                           Stone on a Clefairy, Clefable caught already) */
+            bool must = post && dexMustMake(fr, e->species);
+            if (post && frOwned(fr, e->species) && !must) continue; /* (after the Hall of Fame, for the Pokédex: run 1 spent a Moon
+                                       Stone on a Clefairy, Clefable caught already; unless no run has one to lend a run that lacks it) */
+            if (post && dexKeepOne(fr, from)) continue; /* (the fleet's last of it, for a run that lacks it: kept as it is) */
             char item[16];
             frItemName(fr, e->param, item);
             bool sold = false;
             for (int j = 0; j < 4; j++) sold |= !strcmp(item, SOLD[j]);
-            int hm, hx, hy; /* (or hidden somewhere, after the Hall of Fame) */
-            if (!frHasItem(fr, e->param) && (!sold || frMoney(fr) < SHOP_RESERVE + 3000) && !(frFlag(fr, 0x82C) && !sold && hiddenItem(fr, e->param, &hm, &hx, &hy)))
+            int hm, hx, hy, bar = must ? frItemPrice(fr, e->param) + 500 : SHOP_RESERVE + 3000; /* (or hidden somewhere, after the Hall of
+                                       Fame; one the fleet has to make out of the money kept back: run 3, at ₽2,608, its League's prize
+                                       money out of reach from the Sevii Islands, and run 5, at ₽3,674 with its League shut, would have
+                                       sat on their Eevees for good) */
+            if (!frHasItem(fr, e->param) && (!sold || frMoney(fr) < bar) && !(post && !sold && hiddenItem(fr, e->param, &hm, &hx, &hy)))
                 continue;
-            FRSpecies into;
-            frSpeciesInfo(fr, e->species, &into);
-            int score = (!typed[into.types[0] % 18] ? 10 : 0) + (e->param + turn) % 3; /* a type the team lacks first */
-            if (score > bestScore) bestScore = score, best = e->param;
+            FRSpecies sp;
+            frSpeciesInfo(fr, e->species, &sp);
+            int score = (must ? 100 : 0) + (!typed[sp.types[0] % 18] ? 10 : 0) + (e->param + turn) % 3; /* what the fleet has to make,
+                                       then a type the team lacks */
+            if (score > bestScore) bestScore = score, best = e->param, into = e->species, make = must;
         }
-        if (best && party) b->stoneItem = best, b->stoneSlot = i;
-        else if (best) { /* in the PC: out of it once there's a stone for it */
+        if (!best || 1 + make <= rank) continue;
+        rank = 1 + make, stoneInto = into;
+        if (party) b->stoneItem = best, b->stoneSlot = i;
+        else { /* in the PC: out of it once there's a stone for it */
             const FRStored *p = &st[i - s->partyCount];
             b->stoneItem = best, b->stoneSlot = -1;
             b->stonePick = (TeamPick){true, -1, p->box, p->slot, p->speciesId, p->level, p->level, 0, ""};
@@ -4960,7 +4974,13 @@ static int decide(Bot *b, FR *fr) {
                                        that knows a field move never goes in the PC, so the way on is as before) */
             else if (frFindMap(fr, at, &g, &n)) destination = g << 8 | n;
             depth = 48, what = breedText, b->activity = BOT_TEAM;
-            if (b->breedFor) because(b, "For the Pokédex: no run has a %s to lend, so one hatched from %s and a Ditto", sp, parent);
+            static _Thread_local struct { const Bot *b; long at; int makes; } bred; /* (what it's for, as it's picked: every 5 game seconds) */
+            if (bred.b != b || bred.at != b->breedAt) bred.b = b, bred.at = b->breedAt, bred.makes = b->breedFor ? dexMakes(fr, b->breedFor) : 0;
+            char makes[13] = "";
+            if (bred.makes) frSpeciesName(fr, bred.makes, makes);
+            if (b->breedFor && bred.makes && frOwned(fr, b->breedFor)) /* (one held, but not enough: one for each evolution to make) */
+                because(b, "For the Pokédex: no run has a %s to lend, so a %s to evolve, hatched from %s and a Ditto", makes, sp, parent);
+            else if (b->breedFor) because(b, "For the Pokédex: no run has a %s to lend, so one hatched from %s and a Ditto", sp, parent);
             else because(b, "Nothing more to breed now: the parent comes back, Ditto stays for the next");
             switch (b->breedStep) {
             case BREED_FETCH: /* the parent or Ditto out of the PC, someone put away for them if the party's full */
@@ -5036,8 +5056,12 @@ static int decide(Bot *b, FR *fr) {
             else because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !boulderPuzzle(fr, &s) && !oneOff && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
                    (frHasItem(fr, stone) || stoneWay(b, fr, here, s.x, s.y, stone, storeMap))) { /* (where it'll go for it: see stoneWay) */
-            char item[16];
+            char item[16], into[13] = "something", why[96];
             frItemName(fr, stone, item);
+            if (stoneInto) frSpeciesName(fr, stoneInto, into);
+            if (frFlag(fr, 0x82C) && stoneInto) /* (after the Hall of Fame it's for the Pokédex) */
+                snprintf(why, sizeof why, "It evolves into %s: for the Pokédex%s", into, dexMustMake(fr, stoneInto) ? ", and no run has one to lend" : "");
+            else snprintf(why, sizeof why, "It evolves into something stronger for the team");
             static _Thread_local char stoneText[64];
             if (frHasItem(fr, stone) && stoneSlot < 0) { /* in the PC: out of it, for the weakest of the party whose field moves another
                                        has or can learn (spareFromField, as the six's pick goes; this went by level alone, and run 4, its
@@ -5054,12 +5078,12 @@ static int decide(Bot *b, FR *fr) {
                 b->storeSpecies = weakest >= 0 ? s.party[weakest].speciesId : 0, b->storeLevel = weakest >= 0 ? s.party[weakest].level : 0;
                 snprintf(stoneText, sizeof stoneText, "Take %s out of the PC: a %s for it", b->stonePick.name, item);
                 kindOf = "_PokemonCenter_1F", pc = true, what = stoneText;
-                because(b, "It evolves into something stronger for the team");
+                because(b, "%s", why);
             } else if (frHasItem(fr, stone)) { /* START, BAG, the stone, USE, them: healMenus, done once they've evolved */
                 b->healing = true, b->healItem = stone, b->healTarget = stoneSlot, b->healFrom = s.party[stoneSlot].hp;
                 b->stoneFrom = s.party[stoneSlot].speciesId;
                 snprintf(b->goal, sizeof b->goal, "Use a %s on %s", item, s.party[stoneSlot].species);
-                because(b, "It evolves into something stronger for the team");
+                because(b, "%s", why);
                 return press(b, FR_START, 4, 12, "START");
             } else if (hiddenItem(fr, stone, &b->hiddenMap, &b->hiddenX, &b->hiddenY) && strcmp(item, "FIRE STONE") && strcmp(item, "WATER STONE") &&
                        strcmp(item, "THUNDERSTONE") && strcmp(item, "LEAF STONE")) { /* not sold: one hidden (a Moon Stone) */
@@ -5070,7 +5094,8 @@ static int decide(Bot *b, FR *fr) {
                 b->hiddenMap = -1;
                 snprintf(stoneText, sizeof stoneText, "Buy a %s in Celadon", item);
                 destination = storeMap, person = "_EventScript_Clerk", shop = true, b->buyItem = stone, depth = frFlag(fr, 0x82C) ? 48 : 12, what = stoneText;
-                because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
+                if (frFlag(fr, 0x82C) && stoneInto) because(b, "%s", why);
+                else because(b, "%s evolves with one: stronger for the team", stoneSlot >= 0 ? s.party[stoneSlot].species : b->stonePick.name);
             }
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && (frFrames(fr) >= b->quietUntil || oneOff) && !boulderPuzzle(fr, &s) && getErrand(b, fr, &s, here)) { /* a gift,
                                        an in-game trade, a fossil; after the Hall of Fame, a one-off battle */

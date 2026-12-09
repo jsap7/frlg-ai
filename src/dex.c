@@ -634,8 +634,8 @@ static void describe(FR *fr, const DexTable *t, int species, const Way *w, char 
 }
 
 static _Thread_local bool fleetOwned[DEX_SPECIES]; /* dexFleet's: what the fleet's runs have between them */
-static _Thread_local bool fleetHeld[DEX_SPECIES], fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
-static _Thread_local uint8_t fleetLack[DEX_SPECIES];
+static _Thread_local bool fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
+static _Thread_local uint8_t fleetHeld[DEX_SPECIES], fleetLack[DEX_SPECIES]; /* (held: how many the other runs hold between them) */
 static _Thread_local bool fleetKnown; /* ...told at all (a fleet's run, not a test's game on its own) */
 static _Thread_local bool asideNow[DEX_SPECIES]; /* dexAside's */
 
@@ -652,13 +652,58 @@ static bool commonThere(FR *fr, int species) {
     return false;
 }
 
+/* This run's own of each kind (by national number): the party's (not eggs), the PC's and the Day Care's. */
+static void ownCopies(FR *fr, int own[DEX_SPECIES]) {
+    memset(own, 0, sizeof(int) * DEX_SPECIES);
+    FRMonData d;
+    for (int i = 0; i < 6 && frPartyData(fr, i, &d); i++) {
+        int s = d.egg ? 0 : frNational(fr, d.speciesId);
+        if (s > 0 && s < DEX_SPECIES) own[s]++;
+    }
+    static _Thread_local FRStored pc[420];
+    for (int i = 0, n = frStored(fr, pc, 420); i < n; i++) {
+        int s = frNational(fr, pc[i].speciesId);
+        if (s > 0 && s < DEX_SPECIES) own[s]++;
+    }
+    FRDaycare dc;
+    bool daycare = frDaycare(fr, &dc);
+    for (int i = 0; daycare && i < 2; i++) {
+        int s = dc.species[i] ? frNational(fr, dc.species[i]) : 0;
+        if (s > 0 && s < DEX_SPECIES) own[s]++;
+    }
+}
+
+/* How many of a kind there are to work with: the other runs' (to lend) and this run's own (a test's game on its own knows
+   only its own). */
+static int copies(int s, const int *own) { return fleetHeld[s] + own[s]; }
+
+/* One the fleet has to make (evolve, hatch, raise): no run holds one to lend, and this run lacks it, or a Champion does (one
+   still in its story gets its own, or waits for the League as before). Vaporeon and Flareon, with every run's Eevee a Jolteon
+   but run 3's, in its PC. */
+static bool mustMake(FR *fr, int s, const int *own) { return !copies(s, own) && (!frOwned(fr, s) || fleetLack[s]); }
+
+/* The copies of `node` its evolutions by a stone still need, past those held of each: one for each the fleet has to make, as a
+   copy becomes only the one it's evolved into (each of Eevee's three takes an Eevee of its own). By a stone only: the stone job
+   makes those for the fleet, where one raised to a level is raised only for the run's own Pokédex (a middle form no run holds,
+   Dragonair, waits for that as before). Kanto's only: Espeon and Umbreon need a clock FireRed hasn't got. */
+static int copiesFor(FR *fr, const DexTable *t, int node, const int *own, int depth) {
+    int n = 0;
+    for (int i = 0; i < t->count && depth < 4; i++) {
+        const DexSource *e = &t->sources[i];
+        if (e->how != DEX_EVOLVE || e->method != 7 || e->from != node || e->species == node || e->species > DEX_KANTO) continue;
+        int more = copiesFor(fr, t, e->species, own, depth + 1) - copies(e->species, own);
+        n += mustMake(fr, e->species, own) ? (more > 1 ? more : 1) : (more > 0 ? more : 0);
+    }
+    return n;
+}
+
 int dexBreed(FR *fr, int *parent, bool *ditto) {
     if (parent) *parent = 0;
     if (ditto) *ditto = false;
     const DexTable *t = dexTable(fr);
     if (!frFlag(fr, 0x82C) || !t->ditto || (N(RAINBOW_PASS) & ~openNow(fr))) return 0; /* (Four Island's on the Rainbow Pass's sailings) */
     /* What this run holds, and where: 3 in the Day Care, 2 the party (1 with a field move: it'd go without), 1 the PC */
-    int where[DEX_SPECIES] = {0};
+    int where[DEX_SPECIES] = {0}, own[DEX_SPECIES];
     FRState st;
     frState(fr, &st);
     static _Thread_local FRStored pc[420];
@@ -682,25 +727,60 @@ int dexBreed(FR *fr, int *parent, bool *ditto) {
         if (s > 0 && s < DEX_SPECIES) where[s] = 3;
     }
     if (ditto) *ditto = where[t->ditto] > 0;
-    /* First the one whose parent's in the Day Care already (under way), then what this run lacks itself, then what another
-       lacks; of those, the lowest number */
+    ownCopies(fr, own);
+    /* A first form short of copies: one held for whoever lacks it (none held: hatched, as no run can lend one), and one for each
+       of its evolutions the fleet still has to make (each Eevee becomes one of three: Vaporeon and Flareon each wanted an Eevee
+       of their own, and the only first forms bred were ones no run held). First the one whose parent's in the Day Care already
+       (under way), then what this run lacks itself (it, or an evolution of it to make), then what another lacks; of those, the
+       lowest number */
     int pick = 0, score = -1;
     for (int e = 1; e <= DEX_KANTO; e++) {
-        if (t->egg[e] != e || !t->breeds[e] || where[e] || fleetHeld[e] || fleetBreeding[e]) continue; /* (a first form no one holds) */
-        bool self = !frOwned(fr, e);
-        if (!self && !fleetLack[e]) continue;
+        if (t->egg[e] != e || !t->breeds[e] || fleetBreeding[e]) continue;
+        bool self = !frOwned(fr, e), lacked = self || fleetLack[e], mine = self;
+        int have = copies(e, own), branches = copiesFor(fr, t, e, own, 0);
+        if (branches + lacked <= have) continue;
+        for (int c = 1; c <= DEX_KANTO && branches && !mine; c++) mine = c != e && t->egg[c] == e && !frOwned(fr, c) && mustMake(fr, c, own);
         int best = 0;
         for (int p = 1; p < DEX_SPECIES; p++)
             if (eggOf(t, p, e) && where[p] > where[best]) best = p;
-        if (!best || (where[best] == 3 ? 4 : 0) + self * 2 <= score) continue;
-        bool wild = dexOpenWild(fr, e, NULL) > 10; /* (caught as easily: by this run, then held and lent; or by one of this game that
-                                       lacks it, see dexPlan; or of the other, if it's common there too. Not one only this game has
-                                       for a run of the other: Oddish for a LeafGreen run) */
-        if (self ? wild : !((fleetLack[e] & 1 && !wild) || (fleetLack[e] & 2 && !commonThere(fr, e)))) continue;
-        pick = e, score = (where[best] == 3 ? 4 : 0) + self * 2;
+        if (!best || (where[best] == 3 ? 4 : 0) + mine * 2 <= score) continue;
+        bool wild = dexOpenWild(fr, e, NULL) > 10; /* (none held: caught as easily, by this run, then held and lent; or by one of this
+                                       game that lacks it, see dexPlan; or of the other, if it's common there too. Not one only this
+                                       game has for a run of the other: Oddish for a LeafGreen run. Once one's held, what its
+                                       evolutions want is bred) */
+        if (!have && lacked && (self ? wild : !((fleetLack[e] & 1 && !wild) || (fleetLack[e] & 2 && !commonThere(fr, e))))) continue;
+        pick = e, score = (where[best] == 3 ? 4 : 0) + mine * 2;
         if (parent) *parent = best;
     }
     return pick;
+}
+
+int dexMakes(FR *fr, int first) {
+    const DexTable *t = dexTable(fr);
+    int own[DEX_SPECIES], made = 0;
+    if (first <= 0 || first >= DEX_SPECIES) return 0;
+    ownCopies(fr, own);
+    for (int i = 0; i < t->count; i++) { /* (by a stone, as copiesFor has them) */
+        const DexSource *e = &t->sources[i];
+        if (e->how == DEX_EVOLVE && e->method == 7 && e->from == first && e->species <= DEX_KANTO && mustMake(fr, e->species, own) &&
+            (!made || e->species < made))
+            made = e->species;
+    }
+    return made;
+}
+
+bool dexMustMake(FR *fr, int national) {
+    int own[DEX_SPECIES];
+    if (national <= 0 || national >= DEX_SPECIES) return false;
+    ownCopies(fr, own);
+    return mustMake(fr, national, own);
+}
+
+bool dexKeepOne(FR *fr, int national) {
+    int own[DEX_SPECIES];
+    if (national <= 0 || national >= DEX_SPECIES) return false;
+    ownCopies(fr, own);
+    return (fleetLack[national] || !frOwned(fr, national)) && copies(national, own) <= 1;
 }
 
 void dexPlan(FR *fr, const bool *team, DexPlan *out) {
@@ -885,10 +965,10 @@ void dexAside(const bool *aside) {
     if (memcmp(asideNow, now, sizeof now)) memcpy(asideNow, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
 }
 
-void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding) {
-    bool h[DEX_SPECIES] = {0}, b[DEX_SPECIES] = {0};
-    uint8_t l[DEX_SPECIES] = {0};
-    for (int n = 1; n < DEX_SPECIES; n++) h[n] = held && held[n], l[n] = lack ? lack[n] : 0, b[n] = breeding && breeding[n];
+void dexFleetHeld(const uint8_t *held, const uint8_t *lack, const bool *breeding) {
+    bool b[DEX_SPECIES] = {0};
+    uint8_t l[DEX_SPECIES] = {0}, h[DEX_SPECIES] = {0};
+    for (int n = 1; n < DEX_SPECIES; n++) h[n] = held ? held[n] : 0, l[n] = lack ? lack[n] : 0, b[n] = breeding && breeding[n];
     bool known = held != NULL;
     if (known != fleetKnown || memcmp(h, fleetHeld, sizeof h) || memcmp(l, fleetLack, sizeof l) || memcmp(b, fleetBreeding, sizeof b))
         memcpy(fleetHeld, h, sizeof h), memcpy(fleetLack, l, sizeof l), memcpy(fleetBreeding, b, sizeof b), fleetKnown = known,
