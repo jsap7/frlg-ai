@@ -1,9 +1,10 @@
 // breed in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and follows its breeding at Four Island's Day Care:
 // what it's breeding and from what, the Day Care's two, the egg waiting, the party's eggs and their cycles left, its goal
 // as they change, and the Pokédex before and after. LACK=4,1: as if another run of the fleet lacked those (and none held
-// one to lend), so this one breeds for it too; FLEET=all: the fleet's Pokédex has everything (loans after the Hall of Fame).
-// UNOWN=4: as if this game's Pokédex lacked those. HATCH=n: an egg received has n cycles left (a test's shortcut; 0 hatches
-// at the next 256 steps). STOP=hatched: stop once one's hatched and the parent's back. SAVEAT=n SAVETO=file: a save then too.
+// one to lend; the other runs hold one of everything else, but NOHELD=133's), so this one breeds for it too; FLEET=all: the fleet's Pokédex
+// has everything (loans after the Hall of Fame), FLEET="1 4 7": those (as play's). UNOWN=4: as if this game's Pokédex lacked
+// those. HATCH=n: an egg received has n cycles left (a test's shortcut; 0 hatches at the next 256 steps). STOP=hatched: stop
+// once one's hatched and the parent's back. SAVEAT=n SAVETO=file: a save then too.
 #include "bot.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,10 +16,16 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     Bot b;
     botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
-    static bool owned[DEX_SPECIES], held[DEX_SPECIES], none[DEX_SPECIES];
-    static uint8_t lack[DEX_SPECIES];
+    static bool owned[DEX_SPECIES], none[DEX_SPECIES];
+    static uint8_t lack[DEX_SPECIES], held[DEX_SPECIES];
     if (getenv("FLEET")) {
-        for (int i = 1; i < DEX_SPECIES; i++) owned[i] = true;
+        bool all = !strcmp(getenv("FLEET"), "all");
+        for (int i = 1; i < DEX_SPECIES; i++) owned[i] = all;
+        for (char *p = getenv("FLEET"), *end; !all && *p; p = end) {
+            long n = strtol(p, &end, 10);
+            if (end == p) end = p + 1;
+            else if (n > 0 && n < DEX_SPECIES) owned[n] = true;
+        }
         dexFleet(owned);
     }
     if (getenv("LACK")) {
@@ -28,6 +35,11 @@ int main(int argc, char **argv) {
             while (*p == ',') p++;
         }
         for (int i = 1; i < DEX_SPECIES; i++) held[i] = !lack[i]; /* (what's lacked, no one holds) */
+        for (char *p = getenv("NOHELD"); p && *p;) { /* NOHELD=133: nor those, though no run lacks them (every Eevee evolved) */
+            int n = (int)strtol(p, &p, 10);
+            if (n > 0 && n < DEX_SPECIES) held[n] = 0;
+            while (*p == ',') p++;
+        }
         dexFleetHeld(held, lack, none);
     }
     for (char *p = getenv("UNOWN"); p && *p;) { /* UNOWN=4: as if the Pokédex lacked that one (owned, at SaveBlock2 0x28, cleared) */

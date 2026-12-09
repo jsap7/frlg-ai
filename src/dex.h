@@ -96,18 +96,27 @@ void dexTeam(const bool *team); /* what the team wants (`team` as for dexPlan), 
 void dexFleet(const bool *owned); /* what the fleet's runs have between them (by national number): not hunted before the
                                      Hall of Fame (it comes by trade after), for this thread's plans from here on */
 bool dexFleetHas(int national);   /* ...one of them */
-/* ...and by national number: held, some run (this one too) has one it could lend now (in its party, not an egg; or its PC,
-   after its Hall of Fame); lack, a run past its Hall of Fame hasn't got it in its Pokédex (1: one of this game, 2: of the
-   other); breeding, another run's breeding it (Bot.breedFor), first. For this thread's plans and dexBreed. */
-void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding);
+/* ...and by national number: held, how many the other runs have that they could lend now (in the party, not eggs; or the PC,
+   after the Hall of Fame; this run's own are counted as they stand); lack, a run past its Hall of Fame hasn't got it in its
+   Pokédex (1: one of this game, 2: of the other); breeding, another run's breeding it (Bot.breedFor), first. For this
+   thread's plans and dexBreed. */
+void dexFleetHeld(const uint8_t *held, const uint8_t *lack, const bool *breeding);
 void dexAside(const bool *aside); /* species set aside a while (by national number: bot.c's catchTry, tried long enough without a
                                      catch): not wanted till they're let go (the plan has them later), for this thread's plans */
-/* After the Hall of Fame: a Kanto species to hatch at Four Island's Day Care, 0 for none. One that no run of the fleet
-   holds to lend (every one evolved: the starters' first forms, Omanyte, Dratini) and some run lacks (this one, or one a
-   loan from this one then fills), from a parent of its family this run holds (party, PC, or the Day Care itself) and a
-   Ditto. A loan from a run that holds one beats breeding, and so does catching one this run lacks in the wild here (over
-   10%). parent: the parent's species (national); ditto: this run holds a Ditto (if not, the plan hunts one again). */
+/* After the Hall of Fame: a Kanto first form to hatch at Four Island's Day Care, 0 for none. One the fleet's short of: none
+   held to lend (every one evolved: the starters' first forms, Omanyte, Dratini) while some run lacks it (this one, or one a
+   loan from this one then fills), or too few for the evolutions of it the fleet still has to make, one each (an Eevee for
+   Vaporeon, another for Flareon: see dexMustMake). From a parent of its family this run holds (party, PC, or the Day Care
+   itself) and a Ditto. A loan from a run that holds one beats breeding, and so does catching one this run lacks in the wild
+   here (over 10%). parent: the parent's species (national); ditto: this run holds a Ditto (if not, the plan hunts one). */
 int dexBreed(FR *fr, int *parent, bool *ditto);
+/* One the fleet has to make (by evolving one, or hatching one): no run holds one to lend, and this run lacks it, or a run past
+   its Hall of Fame does. A stone goes on an Eevee for one of these first (Vaporeon, Flareon). */
+bool dexMustMake(FR *fr, int national);
+int dexMakes(FR *fr, int first); /* ...one of those a stone makes of the first form (Vaporeon for Eevee), 0 for none */
+/* Keep it as it is (a stone not used on it): a run (this one, or one past its Hall of Fame) lacks it, and the fleet holds no
+   more than the one, to lend */
+bool dexKeepOne(FR *fr, int national);
 int dexFamily(FR *fr, int national); /* the first of its evolution family (Charmander for Charizard) */
 void dexForget(FR *fr); /* a new game: plan afresh */
 static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught now, by looking for it */
@@ -121,6 +130,10 @@ int dexWildAt(FR *fr, int map, int how, FRWild *out, int max);
 int dexOpenWild(FR *fr, int species, int *level); /* the best odds of meeting one somewhere open now (0: nowhere), and its
                                                     top level there */
 bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open now */
+/* A one-off battle's Pokémon (the person with that script on that map) no longer there, as seen from `here` (the player's
+   map): fought or caught, or woken (Snorlax: gone whatever comes of it). The plan passes over one that's gone for another of
+   its kind still waiting (Route 16's Snorlax). */
+bool dexStaticGone(FR *fr, int map, uint32_t script, int here);
 const char *dexHowName(int how);     /* "grass", "Old Rod"... */
 const char *dexNeedName(int need);   /* "the Poké Flute"... */
 const char *dexActionName(int action); /* "caught", "catch", "hunt"... */
