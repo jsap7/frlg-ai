@@ -4261,8 +4261,12 @@ static int decide(Bot *b, FR *fr) {
             bool sick = false; /* poisoned: a cure from the bag, or a Center (it faints of it, walking) */
             for (int i = 0; i < s.partyCount; i++) sick |= s.party[i].hp > 0 && poisoned(&s.party[i]);
             hurt |= sick;
-            hurt |= b->mission == BOT_PLAY && s.party[0].hp == 0; /* the one put first (to raise, train or open) fainted: no EXP while it's down (run 1's
-                                           Nidoran♀ led fainted for an hour, Alakazam fighting in its place) */
+            hurt |= b->mission == BOT_PLAY && s.party[0].hp == 0 && !inMansion(fr, here) && !boulderPuzzle(fr, &s); /* the one put first
+                                           (to raise, train or open) fainted: no EXP while it's down (run 1's Nidoran♀ led fainted for an
+                                           hour, Alakazam fighting in its place); not in the Mansion or a boulder puzzle, as the catching
+                                           stage's `down` (there it went to that stage to heal, wasn't sent to heal, hunted, found
+                                           nothing to hunt with the Pokédex left for after the Hall of Fame, and stood: the Mansion's
+                                           saves, "Nowhere to hunt from here" for good) */
             bool quiet = frFrames(fr) < b->quietUntil || boulderPuzzle(fr, &s); /* the side jobs resting after a stall (see it above), or
                                        in a boulder puzzle that leaving sets back (see boulderPuzzle) */
             hurt &= strncmp(label, "PokemonLeague_", 14) != 0; /* no Center in there: the bag before each of them (below), and
@@ -4495,7 +4499,9 @@ static int decide(Bot *b, FR *fr) {
                 b->done = true;
                 snprintf(b->goal, sizeof b->goal, "Out of Poké Balls and money");
                 return press(b, 0, 0, 1, "-");
-            } else if (boulderPuzzle(fr, &s) || oneOff) { /* (healed enough: on with the boulders, not a hunt there; see boulderPuzzle) */
+            } else if (boulderPuzzle(fr, &s) || oneOff || frFrames(fr) < b->huntAfter) { /* (healed enough: on with the boulders, not a
+                                       hunt there, see boulderPuzzle; nor a hunt while hunting rests, as after "Nowhere to hunt from
+                                       here", which came round again every frame when the healing brought it here) */
                 stage = BOT_BEAT_BROCK;
             } else
                 hunt = true, depth = 8, b->wantBalls = false;
