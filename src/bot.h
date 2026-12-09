@@ -227,6 +227,10 @@ typedef struct {
                                    the parent */
     int breedX, breedY;         /* walking for an egg or a hatch: the tile it's walking to, back and forth */
     long breedRest;             /* the job set aside (stuck at it): not till then */
+    int provideFor, provideFrom, provideHow; /* what it makes for the fleet (dexProvide, after the Hall of Fame: a species no run
+                                   holds to lend while a run lacks it), 0 for nothing; from what, and how (DEX_PROVIDE_RAISE...):
+                                   the fleet's claim on it (see shareFleet) */
+    int keptFrom;               /* an evolution it stopped (the fleet's last of a kind a run lacks, see dexKeepOne): that species */
     bool trade;                 /* the fleet has a link-cable trade lined up (fleet.c): to a Pokémon Center's 2F, and wait there */
     char tradeWhat[96];         /* ...what it is, for showing: "Trade KADABRA for run 2's GRAVELER, and back" */
     bool tradeReady;            /* ...there, free to walk: the fleet can plug the cable in */

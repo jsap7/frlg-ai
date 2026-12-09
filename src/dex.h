@@ -59,6 +59,7 @@ typedef struct {
     int count;
     DexSource sources[4096];
     int16_t parent[DEX_SPECIES]; /* what each evolves from (0: nothing) */
+    int16_t levelAt[DEX_SPECIES];/* ...at what level, if it's by leveling up (0: some other way) */
     int16_t egg[DEX_SPECIES];    /* what its eggs hatch as: its family's first */
     bool breeds[DEX_SPECIES];    /* can leave an egg at the Day Care (not in the Undiscovered group: legendaries, babies,
                                     Nidorina and Nidoqueen) */
@@ -114,7 +115,8 @@ int dexChoice(FR *fr, int choice);
 /* After the Hall of Fame: a Kanto first form to hatch at Four Island's Day Care, 0 for none. One the fleet's short of: none
    held to lend (every one evolved: the starters' first forms, Omanyte, Dratini) while some run lacks it (this one, or one a
    loan from this one then fills), or too few for the evolutions of it the fleet still has to make, one each (an Eevee for
-   Vaporeon, another for Flareon: see dexMustMake). From a parent of its family this run holds (party, PC, or the Day Care
+   Vaporeon, another for Flareon: see dexMustMake; and one to raise into each that levels up from it, where no run can spare
+   one of the forms between: a second Bulbasaur for Ivysaur, the first kept for the runs that lack Bulbasaur). From a parent of its family this run holds (party, PC, or the Day Care
    itself) and a Ditto. A loan from a run that holds one beats breeding, and so does catching one this run lacks in the wild
    here (over 10%). parent: the parent's species (national); ditto: this run holds a Ditto (if not, the plan hunts one). */
 int dexBreed(FR *fr, int *parent, bool *ditto);
@@ -122,9 +124,20 @@ int dexBreed(FR *fr, int *parent, bool *ditto);
    its Hall of Fame does. A stone goes on an Eevee for one of these first (Vaporeon, Flareon). */
 bool dexMustMake(FR *fr, int national);
 int dexMakes(FR *fr, int first); /* ...one of those a stone makes of the first form (Vaporeon for Eevee), 0 for none */
-/* Keep it as it is (a stone not used on it): a run (this one, or one past its Hall of Fame) lacks it, and the fleet holds no
-   more than the one, to lend */
+/* Keep it as it is (not evolved: no stone used on it, its evolution stopped, not raised, not lent where trading evolves it): a run
+   (this one, or one past its Hall of Fame) lacks it, and the fleet holds no more than the one, to lend */
 bool dexKeepOne(FR *fr, int national);
+/* After the Hall of Fame, with the fleet's cards known: what this run makes for the fleet now, 0 for none. A Kanto species no run
+   holds to lend while a run lacks it (a Champion, or this one), that this run can make here and now (how): DEX_PROVIDE_RAISE, a
+   form before it this run holds and can spare (`from`: not the one kept for whoever lacks that), raised by leveling up (bot.c's
+   raise); DEX_PROVIDE_CATCH, caught in the wild here (a spare, if its Pokédex has it); DEX_PROVIDE_CATCH_RAISE, the one before
+   (`from`) caught here and raised. The plan wants what's to be caught for it. One at a time, and one run on each (the cards'
+   claims: dexFleetProviding); the run holding the form before, or lacking it and after it already, takes it up first, then one
+   with the fewest jobs of its own; given up after 90 game minutes with nothing to show, and left to the others a while. (Breeding
+   makes the first forms raised: see dexBreed.) */
+enum { DEX_PROVIDE_NONE, DEX_PROVIDE_RAISE, DEX_PROVIDE_CATCH, DEX_PROVIDE_CATCH_RAISE };
+int dexProvide(FR *fr, int *from, int *how);
+void dexFleetProviding(const bool *providing); /* by national number: another run's making it (Bot.provideFor), its claim first */
 int dexFamily(FR *fr, int national); /* the first of its evolution family (Charmander for Charizard) */
 void dexForget(FR *fr); /* a new game: plan afresh */
 static inline bool dexWanted(const DexPlan *p, int national) { /* to be caught now, by looking for it */

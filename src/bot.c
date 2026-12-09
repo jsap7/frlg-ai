@@ -773,14 +773,15 @@ static int battle(Bot *b, FR *fr) {
         FRSpecies sp;
         frSpeciesInfo(fr, foeSpecies, &sp);
         int national = frNational(fr, foeSpecies);
-        bool want = foeSpecies && !frOwned(fr, national) && (frFlag(fr, 0x82C) || dexWanted(dexNow(fr), national)) &&
-                    !catchAside(b, fr, national); /* (before the Hall of Fame, only what the plan wants: the team's; never one
-                                       that's had its tries, see catchTry) */
+        bool post = frFlag(fr, 0x82C), wanted = dexWanted(dexNow(fr), national), had = frOwned(fr, national);
+        bool want = foeSpecies && (!had || (post && wanted)) && (post || wanted) && !catchAside(b, fr, national); /* (before the Hall of
+                                       Fame, only what the plan wants: the team's; after it, one had that's wanted again too: a spare to
+                                       lend, see dexProvide; never one that's had its tries, see catchTry) */
         int choice = !want ? 3 : !bt.fleeing && sp.catchRate <= 76 && bt.eating <= 1 ? 1 : 0;
         static const char *names[4] = {"BALL", "BAIT", "ROCK", "RUN"};
         b->activity = want ? BOT_CATCHING : BOT_BATTLE;
         snprintf(b->goal, sizeof b->goal, want ? "Catch %s: %s" : "Run from %s", foe->name, names[choice]);
-        if (want) because(b, "%s isn't in the Pokédex%s", foe->name, choice == 1 ? ": bait first, it's hard to catch and quick to run" : "");
+        if (want) because(b, "%s %s%s", foe->name, had ? "is wanted again" : "isn't in the Pokédex", choice == 1 ? ": bait first, it's hard to catch and quick to run" : "");
         if (want && bt.phase == FR_CHOOSE_ACTION && bt.actionCursor == choice && !b->throws++) catchTry(b, fr, national, 0.25, true, true); /* (an
                                        encounter tried: progress, see catchTry) */
         if (bt.phase == FR_CHOOSE_ACTION) return pickInGrid(b, bt.actionCursor, choice, names[choice]);
@@ -860,7 +861,7 @@ static int battle(Bot *b, FR *fr) {
         } else if (ready || flees || me->hp * 100 < me->maxHp * hurtAt) {
             b->throwing = true;
             if (shiny) because(b, "It's shiny (1 in 8,192): every ball it takes; it's at %d%% HP", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
-            else because(b, "%s isn't in the Pokédex; it's at %d%% HP", foe->name, foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
+            else because(b, "%s %s; it's at %d%% HP", foe->name, frOwned(fr, national) ? "is wanted again" : "isn't in the Pokédex", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
             if ((bt.once || shiny) && bt.phase == FR_CHOOSE_ACTION && bt.actionCursor == 1) { /* a try at a long catch (see catchTry):
                                        progress if it's weakened */
@@ -2697,7 +2698,11 @@ static bool trainingGround(FR *fr, int map) {
 /* Who to raise for the Pokédex: of the party and the box the PC opens on, the one that evolves (by leveling) into a
    species not yet owned for the least EXP. Haunter from a Gastly beats finding a Haunter. Only if it's worth it where
    the bot is: the EXP it needs should come from RAISE_BATTLES wild battles in the grass at hand (wild: map), at its
-   Pokémon's levels; one that can't fight them (no attack, or far below them) switches out and gets half. */
+   Pokémon's levels; one that can't fight them (no attack, or far below them) switches out and gets half. After the Hall of
+   Fame the fleet's comes first, whatever it costs: one of what this run makes for it by raising (dexProvide: a Nidorina, which no
+   run held, from its Nidoran♀, where nothing raised a Pokédex's evolution another run owned, to wait for a loan no run could
+   make); and never one the fleet keeps as it is (its last of a kind a run lacks, dexKeepOne: an Ivysaur raised for the runs
+   lacking one isn't raised on into a Venusaur). */
 enum { RAISE_BATTLES = 12 };
 static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap, TeamPick *out) { /* keep: a species already being raised:
                                                                                      that one, whatever it costs */
@@ -2713,18 +2718,23 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
     }
     uint32_t best = UINT32_MAX;
     memset(out, 0, sizeof *out);
-    if (perBattle <= 0 && !keep && !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame, grass or not: it goes to some) */
+    bool post = frFlag(fr, 0x82C);
+    if (perBattle <= 0 && !keep && !post) return false; /* (after the Hall of Fame, grass or not: it goes to some) */
+    int from = 0, how = 0, fleet = post ? dexProvide(fr, &from, &how) : 0; /* (the fleet's: raised from `from`) */
+    for (int pass = fleet && how == DEX_PROVIDE_RAISE ? 0 : 1; pass < 2 && !out->found; pass++)
     for (int i = 0; i < s->partyCount + count; i++) {
         bool party = i < s->partyCount;
         const FRStored *st = party ? NULL : &stored[i - s->partyCount];
         int species = party ? s->party[i].speciesId : st->speciesId, level = party ? s->party[i].level : st->level, into; /* (any box:
                                                                                                  the PC turns them) */
         int at = frEvolution(fr, species, &into);
-        if (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep) || (party && eggIn(fr, i)) ||
-            (frNational(fr, into) > 151 && kantoOwned(fr) < 150))
+        if (pass == 0 && (!at || frNational(fr, species) != from || (party && eggIn(fr, i))))
+            continue; /* (the fleet's: one of those it can spare, on its way up to what no run holds) */
+        if (pass == 1 && (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep) ||
+                          (party && eggIn(fr, i)) || (frNational(fr, into) > 151 && kantoOwned(fr) < 150) || (post && dexKeepOne(fr, frNational(fr, species)))))
             continue; /* (not past the cap; nor into what another run has: that comes by trade; nor an egg, that can't fight; nor into a
                          Johto one till the Kanto 150 are done: run 4 raised Sentret, Ledyba, Spinarak and Natu after the Hall of Fame, the story
-                         untouched) */
+                         untouched; nor the fleet's last of a kind a run lacks) */
         FRSpecies sp;
         frSpeciesInfo(fr, species, &sp);
         uint32_t exp = at > level ? frExperience(fr, sp.growth, at) - frExperience(fr, sp.growth, level) : 0;
@@ -2734,7 +2744,7 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         double share = fights && level + 5 >= wildLevel ? 1 : 0.5;
         /* too long a job here and now; after the Hall of Fame it's the main one left, so however long it takes (run 5's Pidgey,
            Lv 3 to 18 for Pidgeotto, was too long by four times the battles, and its Champion sat in a Pokémon Center) */
-        if (exp >= best || (!keep && !frFlag(fr, 0x82C) && exp > RAISE_BATTLES * perBattle * share)) continue;
+        if (exp >= best || (!keep && !post && exp > RAISE_BATTLES * perBattle * share)) continue;
         best = exp;
         *out = (TeamPick){true, party ? i : -1, party ? 0 : st->box, party ? 0 : st->slot, species, level, at, exp, ""};
         memcpy(out->name, party ? s->party[i].species : st->species, sizeof out->name);
@@ -3931,8 +3941,10 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
         if (e->action != DEX_GET || !e->script || e->map < 0 || skipped(b, fr, e->script) ||
             (e->how != DEX_GIFT && e->how != DEX_TRADE && e->how != DEX_FOSSIL && !(e->how == DEX_STATIC && post)) ||
             (e->how == DEX_GIFT && frMoney(fr) < scriptPrice(fr, e->script)) || /* (the Magikarp salesman's: see scriptPrice) */
-            (e->how == DEX_STATIC && !ballsHeld(b, fr) && frMoney(fr) < 1000 && !(n == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")))))
-            continue; /* (a one-off with no balls to throw, nor the money for five: it'd only run, "back with more", and back) */
+            (e->how == DEX_STATIC && !ballsHeld(b, fr) && frMoney(fr) < 1000 && !(n == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")))) ||
+            (e->how == DEX_TRADE && post && dexKeepOne(fr, e->from)))
+            continue; /* (a one-off with no balls to throw, nor the money for five: it'd only run, "back with more", and back; nor a
+                         trade of the fleet's last of a kind a run lacks: kept to lend, see dexKeepOne) */
         /* a trade: what they want in the party; a fossil: in the bag, or with the scientist already (then back for it) */
         bool fought = false;
         for (int k = 0; k < b->goneCount; k++) fought |= b->gone[k] == n;
@@ -4560,9 +4572,26 @@ static int decide(Bot *b, FR *fr) {
         if (b->switchTo >= 0) b->switchTries++;
         return press(b, FR_A, 4, 16, "A");
     }
+    static _Thread_local struct { const Bot *b; int from, slot; bool keep; } evolution; /* (decided as each one starts: the copies
+                                       change as it's done, and the last of two Bulbasaurs, the other evolving, read as one to keep) */
+    if (!s.evolving) evolution.b = NULL;
     if (s.evolving) { /* B would cancel it */
-        snprintf(b->goal, sizeof b->goal, "%s is evolving!", s.party[0].species);
+        int from = 0, into = 0, slot = -1;
+        bool stops = false, evolving = frEvolvingMon(fr, &from, &into, &slot, &stops);
+        char name[13], to[13];
+        frSpeciesName(fr, evolving ? from : s.party[0].speciesId, name), frSpeciesName(fr, into, to);
         b->activity = BOT_EVOLVE;
+        if (evolving && (evolution.b != b || evolution.from != from || evolution.slot != slot))
+            evolution.b = b, evolution.from = from, evolution.slot = slot, evolution.keep = stops && frFlag(fr, 0x82C) && dexKeepOne(fr, frNational(fr, from));
+        if (evolving && evolution.keep) { /* the fleet's last of its kind, and a run lacks it: kept as it is, to lend (B held through the
+                                       scene stops it, as it would every level after: an Ivysaur raised for the runs that lack one,
+                                       fighting on, would have been a Venusaur) */
+            b->keptFrom = frNational(fr, from);
+            snprintf(b->goal, sizeof b->goal, "Keep %s from evolving", name);
+            because(b, "The fleet's last %s, and a run lacks it: kept to lend, not made a %s", name, to);
+            return press(b, FR_B, 30, 2, "B");
+        }
+        snprintf(b->goal, sizeof b->goal, "%s is evolving!", name);
         because(b, "Letting it happen: B would stop it");
         return press(b, FR_A, 4, 16, "A");
     }
@@ -4816,6 +4845,8 @@ static int decide(Bot *b, FR *fr) {
                                 Hideout's lift that was the floor list, its cursor on the floor it was already on, and run 3 picked that
                                 over and over, "Done shopping", through four stalls) */
         b->breedStep = BREED_NONE, b->breedStore = false; /* (breedJob says, below) */
+        b->provideFor = frFlag(fr, 0x82C) && b->mission == BOT_PLAY ? dexProvide(fr, &b->provideFrom, &b->provideHow) : 0; /* (what it
+                                       makes for the fleet: its claim on the cards, see shareFleet; the raise and the plan's wants do it) */
         /* A story step done, wherever it comes in the story and whatever this plan's stage: what was shut may be open now, so the
            ways given up on, what was set aside and the scenes counted get another look, as when the steps done from the first move
            on (below). Three Island's bikers stand in the way to Bond Bridge till they're beaten, and the way, given up on while
@@ -5027,7 +5058,13 @@ static int decide(Bot *b, FR *fr) {
                 int evolved;
                 frEvolution(fr, r->species, &evolved);
                 frSpeciesName(fr, evolved, raiseInto);
-                because(b, "%s becomes %s at Lv %d, and the Pokédex lacks it: quicker than finding one", r->name, raiseInto, r->need);
+                char target[13];
+                frSpeciesName(fr, b->provideFor, target);
+                if (b->provideFor && b->provideHow == DEX_PROVIDE_RAISE && frNational(fr, r->species) == b->provideFrom && frNational(fr, evolved) == b->provideFor)
+                    because(b, "%s becomes %s at Lv %d: no run has one to lend, and a run lacks it", r->name, raiseInto, r->need);
+                else if (b->provideFor && b->provideHow == DEX_PROVIDE_RAISE && frNational(fr, r->species) == b->provideFrom)
+                    because(b, "%s becomes %s at Lv %d, on its way to %s: no run has one to lend", r->name, raiseInto, r->need, target);
+                else because(b, "%s becomes %s at Lv %d, and the Pokédex lacks it: quicker than finding one", r->name, raiseInto, r->need);
                 if (r->partySlot == 0) {
                     hunt = train = true, depth = 4;
                     b->trainTo = r->need;

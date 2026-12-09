@@ -106,7 +106,11 @@ Things to know:
     (Bulbasaur, Squirtle, Charmander) and `LG=1` makes it LeafGreen. `play new` boots a new game instead (`SEED=n`).
     `SLOT=n` plays it as the fleet's run n (1-6) where a game lets a run take only one of two, which the fleet splits by
     run: Mt. Moon's fossil and the Dojo's ball (runs 1, 3, 5 the Helix Fossil and Hitmonlee; 2, 4, 6 the Dome and
-    Hitmonchan). It's the run of that game and starter by default.
+    Hitmonchan). It's the run of that game and starter by default. `CARDS=folder` plays it knowing what the fleet's other
+    runs would tell it, from copies of their saves in that folder (`run-NN.state` and `.txt`, as `states/fleet/` has them):
+    what they own, hold to lend and lack. `PROVIDE` lines say what it makes for the fleet (a species no run holds while a
+    Champion lacks it), `KEPT` an evolution it stopped (the fleet's last of a kind that a run lacks).
+  - `tools/bin/cards folder`: what those cards say: each species a Champion lacks, and who holds one to lend.
   - `tools/bin/statsdump states/fleet/stats [id...]`: prints the game records. With ids, every detail.
   - `tools/bin/exam`: replays fights against each gym leader, rival and the League, for a win rate. It builds them
     from a late-game save of your own (8 badges, Silph Co done) at `states/exams/base-fr.state`; see the top of

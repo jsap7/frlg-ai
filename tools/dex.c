@@ -1,6 +1,7 @@
 // dex [state]: the Pokédex table (LG=1 for LeafGreen's): every source of each Kanto species and what opens it; with a
-// state, the plan for it as that game stands (TABLE=1 prints the table too)
-#include "dex.h"
+// state, the plan for it as that game stands (TABLE=1 prints the table too). CARDS=folder SLOT=n: as the fleet's run n (1-6),
+// knowing what the other runs' saves there (run-NN.state) would put on their cards
+#include "fleet.h"
 #include "world.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,8 +36,12 @@ int main(int argc, char **argv) {
         printf("the other game's table: %s\n", o ? o->game : "not found");
     }
     if (argc < 2) return 0;
+    if (getenv("SLOT")) dexSlot(atoi(getenv("SLOT")) - 1);
+    if (getenv("CARDS")) printf("cards: %d runs\n", fleetShareFrom(fr, getenv("CARDS"), getenv("SLOT") ? atoi(getenv("SLOT")) - 1 : 0));
     DexPlan p;
     dexPlan(fr, NULL, &p);
+    int from, how, made = dexProvide(fr, &from, &how); /* (what it makes for the fleet: FR_DEBUG_PROVIDE=1 lists what it could) */
+    if (getenv("CARDS")) printf("provide #%03d (how %d, from #%03d)\n", made, how, from);
     for (int a = 0; a < DEX_ACTIONS; a++) printf("%s %d%s", dexActionName(a), p.counts[a], a + 1 < DEX_ACTIONS ? ", " : "\n");
     for (int s = 1; s <= DEX_KANTO; s++) {
         char name[13];

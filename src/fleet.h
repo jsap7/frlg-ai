@@ -91,6 +91,12 @@ int fleetArchive(Fleet *f, StatsSummary **out);
 bool fleetRecords(Fleet *f, StatsFleet *out);
 /* The feed is kept beside the saves (feed.bin), each slot's RunStats in run-NN.stats and every game's record in
    stats/game-NNNN.bin, so they outlast a restart. */
+/* How many of each Kanto species a game holds to lend, as its card counts them: the party's (not eggs) and, after the Hall of
+   Fame, the PC's and the Day Care's two. */
+void fleetCopies(FR *fr, uint8_t copies[DEX_KANTO + 1]);
+/* For tests: what the fleet's cards would tell this game (dexFleet, dexFleetHeld) as run `self` (0 for run 1), from a folder of
+   the fleet's saves (run-NN.state, with its run-NN.txt), this game as it stands in fr in place of its own. How many were read. */
+int fleetShareFrom(FR *fr, const char *folder, int self);
 /* Trades: two free runs near a Cable Club trade by link cable, for a party member that trading evolves (Kadabra,
    Machoke, Graveler, Haunter) or what a Pokédex plan says to get by trade (another game's own, the other starters): each
    lends a Pokémon from its party and gets it back, evolved if trading evolves it, and each Pokédex gets the other's. One

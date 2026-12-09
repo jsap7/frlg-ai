@@ -4,8 +4,9 @@
 // one to lend; the other runs hold one of everything else, but NOHELD=133's), so this one breeds for it too; FLEET=all: the fleet's Pokédex
 // has everything (loans after the Hall of Fame), FLEET="1 4 7": those (as play's). UNOWN=4: as if this game's Pokédex lacked
 // those. HATCH=n: an egg received has n cycles left (a test's shortcut; 0 hatches at the next 256 steps). STOP=hatched: stop
-// once one's hatched and the parent's back. SAVEAT=n SAVETO=file: a save then too.
-#include "bot.h"
+// once one's hatched and the parent's back. SAVEAT=n SAVETO=file: a save then too. CARDS=folder SLOT=n: what the fleet's
+// cards would say, from the other runs' saves there (as play's), in place of LACK and FLEET.
+#include "fleet.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +49,9 @@ int main(int argc, char **argv) {
         if (n >= 0 && n < 386) frWrite(fr, sb2 + 0x28 + n / 8, frRead(fr, sb2 + 0x28 + n / 8, 1) & ~(1 << n % 8), 1);
         while (*p == ',') p++;
     }
+    if (getenv("CARDS")) /* CARDS=states/live SLOT=n: the fleet's cards from the other runs' saves there, as play's */
+        printf("cards: %d runs\n", fleetShareFrom(fr, getenv("CARDS"), getenv("SLOT") ? atoi(getenv("SLOT")) - 1 : (getenv("LG") ? 3 : 0) + b.starter));
+    if (getenv("SLOT")) dexSlot(atoi(getenv("SLOT")) - 1);
     int hatch = getenv("HATCH") ? atoi(getenv("HATCH")) : -1;
     bool stopHatched = getenv("STOP") && !strcmp(getenv("STOP"), "hatched");
     int start = 0;

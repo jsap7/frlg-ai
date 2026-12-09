@@ -1253,6 +1253,21 @@ int frEvolution(FR *fr, int species, int *into) {
     return 0;
 }
 
+/* Task_EvolutionScene's data: [1] the species before, [2] after, [3] bit 0 B can stop it, [10] the party slot. */
+bool frEvolvingMon(FR *fr, int *species, int *into, int *slot, bool *canStop) {
+    static _Thread_local FR *at;
+    static _Thread_local uint32_t task;
+    if (at != fr) at = fr, task = frSym(fr, "Task_EvolutionScene");
+    int i = task ? findTask(fr, task) : -1;
+    if (i < 0) return false;
+    uint32_t data = fr->tasks + 0x28 * i + 8;
+    if (species) *species = (int16_t)frRead(fr, data + 2, 2);
+    if (into) *into = (int16_t)frRead(fr, data + 4, 2);
+    if (canStop) *canStop = frRead(fr, data + 6, 2) & 1;
+    if (slot) *slot = (int16_t)frRead(fr, data + 20, 2);
+    return true;
+}
+
 uint32_t frExperience(FR *fr, int growth, int level) { /* gExperienceTables[growth][level] */
     return fr->experience && growth >= 0 && growth < 6 && level >= 0 && level <= 100 ? frRead(fr, fr->experience + 4 * (101 * growth + level), 4) : 0;
 }

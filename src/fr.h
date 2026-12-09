@@ -213,6 +213,9 @@ typedef struct { int effect, power, type, accuracy, pp; char name[13]; int prior
 bool frMoveInfo(FR *fr, int move, FRMove *out);
 int frLearnset(FR *fr, int species, int moves[], int levels[], int max); /* what leveling up teaches it, in order */
 int frEvolution(FR *fr, int species, int *into);   /* the level it evolves at by leveling up (into what), 0 if it doesn't */
+/* The evolution scene playing (Task_EvolutionScene): the species evolving and what it becomes (the game's ids), its party slot,
+   and whether B can stop it (a level's can); false with none */
+bool frEvolvingMon(FR *fr, int *species, int *into, int *slot, bool *canStop);
 uint32_t frExperience(FR *fr, int growth, int level); /* the total EXP a Pokémon of that growth rate has at that level */
 
 /* The PC's 14 boxes of 30. */

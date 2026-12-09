@@ -44,12 +44,15 @@ typedef struct {
     } party[6];
     int breeding;               /* what its bot's breeding at the Day Care (Bot.breedFor), 0 for nothing; committed: under way (a */
     bool committed;             /*   parent left there, or an egg in hand), not just picked */
+    int providing;              /* what it makes for the fleet (Bot.provideFor: raised or caught, none held to lend), 0 for nothing; */
+    double provideAt;           /*   since when (the earlier claim on one goes on) */
     bool champion;              /* past its Hall of Fame: what it lacks is wanted now (by trade), and bred if no run has one; before
                                    it, it trades only for what it gains itself (see match) */
     bool owned[DEX_KANTO + 1];
     bool wants[DEX_KANTO + 1];  /* ...and what its Pokédex plan says to get by trading, now */
     int storedCount;            /* after the Hall of Fame: one of each Kanto species in its PC and not its party, to lend */
-    struct { int species, id, box, slot, level; } stored[160]; /* (national; the game's id, and where) */
+    struct { int species, id, box, slot, level, into; } stored[160]; /* (national; the game's id, and where; what trading evolves
+                                                                         it into, held item or not) */
     uint8_t copies[DEX_KANTO + 1]; /* how many of each it holds to lend (the party's, not eggs; after the Hall of Fame the PC's too):
                                       an Eevee for each Eeveelution still to make (see dexBreed) */
 } Card;
@@ -66,6 +69,7 @@ typedef struct {
     double endedAt, savedAt;
     long lastFrontier;
     int stuckSeen; /* the bot's stuck count last reported */
+    int keptSeen;  /* ...and the species whose evolution it last stopped (Bot.keptFrom) */
     int stuckMap, stuckStreak; /* ...where the last ones were, and how many there in a row (see play: a reboot) */
     long stuckFirst;
     RunStats stats;
@@ -437,13 +441,16 @@ static void publish(Fleet *f, Run *r, int index) {
    own as they are, not as its card last had them: a hatchling would count once there and once again), what they lack, and
    what they're breeding (dexFleetHeld): a species every holder had evolved (the starters' first forms) showed as the fleet's,
    came "by trade", and never did. Another run's breeding counts if it's under way and this run's isn't, or else if it's the
-   earlier run (two picking the same at once: one goes on). */
+   earlier run (two picking the same at once: one goes on). And what they're making for the fleet (dexFleetProviding): another
+   run's claim counts if it came first, or at the same moment from an earlier run. */
 static void shareFleet(Fleet *f, Run *r, int index) {
-    bool owned[387] = {0}, breeding[DEX_SPECIES] = {0};
+    bool owned[387] = {0}, breeding[DEX_SPECIES] = {0}, providing[DEX_SPECIES] = {0};
     uint8_t lack[DEX_SPECIES] = {0}, held[DEX_SPECIES] = {0}; /* (lack: 1, a run of this game lacks it, 2: one of the other; held: how
                                                                   many the other runs hold between them) */
     pthread_mutex_lock(&f->lock);
     bool mine = f->runs[index].card.committed, known = true; /* known: every run's card made (till then, what's held isn't) */
+    int claim = f->runs[index].card.providing; /* (two on one: the earlier claim goes on, or the earlier run) */
+    double claimAt = f->runs[index].card.provideAt;
     for (int j = 0; j < f->count; j++) {
         for (int n = 1; n < 387; n++) owned[n] |= f->runs[j].view.owned[n];
         const Card *c = &f->runs[j].card;
@@ -453,10 +460,14 @@ static void shareFleet(Fleet *f, Run *r, int index) {
                                        waits for the League as before) */
             if (!c->owned[n]) lack[n] |= f->runs[j].game == r->game ? 1 : 2;
         if (j != index && c->breeding > 0 && c->breeding < DEX_SPECIES && (c->committed != mine ? c->committed : j < index)) breeding[c->breeding] = true;
+        if (j != index && c->providing > 0 && c->providing < DEX_SPECIES &&
+            (c->providing != claim || c->provideAt < claimAt || (c->provideAt == claimAt && j < index)))
+            providing[c->providing] = true;
     }
     pthread_mutex_unlock(&f->lock);
     dexFleet(owned);
     dexFleetHeld(known ? held : NULL, known ? lack : NULL, known ? breeding : NULL);
+    dexFleetProviding(known ? providing : NULL);
 }
 
 static void play(Fleet *f, Run *r, int index, int frames) {
@@ -470,6 +481,11 @@ static void play(Fleet *f, Run *r, int index, int frames) {
         bool was = r->bot.inBattle;
         frRun(r->fr, botStep(&r->bot, r->fr), 1), statsFrame(&r->rec, r->fr, &r->bot);
         if (r->bot.inBattle && !was) free(r->battleSave), r->battleSave = frStateBytes(r->fr, &r->battleSize);
+    }
+    if (r->bot.keptFrom != r->keptSeen) { /* an evolution stopped: the fleet's last of a kind a run lacks, kept to lend */
+        char name[13] = "";
+        r->keptSeen = r->bot.keptFrom;
+        if (r->keptSeen > 0) frSpeciesName(r->fr, r->keptSeen, name), printf("Run %d kept %s from evolving: the fleet's last, and a run lacks it\n", index + 1, name);
     }
     if (r->bot.stuck != r->stuckSeen) { /* stuck (it repairs itself): say where, and keep a save to replay it from */
         r->stuckSeen = r->bot.stuck;
@@ -558,6 +574,65 @@ static bool endsWith(const char *s, const char *suffix) {
     return n >= k && !strcmp(s + n - k, suffix);
 }
 
+void fleetCopies(FR *fr, uint8_t copies[DEX_KANTO + 1]) {
+    memset(copies, 0, DEX_KANTO + 1);
+    FRMonData d;
+    for (int i = 0; i < 6; i++) { /* (one read mid-change isn't the end of the party) */
+        int nat = frPartyData(fr, i, &d) && !d.egg ? frNational(fr, d.speciesId) : 0;
+        if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
+    }
+    if (!frFlag(fr, 0x82C)) return; /* (the PC's are lent once taken out, after the Hall of Fame: see match) */
+    static _Thread_local FRStored st[420];
+    for (int i = 0, n = frStored(fr, st, 420); i < n; i++) {
+        int nat = frNational(fr, st[i].speciesId);
+        if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
+    }
+    FRDaycare dc; /* (the Day Care's two: a parent away for a hatch is still held, as dex.c's ownCopies counts it) */
+    if (frDaycare(fr, &dc))
+        for (int k = 0; k < 2; k++) {
+            int nat = dc.species[k] ? frNational(fr, dc.species[k]) : 0;
+            if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
+        }
+}
+
+int fleetShareFrom(FR *fr, const char *folder, int self) {
+    static const char *roms[2] = {"1636 - Pokemon Fire Red (U)(Squirrels).gba", "Pokemon - Leaf Green Version (U) (V1.1).gba"};
+    static bool owned[DEX_SPECIES];
+    static uint8_t held[DEX_SPECIES], lack[DEX_SPECIES];
+    memset(owned, 0, sizeof owned), memset(held, 0, sizeof held), memset(lack, 0, sizeof lack);
+    int game = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24), runs = 0;
+    for (int j = 0; j < FLEET_MAX; j++) {
+        char path[600];
+        int attempt, starter, theirs = 0;
+        unsigned seed;
+        snprintf(path, sizeof path, "%s/run-%02d.txt", folder, j + 1);
+        FILE *file = fopen(path, "r");
+        bool ok = file && fscanf(file, "%d %d %u %d", &attempt, &starter, &seed, &theirs) >= 4;
+        if (file) fclose(file);
+        if (!ok && j != self) continue;
+        FR *them = j == self ? fr : frOpen(roms[theirs & 1], GAMES[theirs & 1].symbols);
+        snprintf(path, sizeof path, "%s/run-%02d.state", folder, j + 1);
+        if (!them || (j != self && !frLoadState(them, path))) {
+            if (them && them != fr) frClose(them);
+            continue;
+        }
+        if (j == self) theirs = game;
+        uint8_t copies[DEX_KANTO + 1];
+        fleetCopies(them, copies);
+        bool champion = frFlag(them, 0x82C);
+        for (int n = 1; n < DEX_SPECIES; n++) owned[n] |= frOwned(them, n);
+        for (int n = 1; n <= DEX_KANTO; n++) {
+            if (j != self) held[n] = held[n] + copies[n] > 255 ? 255 : held[n] + copies[n];
+            if (champion && !frOwned(them, n)) lack[n] |= theirs == game ? 1 : 2;
+        }
+        runs++;
+        if (them != fr) frClose(them);
+    }
+    dexFleet(owned);
+    dexFleetHeld(held, lack, NULL);
+    return runs;
+}
+
 /* A run's card, from its own game, every 5 game seconds. */
 static void card(Fleet *f, Run *r) {
     static _Thread_local Card c;
@@ -588,7 +663,6 @@ static void card(Fleet *f, Run *r) {
         c.party[i].species = frNational(fr, d.speciesId), c.party[i].personality = d.personality;
         c.party[i].fit = !d.egg && standing - (s.party[i].hp > 0) > 0;
         c.party[i].egg = d.egg;
-        if (!d.egg && c.party[i].species > 0 && c.party[i].species <= DEX_KANTO && c.copies[c.party[i].species] < 255) c.copies[c.party[i].species]++;
         for (int k = 0; k < table->count && d.item != everstone; k++) /* a trade evolution (method 5: no item needed) */
             if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species)
                 c.party[i].into = table->sources[k].species;
@@ -599,19 +673,27 @@ static void card(Fleet *f, Run *r) {
         for (int i = 0; i < c.count; i++) listed[c.party[i].species > 0 && c.party[i].species <= DEX_KANTO ? c.party[i].species : 0] = true;
         for (int i = 0, n = frStored(fr, st, 420); i < n && c.storedCount < 160; i++) {
             int nat = frNational(fr, st[i].speciesId);
-            if (nat > 0 && nat <= DEX_KANTO && c.copies[nat] < 255) c.copies[nat]++;
             if (nat <= 0 || nat > DEX_KANTO || listed[nat]) continue;
             listed[nat] = true;
-            c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level};
+            int into = 0;
+            for (int k = 0; k < table->count && !into; k++)
+                if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat) into = table->sources[k].species;
+            c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level, into};
         }
     }
-    FRDaycare dc; /* (the Day Care's two: a parent away for a hatch is still held, as dex.c's ownCopies counts it) */
-    if (frFlag(fr, 0x82C) && frDaycare(fr, &dc))
-        for (int k = 0; k < 2; k++) {
-            int nat = dc.species[k] ? frNational(fr, dc.species[k]) : 0;
-            if (nat > 0 && nat <= DEX_KANTO && c.copies[nat] < 255) c.copies[nat]++;
-        }
+    fleetCopies(fr, c.copies);
     c.breeding = r->bot.breedFor, c.committed = r->bot.breedActive, c.champion = frFlag(fr, 0x82C);
+    c.providing = r->bot.provideFor > 0 && r->bot.provideFor <= DEX_KANTO ? r->bot.provideFor : 0;
+    c.provideAt = c.providing && c.providing == r->card.providing ? r->card.provideAt : now(); /* (its own card: only this thread
+                                                                                                  writes it) */
+    if (c.providing != r->card.providing) { /* (the log: who's making what for the fleet, as it changes) */
+        char name[13] = "", from[13] = "";
+        if (c.providing) frSpeciesName(fr, c.providing, name);
+        if (r->bot.provideFrom) frSpeciesName(fr, r->bot.provideFrom, from);
+        if (c.providing) printf("Run %d makes %s for the fleet: %s%s\n", r->index + 1, name, r->bot.provideHow == DEX_PROVIDE_CATCH ? "caught" : "raised from ",
+                                r->bot.provideHow == DEX_PROVIDE_CATCH ? "" : from);
+        else printf("Run %d makes nothing for the fleet now\n", r->index + 1);
+    }
     const DexPlan *plan = &r->bot.dex; /* (the bot keeps it current) */
     for (int n = 1; n <= DEX_KANTO; n++) {
         const DexEntry *e = &plan->e[n];
@@ -641,6 +723,21 @@ static int worth(const Card *c, const int species[3], int *wanted) {
     return n;
 }
 
+/* Lent where trading evolves it (it comes back as what it becomes), the fleet's last of a kind that a Champion still lacks is
+   spent: not unless the one it goes to lacks it (it's for them, and the fleet makes another for the rest, see dexProvide). Before
+   its Hall of Fame a run keeps nothing back. (Under the lock.) */
+static bool spent(Fleet *f, int lender, int species, int to) {
+    if (species <= 0 || species > DEX_KANTO || !f->runs[lender].card.champion || !f->runs[to].card.owned[species]) return false;
+    int held = 0;
+    bool lacked = false;
+    for (int j = 0; j < f->count; j++) {
+        const Card *c = &f->runs[j].card;
+        held += c->copies[species];
+        lacked |= j != to && c->count && c->champion && !c->owned[species];
+    }
+    return held <= 1 && lacked;
+}
+
 /* Each time a card's renewed, with none on: the best trade there is between two open runs, both near a Cable Club.
    Each lends one of its party and gets it back (so nothing's lost, nothing disobeys, no team's broken up). What it's
    worth: a party member that comes back evolved (Kadabra, Machoke, Graveler, Haunter), 5 each, always worth a trip; the
@@ -660,6 +757,8 @@ static void match(Fleet *f) {
                 for (int b = 0; b < y->count; b++) {
                     bool past = x->party[a].species > DEX_KANTO || y->party[b].species > DEX_KANTO;
                     if (!x->party[a].fit || !y->party[b].fit || (past && !(x->national && y->national))) continue;
+                    if ((x->party[a].into && spent(f, i, x->party[a].species, j)) || (y->party[b].into && spent(f, j, y->party[b].species, i)))
+                        continue; /* (the fleet's last of a kind a Champion lacks, evolved by the trade: see spent) */
                     /* x gets y's (and what it evolves into, at x) and its own back evolved; so does y */
                     int wantX = 0, wantY = 0, forX[3] = {y->party[b].species, y->party[b].into, x->party[a].into},
                         forY[3] = {x->party[a].species, x->party[a].into, y->party[b].into};
@@ -681,9 +780,9 @@ static void match(Fleet *f) {
             if (i == j || !x->open || !y->open || !x->near || !y->near || !x->rested || !y->rested) continue;
             for (int k = 0; k < x->storedCount; k++) {
                 int s = x->stored[k].species;
-                if (y->owned[s] || !y->wants[s]) continue;
+                if (y->owned[s] || !y->wants[s] || (x->stored[k].into && spent(f, i, s, j))) continue;
                 for (int b = 0; b < y->count; b++) {
-                    if (!y->party[b].fit || y->party[b].species > DEX_KANTO) continue;
+                    if (!y->party[b].fit || y->party[b].species > DEX_KANTO || (y->party[b].into && spent(f, j, y->party[b].species, i))) continue;
                     int wanted = 0, forY[3] = {s, 0, 0}, forX[3] = {y->party[b].species, y->party[b].into, 0};
                     int score = worth(y, forY, &wanted) + worth(x, forX, &wanted);
                     if (wanted && score > best) {

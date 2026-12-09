@@ -248,7 +248,7 @@ static void build(FR *fr, DexTable *t) {
                                                                                                                  item: where it's had */
             if (method == 5) need |= N(POKEDEX); /* by trading it: another run, any time (the Cable Club wants a Pokédex) */
             if (method == 6) need |= N(CHAMPION); /* ...holding an item: what it becomes is past Mew, for the National Pokédex */
-            t->parent[into] = from;
+            t->parent[into] = from, t->levelAt[into] = method == 4 || (method >= 8 && method <= 14) ? param : 0;
             put(t, (DexSource){DEX_EVOLVE, method, 0, 0, method == 4 || method >= 8 ? param : 0, 0, into, from, param, -1, need});
         }
     }
@@ -650,6 +650,13 @@ static _Thread_local bool fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
 static _Thread_local uint8_t fleetHeld[DEX_SPECIES], fleetLack[DEX_SPECIES]; /* (held: how many the other runs hold between them) */
 static _Thread_local bool fleetKnown; /* ...told at all (a fleet's run, not a test's game on its own) */
 static _Thread_local bool asideNow[DEX_SPECIES]; /* dexAside's */
+static _Thread_local bool fleetProviding[DEX_SPECIES]; /* dexFleetProviding's: another run's making it (its claim came first) */
+/* What this run makes for the fleet (dexProvide), as the last plan had it: since when, and when it last got anywhere (key: the
+   levels and copies of what it's made from, and of it) */
+static _Thread_local struct { FR *fr; int species, from, how; long since, moved, valid; uint32_t key; } provide; /* (valid: when it
+                                       last read as one it could make: one misread, a party member mid-change, doesn't end it) */
+static _Thread_local long provideSeen[DEX_SPECIES], provideRest[DEX_SPECIES]; /* (frames: since when each has been one this run
+                                       could make, and till when one given up on is left to the others) */
 
 /* An egg its parent leaves: its family's first (Nidoran♀'s can be either Nidoran). */
 static bool eggOf(const DexTable *t, int parent, int egg) {
@@ -668,8 +675,8 @@ static bool commonThere(FR *fr, int species) {
 static void ownCopies(FR *fr, int own[DEX_SPECIES]) {
     memset(own, 0, sizeof(int) * DEX_SPECIES);
     FRMonData d;
-    for (int i = 0; i < 6 && frPartyData(fr, i, &d); i++) {
-        int s = d.egg ? 0 : frNational(fr, d.speciesId);
+    for (int i = 0; i < 6; i++) { /* (one read mid-change isn't the end of the party) */
+        int s = frPartyData(fr, i, &d) && !d.egg ? frNational(fr, d.speciesId) : 0;
         if (s > 0 && s < DEX_SPECIES) own[s]++;
     }
     static _Thread_local FRStored pc[420];
@@ -696,8 +703,8 @@ static bool mustMake(FR *fr, int s, const int *own) { return !copies(s, own) && 
 
 /* The copies of `node` its evolutions by a stone still need, past those held of each: one for each the fleet has to make, as a
    copy becomes only the one it's evolved into (each of Eevee's three takes an Eevee of its own). By a stone only: the stone job
-   makes those for the fleet, where one raised to a level is raised only for the run's own Pokédex (a middle form no run holds,
-   Dragonair, waits for that as before). Kanto's only: Espeon and Umbreon need a clock FireRed hasn't got. */
+   makes those for the fleet; one raised to a level is levelMakes's (raised by dexProvide's run). Kanto's only: Espeon and Umbreon
+   need a clock FireRed hasn't got. */
 static int copiesFor(FR *fr, const DexTable *t, int node, const int *own, int depth) {
     int n = 0;
     for (int i = 0; i < t->count && depth < 4; i++) {
@@ -705,6 +712,37 @@ static int copiesFor(FR *fr, const DexTable *t, int node, const int *own, int de
         if (e->how != DEX_EVOLVE || e->method != 7 || e->from != node || e->species == node || e->species > DEX_KANTO) continue;
         int more = copiesFor(fr, t, e->species, own, depth + 1) - copies(e->species, own);
         n += mustMake(fr, e->species, own) ? (more > 1 ? more : 1) : (more > 0 ? more : 0);
+    }
+    return n;
+}
+
+/* The level `from` evolves into `into` at by leveling up (one step), 0 if it doesn't that way. */
+static int levelFrom(const DexTable *t, int from, int into) {
+    return from > 0 && into > 0 && into < DEX_SPECIES && t->parent[into] == from ? t->levelAt[into] : 0;
+}
+
+/* `lower` becomes `into` by leveling up alone, a step or two (Bulbasaur to Venusaur) */
+static bool levelChain(const DexTable *t, int lower, int into) {
+    for (int c = into, d = 0; c > 0 && d < 4; c = t->parent[c], d++) {
+        if (!t->parent[c] || !levelFrom(t, t->parent[c], c)) return false;
+        if (t->parent[c] == lower) return true;
+    }
+    return false;
+}
+
+/* One to spare of a kind: more than the one kept for a run that lacks it (see dexKeepOne), here and in the other runs */
+static bool spareOf(FR *fr, int s, const int *own) { return copies(s, own) > (fleetLack[s] || !frOwned(fr, s) ? 1 : 0); }
+
+/* The copies of `first` that raising would make into what the fleet has to make by leveling up (Ivysaur from a Bulbasaur), one
+   each, where no run holds one of the forms in between that it could spare (raised, see dexProvide), nor is it or the one
+   before it caught as easily here (over 10%). With the cards known, after the Hall of Fame. */
+static int levelMakes(FR *fr, const DexTable *t, int first, const int *own) {
+    int n = 0;
+    for (int c = 1; fleetKnown && c < DEX_KANTO; c++) {
+        if (c == first || t->egg[c] != first || !levelChain(t, first, c) || !mustMake(fr, c, own) || fleetProviding[c]) continue;
+        bool spare = false;
+        for (int q = t->parent[c], d = 0; q > 0 && !spare && d < 4; q = q == first ? 0 : t->parent[q], d++) spare = spareOf(fr, q, own);
+        if (!spare && dexOpenWild(fr, c, NULL) <= 10 && dexOpenWild(fr, t->parent[c], NULL) <= 10) n++;
     }
     return n;
 }
@@ -749,10 +787,11 @@ int dexBreed(FR *fr, int *parent, bool *ditto) {
     for (int e = 1; e <= DEX_KANTO; e++) {
         if (t->egg[e] != e || !t->breeds[e] || fleetBreeding[e]) continue;
         bool self = !frOwned(fr, e), lacked = self || fleetLack[e], mine = self;
-        int have = copies(e, own), branches = copiesFor(fr, t, e, own, 0);
-        if ((branches > lacked ? branches : lacked) <= have) continue; /* (the larger need, not both: a loan to the one lacking it
-                                       comes back) */
-        for (int c = 1; c <= DEX_KANTO && branches && !mine; c++) mine = c != e && t->egg[c] == e && !frOwned(fr, c) && mustMake(fr, c, own);
+        int have = copies(e, own), branches = copiesFor(fr, t, e, own, 0), raised = levelMakes(fr, t, e, own);
+        if ((branches > lacked ? branches : lacked) + raised <= have) continue; /* (the larger of those two needs, not both: a loan
+                                       to the one lacking it comes back; and one more for each to raise, which doesn't: Bulbasaur,
+                                       lacked by three runs, and Ivysaur, which no run held, with every run's Bulbasaur a Venusaur) */
+        for (int c = 1; c <= DEX_KANTO && (branches || raised) && !mine; c++) mine = c != e && t->egg[c] == e && !frOwned(fr, c) && mustMake(fr, c, own);
         int best = 0;
         for (int p = 1; p < DEX_SPECIES; p++)
             if (eggOf(t, p, e) && where[p] > where[best]) best = p;
@@ -794,6 +833,113 @@ bool dexKeepOne(FR *fr, int national) {
     if (national <= 0 || national >= DEX_SPECIES) return false;
     ownCopies(fr, own);
     return (fleetLack[national] || !frOwned(fr, national)) && copies(national, own) <= 1;
+}
+
+/* ---- What the fleet has to make ---- */
+
+/* A kind's copies held here and their levels, as one number (a job's progress: one caught, raised a level) */
+static uint32_t heldKey(FR *fr, int national) {
+    FRState st;
+    frState(fr, &st);
+    uint32_t key = 0;
+    for (int i = 0; national > 0 && i < st.partyCount; i++)
+        if (frNational(fr, st.party[i].speciesId) == national) key += 1000 + st.party[i].level;
+    static _Thread_local FRStored pc[420];
+    for (int i = 0, n = national > 0 ? frStored(fr, pc, 420) : 0; i < n; i++)
+        if (frNational(fr, pc[i].speciesId) == national) key += 1000 + pc[i].level;
+    return key;
+}
+
+/* What this run makes for the fleet now (dexProvide), and what its plan then wants caught for it. Of the Kanto species no run
+   holds to lend while a run lacks it (one past its Hall of Fame, or this one: mustMake), one it can make here and now: by raising
+   one it holds and can spare of a form before it (by leveling up: its Bulbasaur, with another kept for whoever lacks one), by
+   catching it in the wild here (a spare, if the Pokédex has it already: Gloom on FireRed's routes for the LeafGreen runs), or by
+   catching the one before and raising that. Not one another run's on (its claim came first, on the cards), nor one this run gave
+   up on lately. Who takes it up: a run that lacks it and wants it already (it's caught anyway), or holds the form before, at
+   once; any other after a minute or three, and two more for each job of its own (a Champion with nothing left to do before a
+   busy one). It stays the job till it's made, claimed first elsewhere, or 90 game minutes go by with nothing to show (no catch,
+   no level): then it's left to the others four hours. One at a time, after the Hall of Fame, with the cards known. */
+static void provision(FR *fr, const Weigh *x, const Now *now, DexPlan *out) {
+    const DexTable *t = x->t;
+    long f = frFrames(fr);
+    if (provide.fr != fr || f < provide.since) /* (a save loaded, or a new game: the clocks start over) */
+        memset(&provide, 0, sizeof provide), memset(provideSeen, 0, sizeof provideSeen), memset(provideRest, 0, sizeof provideRest), provide.fr = fr;
+    int own[DEX_SPECIES], busy = 0, pick = 0, pickHow = 0, pickFrom = 0, pickRank = 99;
+    ownCopies(fr, own);
+    for (int s = 1; s <= DEX_KANTO; s++) {
+        const DexEntry *e = &out->e[s];
+        busy += dexWanted(out, s) || (e->action == DEX_GET && e->how != DEX_RUN && e->how != DEX_VERSION);
+    }
+    busy = busy > 10 ? 10 : busy;
+    for (int s = 1; s < DEX_KANTO && fleetKnown && frFlag(fr, 0x82C); s++) { /* (not Mew) */
+        if (!mustMake(fr, s, own) || fleetProviding[s] || f < provideRest[s]) {
+            provideSeen[s] = 0;
+            continue;
+        }
+        bool self = !now->owned[s];
+        int how = 0, from = 0, rank = 0, parent = levelFrom(t, t->parent[s], s) ? t->parent[s] : 0;
+        for (int q = t->parent[s], d = 0; q > 0 && !from && d < 4; q = t->parent[q], d++) /* the nearest held to spare */
+            if (own[q] && levelChain(t, q, s) && spareOf(fr, q, own)) from = q;
+        int wild = !asideNow[s] && x->openWild[s].ok ? x->openWild[s].percent : 0;
+        int before = parent && !asideNow[parent] && x->openWild[parent].ok ? x->openWild[parent].percent : 0;
+        if (from) how = DEX_PROVIDE_RAISE;
+        else if (wild && (wild > 10 || wild >= before)) how = DEX_PROVIDE_CATCH, rank = wild > 10 ? 1 : 2;
+        else if (before) how = DEX_PROVIDE_CATCH_RAISE, from = parent, rank = before > 10 ? 1 : 2;
+        if (s == provide.species && how) provide.valid = f;
+        else if (s == provide.species && f - provide.valid < 3600 && f >= provide.valid) how = provide.how, from = provide.from; /* (a
+                                       misread: the party's lead read mid-change, its Squirtle not there for a frame, and run 2 turned
+                                       to Nidorina with its Squirtle Lv 13 of 16) */
+        if (!how) {
+            provideSeen[s] = 0;
+            continue;
+        }
+        int wait = how == DEX_PROVIDE_RAISE ? (self ? 0 : 1 + busy) : how == DEX_PROVIDE_CATCH && self && dexWanted(out, s) ? 0 : 3 + !self + 2 * busy;
+        if (!provideSeen[s]) provideSeen[s] = f;
+        if (getenv("FR_DEBUG_PROVIDE")) /* DEBUG */
+            fprintf(stderr, "provide #%03d: how %d from #%03d, wild %d%%, before %d%%, wait %d min, seen %ld frames ago%s\n", s, how, from, wild, before, wait,
+                    f - provideSeen[s], s == provide.species ? " (on it)" : "");
+        rank = 2 * rank + !self; /* (of two as quick, the one this run lacks too: run 1 raised a Gloom for the LeafGreen runs before
+                                    the Kadabra it lacked itself) */
+        if (s == provide.species) rank = -1; /* (the one it's on stays) */
+        else if (f - provideSeen[s] < wait * 3600L) continue;
+        if (rank < pickRank) pick = s, pickHow = how, pickFrom = from, pickRank = rank;
+    }
+    if (pick != provide.species) provide.species = pick, provide.since = provide.moved = provide.valid = f, provide.key = 0;
+    provide.how = pickHow, provide.from = pickFrom;
+    if (pick) {
+        uint32_t key = heldKey(fr, pick) * 7919u + heldKey(fr, pickFrom);
+        if (key != provide.key) provide.key = key, provide.moved = f;
+        if (f - provide.moved > 90 * 3600L) /* nothing to show for it: the others' turn */
+            provideRest[pick] = f + 4 * 60 * 3600L, provide.species = provide.how = provide.from = pick = 0;
+    }
+    if (!pick) return;
+    char how[56], name[13], before[13];
+    frSpeciesName(fr, pick, name), frSpeciesName(fr, pickFrom, before);
+    if (pickHow == DEX_PROVIDE_CATCH || pickHow == DEX_PROVIDE_CATCH_RAISE) { /* caught for it: wanted (a spare, if it's had) */
+        int c = pickHow == DEX_PROVIDE_CATCH ? pick : pickFrom;
+        const Way *open = &x->openWild[c];
+        DexEntry *e = &out->e[c];
+        if (open->ok && !dexWanted(out, c)) {
+            e->action = open->percent > 10 ? DEX_CATCH : DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
+            e->need = DEX_NEEDS, e->from = 0, e->script = 0;
+            describe(fr, t, c, open, how, sizeof how);
+            if (c != pick) snprintf(e->text, sizeof e->text, "%s, to raise into %s: %s", now->owned[c] ? "again" : "for the fleet", name, how);
+            else snprintf(e->text, sizeof e->text, "%s: %s", now->owned[c] ? "a spare to lend" : "for the fleet too", how);
+        }
+    }
+    if (pickHow != DEX_PROVIDE_CATCH && !now->owned[pick]) { /* (its own too, raised) */
+        DexEntry *e = &out->e[pick];
+        e->action = DEX_GET, e->how = DEX_EVOLVE, e->from = pickFrom, e->map = -1, e->need = DEX_NEEDS, e->script = 0;
+        snprintf(e->text, sizeof e->text, "raise %s into it: no run holds one", before);
+    }
+}
+
+int dexProvide(FR *fr, int *from, int *how) {
+    dexNow(fr); /* (the plan works it out) */
+    bool on = provide.fr == fr && provide.species > 0;
+    if (from) *from = on ? provide.from : 0;
+    if (how) *how = on ? provide.how : 0;
+    return on ? provide.species : 0;
 }
 
 void dexPlan(FR *fr, const bool *team, DexPlan *out) {
@@ -863,13 +1009,15 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         } else if (fleetOwned[s] && !post && !needed[s]) { /* another run has it: by trade after the Hall of Fame, not a hunt now */
             e->action = DEX_LATER, e->need = DEX_NEED_CHAMPION, e->map = -1;
             snprintf(e->text, sizeof e->text, "later: from the fleet (another run has it)");
-        } else if (fleetOwned[s] && !needed[s] && !(unheld && open->ok)) { /* ...and after it too: a loan from that run (its party or
-                                                     PC), never a hunt (post-game runs spent days hunting, and stuck at legendaries'
-                                                     puzzles, for what the fleet already had); unless no run holds one and it's in
-                                                     the wild here (then caught, below) */
+        } else if (fleetOwned[s] && !needed[s] && !(unheld && open->ok && !(fleetProviding[s] && open->percent <= 10))) { /* ...and after
+                                                     it too: a loan from that run (its party or PC), never a hunt (post-game runs spent
+                                                     days hunting, and stuck at legendaries' puzzles, for what the fleet already had);
+                                                     unless no run holds one and it's in the wild here (then caught, below), and it isn't
+                                                     a rare one another run's making (run 1 fished the Safari Zone for a 1% Dragonair,
+                                                     with a Dratini to raise in run 3's PC) */
             e->action = DEX_GET, e->how = DEX_RUN, e->map = -1;
             snprintf(e->text, sizeof e->text, "by trade: %s", !unheld ? "another run has it" : fleetBreeding[x.t->egg[s]] ? "another run's breeding one"
-                                                                                 : "no run holds one now");
+                                                                                 : fleetProviding[s] ? "another run's making one" : "no run holds one now");
         } else if (open->ok && open->percent > 10) {
             e->action = DEX_CATCH, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, e->text, sizeof e->text);
@@ -926,15 +1074,16 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
             e->action = DEX_LATER, e->need = DEX_NEEDS;
             snprintf(e->text, sizeof e->text, "set aside a while: %s", was);
         }
-        out->counts[e->action]++;
     }
+    provision(fr, &x, &now, out); /* (what this run makes for the fleet, and what that wants caught) */
+    for (int s = 1; s <= DEX_KANTO; s++) out->counts[out->e[s].action]++;
 }
 
 /* Kept per thread (each run plays on its own), redone when what it depends on moves: the Pokédex, the bag, the party, the
    badges; and every few seconds of play regardless. */
 static _Thread_local struct {
     FR *fr;
-    long at;
+    long at, planned; /* last asked for, and last worked out */
     uint32_t key;
     bool team[DEX_SPECIES], teamMoved; /* dexTeam's, and whether they've changed since the plan */
     DexPlan plan;
@@ -954,8 +1103,10 @@ const DexPlan *dexNow(FR *fr) {
     long f = frFrames(fr);
     if (cached.fr == fr && f >= cached.at && f - cached.at < 60) return &cached.plan;
     uint32_t key = stateKey(fr);
-    if (cached.fr != fr || key != cached.key || cached.teamMoved || f < cached.at || f - cached.at > 600)
-        dexPlan(fr, cached.team, &cached.plan), cached.key = key, cached.teamMoved = false;
+    if (cached.fr != fr || key != cached.key || cached.teamMoved || f < cached.at || f < cached.planned || (f - cached.planned > 600 && frFlag(fr, 0x82C)))
+        dexPlan(fr, cached.team, &cached.plan), cached.key = key, cached.teamMoved = false, cached.planned = f; /* (after the Hall of
+                                       Fame every 10 game seconds too, whatever else: the fleet's jobs go by the clock, see provision;
+                                       asked for every few frames, `at` alone never got that far) */
     cached.fr = fr, cached.at = f;
     return &cached.plan;
 }
@@ -1027,6 +1178,13 @@ int dexChoice(FR *fr, int choice) {
 
 void dexForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;
+    if (provide.fr == fr) provide.fr = NULL; /* (its clocks start over) */
+}
+
+void dexFleetProviding(const bool *providing) {
+    bool now[DEX_SPECIES] = {0};
+    for (int n = 1; providing && n < DEX_SPECIES; n++) now[n] = providing[n];
+    if (memcmp(fleetProviding, now, sizeof now)) memcpy(fleetProviding, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
 }
 
 static uint32_t openThisFrame(FR *fr) { /* (asked for map after map as routes are planned) */

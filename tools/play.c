@@ -3,7 +3,10 @@
 // where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. POS=1: the map and tile with each goal. PCREST=1: as after a PC loop (its jobs, the side jobs and HM lessons rest half an hour). MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything (FLEET="1 4 7": those). In place of in.state, "new": a new game from power-on as the
 // fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there. SLOT=n: play as the
 // fleet's run n (1-6) for the one-of-a-set choices (Mt. Moon's fossil, the Dojo's ball); by default its run of LG and STARTER.
-#include "bot.h"
+// CARDS=folder: what the other runs' saves there would put on the fleet's cards (as SLOT's run), in place of FLEET; NOPROVIDE=1:
+// as if the other runs were on everything the fleet has to make (CLAIMED=30,64: on those). LACK=4,1 (NOHELD=133): as breed's. PROVIDE lines: what it makes for the fleet; KEPT: an evolution
+// it stopped.
+#include "fleet.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +24,36 @@ int main(int argc, char **argv) {
     dexSlot(getenv("SLOT") ? atoi(getenv("SLOT")) - 1 : (getenv("LG") ? 3 : 0) + b.starter); /* SLOT=n: the run it plays as (1-6, as the
                                        fleet has them), for its share of what a game lets a run take only one of (dexChoice: Mt.
                                        Moon's fossils, the Dojo's two); by default the fleet's run of this game and starter */
+    if (getenv("CARDS")) /* CARDS=states/live: what the fleet's cards would say, from the other runs' saves there (run-NN.state):
+                            the species they own, how many they hold to lend, what the Champions lack (see fleetShareFrom) */
+        printf("cards: %d runs\n", fleetShareFrom(fr, getenv("CARDS"), getenv("SLOT") ? atoi(getenv("SLOT")) - 1 : (getenv("LG") ? 3 : 0) + b.starter));
+    if (getenv("LACK")) { /* LACK=4,1: as if a run of each game lacked those, and no run held one (the rest held, but NOHELD=133's),
+                             as breed's */
+        static uint8_t lack[DEX_SPECIES], held[DEX_SPECIES];
+        for (char *p = getenv("LACK"); *p;) {
+            int n = (int)strtol(p, &p, 10);
+            if (n > 0 && n < DEX_SPECIES) lack[n] = 3;
+            while (*p == ',') p++;
+        }
+        for (int i = 1; i < DEX_SPECIES; i++) held[i] = !lack[i];
+        for (char *p = getenv("NOHELD"); p && *p;) {
+            int n = (int)strtol(p, &p, 10);
+            if (n > 0 && n < DEX_SPECIES) held[n] = 0;
+            while (*p == ',') p++;
+        }
+        dexFleetHeld(held, lack, NULL);
+    }
+    if (getenv("NOPROVIDE") || getenv("CLAIMED")) { /* NOPROVIDE=1: as if other runs had claimed everything the fleet has to make
+                                                       (it makes nothing); CLAIMED=30,64: those */
+        static bool claimed[DEX_SPECIES];
+        for (int i = 1; i < DEX_SPECIES; i++) claimed[i] = getenv("NOPROVIDE") != NULL;
+        for (char *p = getenv("CLAIMED"); p && *p;) {
+            int n = (int)strtol(p, &p, 10);
+            if (n > 0 && n < DEX_SPECIES) claimed[n] = true;
+            while (*p == ',') p++;
+        }
+        dexFleetProviding(claimed);
+    }
     char last[200] = "";
     b.rush = getenv("RUSH") != NULL; /* RUSH=1: straight on with the story, leaving what's in reach */
     if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS")); /* LESSONS=states/lessons.txt: what earlier games learned */
@@ -53,6 +86,14 @@ int main(int argc, char **argv) {
         frRun(fr, botStep(&b, fr), 1);
         if (saveOn && strstr(b.goal, saveOn)) frSaveState(fr, getenv("SAVETO") ?: "play-saved.state"), printf("saved at %ld\n", f), saveOn = NULL; /* (SAVETO=file: there instead) */
         if (b.stuck != stuckWas) stuckWas = b.stuck, printf("STALL at %ld: %s\n", f, b.stuckWhy); /* (every one the fleet would report) */
+        static int provideWas, keptWas; /* PROVIDE: what it makes for the fleet (see dexProvide), as it changes; KEPT: an evolution stopped */
+        if (b.provideFor != provideWas) {
+            char name[13] = "-", from[13] = "-";
+            if (b.provideFor) frSpeciesName(fr, b.provideFor, name);
+            if (b.provideFrom) frSpeciesName(fr, b.provideFrom, from);
+            printf("%8ld PROVIDE %s from %s (how %d)\n", f, name, from, b.provideHow), provideWas = b.provideFor;
+        }
+        if (b.keptFrom != keptWas) printf("%8ld KEPT #%03d from evolving\n", f, b.keptFrom), keptWas = b.keptFrom;
         if (reach && f % 60 == 0) {
             FRState r;
             frState(fr, &r);
