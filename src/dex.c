@@ -613,7 +613,9 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         for (int i = 0; i < st.partyCount; i++) held[frNational(fr, st.party[i].speciesId) % DEX_SPECIES] = true;
         for (int i = 0, n = frStored(fr, pc, 420); i < n; i++) held[frNational(fr, pc[i].speciesId) % DEX_SPECIES] = true;
         for (int s = 1; s <= DEX_KANTO; s++) /* (an evolution's too, after the Hall of Fame: Wigglytuff from a Jigglypuff in hand) */
-            if (!now.owned[s] && (x.best[s].how == DEX_TRADE || (x.best[s].how == DEX_EVOLVE && frFlag(fr, 0x82C))) && x.best[s].from > 0 &&
+            if (!now.owned[s] && !(fleetOwned[s] && !(team && team[s])) && /* (not for what another run has: run 3 fished the Safari
+                                       Zone for a 1% Dragonair, to raise a Dragonite the fleet already had) */
+                (x.best[s].how == DEX_TRADE || (x.best[s].how == DEX_EVOLVE && frFlag(fr, 0x82C))) && x.best[s].from > 0 &&
                 x.best[s].from <= DEX_KANTO && now.owned[x.best[s].from] && !held[x.best[s].from])
                 bait[x.best[s].from] = true;
     }
