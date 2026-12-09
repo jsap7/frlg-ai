@@ -785,6 +785,11 @@ static int battle(Bot *b, FR *fr) {
        Poliwrath, Surf for the last 64 of the Champion's Arcanine, was switched out for Alakazam, and ExtremeSpeed finished it. */
     bool finishing = false;
     uint32_t mine0 = frBattlerStatus(fr, 0);
+    /* Poisoned or burned and low: each turn's end takes an eighth (more, badly poisoned), whatever it knocks out first. A
+       poisoned Charmeleon, walking Route 3 to a Center with Mankey down, met its Bug Catchers one after another, Embered each
+       in one hit with no item, and fainted of the poison at a turn's end: a blackout. Low means two of those ticks. */
+    int tickHp = me->status & 0x98 ? (me->maxHp / 8 > 1 ? me->maxHp / 8 : 1) : 0;
+    bool ticking = fights && tickHp && me->hp > 0 && me->hp <= tickHp * 2;
     if (fights && me->hp > 0 && foe->hp > 0 && bestScore > 0 && (mine0 & 7) <= 1 && !(mine0 & 0x20) && !(me->status2 & 7)) { /* (not asleep,
                                                                                                     frozen or confused: it acts) */
         double (^stage)(int) = ^double(int st) { return st >= 6 ? (2 + st - 6) / 2.0 : 2.0 / (2 + 6 - st); };
@@ -795,7 +800,7 @@ static int battle(Bot *b, FR *fr) {
             FRMove mv;
             quick |= foe->moves[k] && frMoveInfo(fr, foe->moves[k], &mv) && mv.priority > 0 && botExpectedDamage(fr, foe, me, k) * 1.25 >= me->hp;
         }
-        finishing = bestScore / 0.925 * 0.85 >= foe->hp && ((mine > theirs && !quick) || me->hp > danger);
+        finishing = bestScore / 0.925 * 0.85 >= foe->hp && ((mine > theirs && !quick) || me->hp > danger) && !ticking;
     }
     uint32_t turn = (uint32_t)(bt.turn << 16 ^ bt.foeSlot << 8 ^ bt.partySlot) | 1u << 31;
     if (fights && !bt.doubles && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0 && turn != b->planKey) {
@@ -828,7 +833,8 @@ static int battle(Bot *b, FR *fr) {
             bool losing = best < 100, low = me->hp * 2 < me->maxHp || (danger >= me->hp && me->hp * 4 <= me->maxHp * 3);
             int back = restores < me->maxHp - me->hp ? restores : me->maxHp - me->hp;
             planFromHere(b, fr, &s, &bt, bt.partySlot, bt.foeSlot, TEAM_STAY, -1, restores, &plan);
-            if ((plan.score - cost > best && (!thrifty || plan.fainted < faints)) || (losing && (ailing || (low && back * 1.25 > danger))))
+            if ((plan.score - cost > best && (!thrifty || plan.fainted < faints)) || (losing && (ailing || (low && back * 1.25 > danger))) ||
+                ticking) /* (the plan doesn't count the tick: see ticking) */
                 best = fmax(best, plan.score - cost), b->healItem = heal, b->switchTo = -1;
         }
         int revive = frItemId(fr, "MAX REVIVE");
@@ -2030,10 +2036,12 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
             return true;
         }
     }
-    int target = -1, needy = 0, held = 0, down = 0, item = 0;
+    int target = -1, needy = 0, held = 0, down = 0, item = 0, standing = 0;
     for (int i = 0; i < s->partyCount; i++) {
         down += s->party[i].speciesId && s->party[i].hp == 0;
-        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * at) {
+        standing += s->party[i].speciesId && s->party[i].hp > 0;
+        int need = poisoned(&s->party[i]) && at < 75 ? 75 : at; /* (poisoned with no cure: it loses HP with every few steps) */
+        if (s->party[i].hp > 0 && s->party[i].hp * 100 < s->party[i].maxHp * need) {
             needy++;
             if (target < 0 || s->party[i].hp * s->party[target].maxHp < s->party[target].hp * s->party[i].maxHp) target = i;
         }
@@ -2042,7 +2050,9 @@ static bool fieldHeal(Bot *b, FR *fr, const FRState *s, int here, int x, int y, 
     /* The bag only if it'll do: one fainted with no Revive, or more hurt than there are items, and it's off to a Center
        anyway after (a Potion on Caterpie, then the Center for Metapod), so straight there, items kept. In the League there's
        no Center to go to: whatever there is. */
-    if (target >= 0 && (league || (!down && held >= needy))) {
+    bool last = standing <= 1; /* the last one standing: if it goes down on the way (a trainer who spots it, poison), it's a
+                                  blackout, and that restarts the game */
+    if (target >= 0 && (league || (!down && held >= needy) || poisoned(&s->party[target]) || last)) {
         int missing = s->party[target].maxHp - s->party[target].hp;
         for (int k = 0; k < HEAL_KINDS && !item; k++)
             if (frHasItem(fr, frItemId(fr, HEALS[k])) && HEALS_HP[k] >= missing) item = frItemId(fr, HEALS[k]);
@@ -4495,7 +4505,9 @@ static int decide(Bot *b, FR *fr) {
             bool sick = false;
             for (int i = 0; i < s.partyCount; i++) sick |= s.party[i].hp > 0 && poisoned(&s.party[i]);
             if (hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt || b->lowPP || b->healFirst || down || sick) { /* the team, its lead or its ace */
-                if (!b->lowPP && !b->healFirst && !down && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
+                int standing = 0;
+                for (int i = 0; i < s.partyCount; i++) standing += s.party[i].speciesId && s.party[i].hp > 0;
+                if (!b->lowPP && !b->healFirst && (!down || sick || standing <= 1) && fieldHeal(b, fr, &s, here, s.x, s.y, b->healAt)) { /* far from a Center: the bag
                                        (not when it's going to one anyway, for PP or to go in at full strength) */
                     snprintf(b->goal, sizeof b->goal, "Heal from the bag");
                     because(b, "No Pokémon Center near: a healing item from the bag");
