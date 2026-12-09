@@ -1,7 +1,8 @@
 // play in.state frames [out.state]: plays the bot (LG=1 STARTER=n) and prints its goals as they change, the party every
 // 20000 frames, the frame each badge came at (BADGES=n: stop at that many), and how it ended; saves
 // where it got to. STALL lines: each stall the fleet would report. REACH=Map: stop on getting there. QUIET=1: only the badges and the end. POS=1: the map and tile with each goal. PCREST=1: as after a PC loop (its jobs, the side jobs and HM lessons rest half an hour). MONEY=1: the money, as it changes. FLYTO=PalletTown: fly there first. FLEET=all: the fleet has everything (FLEET="1 4 7": those). In place of in.state, "new": a new game from power-on as the
-// fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there.
+// fleet boots one (SEED=n, NAME=RED); stops at a blackout. STORY="step name": start the story there. SLOT=n: play as the
+// fleet's run n (1-6) for the one-of-a-set choices (Mt. Moon's fossil, the Dojo's ball); by default its run of LG and STARTER.
 #include "bot.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,9 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     Bot b;
     botInit(&b, getenv("STARTER") ? atoi(getenv("STARTER")) : 2, BOT_PLAY);
+    dexSlot(getenv("SLOT") ? atoi(getenv("SLOT")) - 1 : (getenv("LG") ? 3 : 0) + b.starter); /* SLOT=n: the run it plays as (1-6, as the
+                                       fleet has them), for its share of what a game lets a run take only one of (dexChoice: Mt.
+                                       Moon's fossils, the Dojo's two); by default the fleet's run of this game and starter */
     char last[200] = "";
     b.rush = getenv("RUSH") != NULL; /* RUSH=1: straight on with the story, leaving what's in reach */
     if (getenv("LESSONS")) botRecall(&b, getenv("LESSONS")); /* LESSONS=states/lessons.txt: what earlier games learned */

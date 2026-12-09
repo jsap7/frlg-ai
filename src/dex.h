@@ -102,6 +102,14 @@ bool dexFleetHas(int national);   /* ...one of them */
 void dexFleetHeld(const bool *held, const uint8_t *lack, const bool *breeding);
 void dexAside(const bool *aside); /* species set aside a while (by national number: bot.c's catchTry, tried long enough without a
                                      catch): not wanted till they're let go (the plan has them later), for this thread's plans */
+void dexSlot(int slot); /* this thread's run's place in the fleet (0 for run 1; -1, as it starts, for none: a tool's game on its
+                           own), for the sets a game lets a run take only one of (dexChoice) */
+/* Of such a set (DexSource.choice: 2 Mt. Moon's fossils, 3 the Dojo's two), the one this run takes: by its slot, the set's
+   species in turn by national number (runs 1, 3, 5 Omanyte's Helix Fossil and Hitmonlee, runs 2, 4, 6 Kabuto's Dome Fossil
+   and Hitmonchan), so each game's runs have both to lend after the Hall of Fame (all six took the Dome, the nearer, and no
+   game could have Omanyte); but the one the fleet lacks if it has the slot's. Its national number; 0 once the set's taken
+   from, or to go by neither (no slot, and the fleet has none or both). */
+int dexChoice(FR *fr, int choice);
 /* After the Hall of Fame: a Kanto species to hatch at Four Island's Day Care, 0 for none. One that no run of the fleet
    holds to lend (every one evolved: the starters' first forms, Omanyte, Dratini) and some run lacks (this one, or one a
    loan from this one then fills), from a parent of its family this run holds (party, PC, or the Day Care itself) and a
