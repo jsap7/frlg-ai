@@ -3976,8 +3976,8 @@ static int decide(Bot *b, FR *fr) {
         return press(b, FR_B, 4, 12, "B");
     }
     /* a script's list of choices, with one wanted (b->choiceRow: the Game Corner's coins and prizes, the Seagallop's ports): that
-       row, once */
-    if (s.partyCount && b->choiceRow >= 0 && b->teamOp != TEAM_FETCH && frMenu(fr, &mu) && mu.menu == FR_MENU_CHOICE && !mu.battle) {
+       row, once; not the floor list of a lift talked to on the way there (its floor: see the panel, below) */
+    if (s.partyCount && b->choiceRow >= 0 && b->teamOp != TEAM_FETCH && !b->elevatorTo && frMenu(fr, &mu) && mu.menu == FR_MENU_CHOICE && !mu.battle) {
         if (b->sailRows && b->sailRows < FERRY_PAGE && mu.count == FERRY_PAGE && frVar(fr, 0x4076) >= 5) { /* the Rainbow Pass's first
                                        page, the port on the second: OTHER (its 5th row) */
             snprintf(b->goal, sizeof b->goal, "Sail to %s: the next page", PORTS[b->sailTo].name);
@@ -4300,15 +4300,25 @@ static int decide(Bot *b, FR *fr) {
         bool trainFor = false; /* training for a trainer, not a gym */
         char raiseInto[13] = ""; /* ...or raising one to evolve into this */
         b->teamOp = TEAM_NONE, b->teaching = b->healing = b->healCure = b->healPP = b->opening = b->swapping = b->leagueStock = false, b->hiddenMap = -1, b->choiceRow = -1, b->sailRows = 0;
+        b->shopping = false, b->elevatorTo = 0; /* (each set again below only while this plan's word is with a Mart's clerk, or a lift's
+                                panel. Left over from the last Mart, shopping made every later talk a shopping trip, to a sign, a PC, an
+                                item, a trainer or a lift, and the shop's handling pressed A through whatever came up: at the Rocket
+                                Hideout's lift that was the floor list, its cursor on the floor it was already on, and run 3 picked that
+                                over and over, "Done shopping", through four stalls) */
         b->breedStep = BREED_NONE, b->breedStore = false; /* (breedJob says, below) */
         bool oneOff = atOneOff(b, fr, &s); /* at a one-off battle with the way open: its errand, nothing else here (see atOneOff) */
-        if (stage == BOT_PLAY && b->mission == BOT_PLAY && !oneOff && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 &&
+        bool hurtNow = hp * 100 < maxHp * b->healAt || leadHp < b->healAt || aceHurt; /* (as the stage's own hurt, below) */
+        for (int i = 0; i < s.partyCount; i++) hurtNow |= s.party[i].hp > 0 && poisoned(&s.party[i]);
+        if (stage == BOT_PLAY && b->mission == BOT_PLAY && !oneOff && !hurtNow && healsHeld(fr) < 3 && frMoney(fr) >= shopReserve(fr) + 1000 &&
             strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && frFrames(fr) - b->healShopAt > 30 * 3600 &&
             nearby(fr, here, s.x, s.y, "_Mart"))
             stage = BOT_BEAT_BROCK; /* short of healing items, with a Mart near: that before what's in reach (run 2's new games went into
                                        Viridian Forest with ¥3000 and nothing, Weedle poisoned Squirtle, and walking out it fainted:
                                        nine blackouts running), see below. Surfing too: on Route 23 the way to Viridian's Mart
-                                       began with Surf, and on the water it went fishing from the shore instead, and back, for good */
+                                       began with Surf, and on the water it went fishing from the shore instead, and back, for good.
+                                       Not before healing, though: hurt or poisoned, the stage heals first, as always (a new game's
+                                       Squirtle, poisoned by the Bug Catchers' Weedles in Viridian Forest, was sent off to the Mart
+                                       with two Potions and an Antidote in the bag, and fainted of it on the way) */
         if (stage == BOT_PLAY) { /* everything in reach first: item balls, then trainers, then Pokémon to catch; then the next gym */
             if (here != b->todoMap || frFrames(fr) - b->todoAt > 240) {
                 static _Thread_local Frontier scan;
