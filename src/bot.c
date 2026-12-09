@@ -1602,6 +1602,43 @@ static int huntOdds(FR *fr, int map, int area, int *how) {
     return best;
 }
 
+/* After the Hall of Fame, a hunt with nothing it wants a walk away (`near`: the best odds in reach): the map anywhere whose wild
+   ones it wants most (their summed odds, by a way of meeting them that's open), to fly or sail to; -1 for none (or with some in
+   reach). On One Island with everything it wanted in Kanto (Clefairy, Rhyhorn, Ditto; Haunter on Five Island for run 4), runs 1
+   and 4 stood in its Center for good, "Nowhere to hunt from here" every 10 game minutes, and no run held one to lend. One set off
+   for and not hunted at in 20 game minutes, or got to with nothing in reach to hunt, is passed over for two hours. names: what's
+   wanted there. */
+static int farHunt(Bot *b, FR *fr, int here, int near, char *names, size_t size) {
+    static _Thread_local struct { const Bot *b; FR *fr; int map, how; long since, at; int bad[4]; long until[4]; } far;
+    long f = frFrames(fr);
+    if (far.b != b || far.fr != fr || f < far.since) memset(&far, 0, sizeof far), far.b = b, far.fr = fr, far.map = -1, far.at = -1000;
+    if (near > 0) return far.map = -1; /* (hunting a walk away: a trip's over) */
+    if (far.map >= 0 && (here == far.map || f - far.since > 20 * 3600)) { /* there, with nothing to hunt; or never got there */
+        int k = 0;
+        for (int i = 1; i < 4; i++) k = far.until[i] < far.until[k] ? i : k;
+        far.bad[k] = far.map, far.until[k] = f + 120 * 3600, far.map = -1, far.at = -1000;
+    }
+    if (f - far.at >= 60 || f < far.at) { /* (worked out once a game second) */
+        const DexTable *t = dexTable(fr);
+        int best = 0, pick = -1, how = DEX_GRASS;
+        for (int map = 0; map < 43 << 8; map++) {
+            if (!t->wildCount[map] || map == here) continue;
+            bool bad = false;
+            for (int k = 0; k < 4; k++) bad |= far.bad[k] == map && f < far.until[k];
+            if (bad || (!frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))) continue;
+            for (int h = DEX_GRASS; h <= DEX_SUPER_ROD; h++) { /* (Seafoam's puzzle first, as huntOdds has it) */
+                int odds = dexWantedThere(fr, map, h, NULL, 0);
+                if (odds > best) best = odds, pick = map, how = h;
+            }
+        }
+        if (pick != far.map) far.map = pick, far.since = f;
+        far.how = how, far.at = f;
+    }
+    if (names) names[0] = 0;
+    if (far.map >= 0 && names) dexWantedThere(fr, far.map, far.how, names, size);
+    return far.map;
+}
+
 /* The story, in order. A step is done with its badge, its item, its flag, or (teach) once someone knows the move its
    item teaches; until then, once everything in reach is done, the bot goes to its map and talks to the first of its targets
    that's there (a person, or a sign-like thing such as Bill's computer). A gym's leader gets a fighter first (team.h),
@@ -5578,6 +5615,27 @@ static int decide(Bot *b, FR *fr) {
                 int odds = huntOdds(fr, map, area, NULL);
                 if (odds > best) best = odds;
             });
+        if (hunt && !train && b->mission == BOT_PLAY && frFlag(fr, 0x82C) && !b->object) { /* none a walk away: flown or sailed to the
+                                       best there is (see farHunt), as a story errand goes */
+            static _Thread_local char farNames[64], farText[96];
+            int far = farHunt(b, fr, here, best, farNames, sizeof farNames);
+            if (far >= 0) {
+                char where[48];
+                worldPretty(frMapLabel(fr, far >> 8, far & 255), where, sizeof where);
+                hunt = false, destination = far, depth = 48, destArea.count = 0, kindOf = NULL, person = NULL;
+                snprintf(farText, sizeof farText, "To %s, to hunt", where);
+                what = farText;
+                because(b, "Nothing it wants a walk away: %s there", farNames);
+                if (s.overworld && !s.locked) {
+                    int t = flyTarget(b, fr, &s, here, destination, NULL, &destArea);
+                    if (t >= 0) {
+                        b->flyTo = t, b->flyAt = frFrames(fr);
+                        because(b, "%s at %s: a flight away", farNames, where);
+                        return press(b, FR_START, 4, 12, "START");
+                    }
+                }
+            }
+        }
         int lv = s.partyCount ? s.party[0].level : 0, foundPass = -1; /* training: the one leading */
         if (train && !found && b->mission == BOT_PLAY && s.partyCount && s.party[0].speciesId) { /* where it gets its EXP
                                        soonest (see trainingSpot) */
