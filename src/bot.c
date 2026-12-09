@@ -1660,8 +1660,9 @@ static const struct {
        (the rival's waiting), Lapras there, 7F's pad to 11F, its card-key door, Giovanni, the President's Master Ball. */
     {STEP_TALK, "Celadon Mansion · Tea", "CeladonCity_Condominiums_1F", {"_EventScript_TeaWoman"}, 0, NULL, NULL, {0}, 0x2A6},
     {STEP_TALK, "Mr. Psychic · TM29", "SaffronCity_MrPsychicsHouse", {"_EventScript_MrPsychic"}, 0, NULL, NULL, {0}, 0x245},
-    {STEP_TALK, "Fighting Dojo · Hitmonlee", "SaffronCity_Dojo", {"_EventScript_MasterKoichi", "_EventScript_HitmonleeBall",
-                                                                   "_EventScript_HitmonchanBall"}, 0, NULL, NULL, {0}, 0x278},
+    {STEP_TALK, "Fighting Dojo · Hitmonlee or Hitmonchan", "SaffronCity_Dojo", {"_EventScript_MasterKoichi", "_EventScript_HitmonleeBall",
+                                                                   "_EventScript_HitmonchanBall"}, 0, NULL, NULL, {0}, 0x278}, /* (the ball
+                                       this run's slot takes: see notMine) */
     {STEP_TALK, "Silph Co · the Card Key", "SilphCo_5F", {"_EventScript_ItemCardKey"}, 0, "CARD KEY"},
     {STEP_TALK, "Silph Co 3F · the card-key door", "SilphCo_3F", {"_EventScript_Door2"}, 0, NULL, NULL, {0}, 0x27D},
     {STEP_TALK, "Silph Co 7F · Lapras", "SilphCo_7F", {"_EventScript_LaprasGuy"}, 0, NULL, NULL, {0}, 0x246},
@@ -3802,6 +3803,21 @@ static int amberMap(FR *fr, int item) {
    of its kind that isn't: Route 16's Snorlax, Route 12's knocked out). */
 static bool staticGone(FR *fr, int map, uint32_t script, int here) { return dexStaticGone(fr, map, script, here); }
 
+/* Someone whose script hands over one of a set the game lets a run take only one of (the Dojo's two balls), and not the one
+   this run takes (dexChoice: by its slot, so each game's runs take each in turn): the story's step and the gifts leave it be.
+   The step took the first ball, Hitmonlee, unless a gift for the team (by trainer ID) or the plan's errand (the one the fleet
+   lacked) had got to Hitmonchan first: the fleet had both by luck. */
+static bool notMine(FR *fr, uint32_t script) {
+    const DexTable *t = dexTable(fr);
+    for (int i = 0; script && i < t->count; i++) {
+        const DexSource *g = &t->sources[i];
+        if (g->script != script || g->how != DEX_GIFT || !g->choice) continue;
+        int mine = dexChoice(fr, g->choice);
+        return mine && mine != g->species;
+    }
+    return false;
+}
+
 /* The errand getErrand picked, as a plan entry: the plan's own, or one made for a gift for the team. */
 static DexEntry errandEntry(const Bot *b, FR *fr) {
     if (b->getGift < 0) return dexNow(fr)->e[b->getNational];
@@ -3863,6 +3879,8 @@ static int getErrand(Bot *b, FR *fr, const FRState *s, int here) {
     for (int i = 0; i < t->count && !frFlag(fr, 0x82C) && !b->getNational; i++) {
         const DexSource *g = &t->sources[i];
         if (g->how != DEX_GIFT || !g->script || g->map < 0 || frOwned(fr, g->species) || skipped(b, fr, g->script) || !dexOpen(fr, g->need)) continue;
+        if (g->choice && dexChoice(fr, g->choice) != g->species) continue; /* one of the Dojo's two: only the one this run takes (see
+                                       notMine), and neither once one's taken (the other's ball only says not to be greedy) */
         if (((id ^ (uint32_t)g->species * 2654435761u) >> 16 & 1) == 0) continue; /* this run passes on it */
         if (frMoney(fr) < scriptPrice(fr, g->script)) continue; /* (sold, not given: not without the money) */
         WorldRoute r;
@@ -5386,6 +5404,7 @@ static int decide(Bot *b, FR *fr) {
                     int x, y, side, trainer;
                     snprintf(who, sizeof who, "%s%s", label, STORY[step].targets[i]);
                     if ((trainer = talkTrainer(fr, frSym(fr, who))) > 0 && frTrainerBeaten(fr, trainer)) continue; /* beaten: on to the next */
+                    if (notMine(fr, frSym(fr, who))) continue; /* the Dojo's ball this run's slot doesn't take */
                     if (findPerson(fr, &m, frSym(fr, who), &x, &y) || findSign(&m, frSym(fr, who), &x, &y, &side)) {
                         person = STORY[step].targets[i];
                         break;

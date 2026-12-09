@@ -926,6 +926,7 @@ static void *runLoop(void *arg) {
     Run *r = arg;
     Fleet *f = r->fleet;
     int index = r->index;
+    dexSlot(index); /* (its share of what a game lets a run take only one of: Mt. Moon's fossils, the Dojo's two) */
     double last = now(), owed = 0, published = 0;
     const char *only = getenv("FR_ONLY"); /* FR_ONLY=1,2,3,5: only those runs play, the rest hold where they are (a trial's
                                              runs get the fast cores: with six, some played on the slow ones) */

@@ -104,6 +104,9 @@ Things to know:
   `tools/bin/`. The most useful:
   - `tools/bin/play file.state 100000`: plays a save and prints each goal as it changes. `STARTER=0/1/2` sets the starter
     (Bulbasaur, Squirtle, Charmander) and `LG=1` makes it LeafGreen. `play new` boots a new game instead (`SEED=n`).
+    `SLOT=n` plays it as the fleet's run n (1-6) where a game lets a run take only one of two, which the fleet splits by
+    run: Mt. Moon's fossil and the Dojo's ball (runs 1, 3, 5 the Helix Fossil and Hitmonlee; 2, 4, 6 the Dome and
+    Hitmonchan). It's the run of that game and starter by default.
   - `tools/bin/statsdump states/fleet/stats [id...]`: prints the game records. With ids, every detail.
   - `tools/bin/exam`: replays fights against each gym leader, rival and the League, for a win rate. It builds them
     from a late-game save of your own (8 badges, Silph Co done) at `states/exams/base-fr.state`; see the top of

@@ -314,6 +314,7 @@ typedef struct {
     bool taken[4]; /* a choice made: 1 the starter, 2 a fossil, 3 the Dojo's */
     int fossil;    /* ...the fossil taken, while it's still to revive */
     int here;      /* where the player is (group << 8 | num), -1 for a game that isn't this one's as it stands */
+    int mine[4];   /* ...or the one of 2 or 3 this run's slot takes (dexChoice), 0 if it goes by neither */
 } Now;
 
 static int item(FR *fr, const char *name) { /* item ids by name, looked up once per game */
@@ -414,6 +415,7 @@ static void lookAround(FR *fr, Now *now) {
     now->fossil = has(fr, "HELIX FOSSIL") ? item(fr, "HELIX FOSSIL") : has(fr, "DOME FOSSIL") ? item(fr, "DOME FOSSIL") : 0;
     now->taken[2] = now->fossil || frOwned(fr, 138) || frOwned(fr, 140) || frVar(fr, 0x4069) == 1 || frVar(fr, 0x4069) == 2;
     now->taken[3] = frFlag(fr, 0x278);
+    for (int c = 2; c < 4; c++) now->mine[c] = dexChoice(fr, c);
 }
 
 /* A way to one: how, where, what it still waits for, whether it rests on a rare encounter, and a rough cost (encounters,
@@ -548,6 +550,8 @@ static void weigh(Weigh *x) {
             if (s->how == DEX_EVOLVE || (s->how == DEX_TRADE) != trades) continue;
             if (s->choice && now->taken[s->choice] && !(s->how == DEX_FOSSIL && now->fossil == s->param)) continue; /* a choice made: the
                                                                                          rest of its set are gone */
+            if (s->choice && !now->taken[s->choice] && now->mine[s->choice] && s->species != now->mine[s->choice])
+                continue; /* ...or to be made by this run's slot: the rest come from the runs that take them */
             Way w = direct(x->fr, s, now);
             if (w.once && now->owned[s->species]) continue;   /* a one-off already had */
             if (s->how == DEX_STATIC && now->here >= 0 && staticElsewhere(x, i)) continue; /* gone, and another of its kind
@@ -572,7 +576,7 @@ static void weigh(Weigh *x) {
         bool own = x->best[s].ok;
         for (int i = 0; i < t->count; i++)
             if (t->sources[i].species == s && t->sources[i].choice) { /* the rest of a choice: from another run of this game */
-                uint32_t need = now->taken[t->sources[i].choice] ? N(POKEDEX) : N(CHAMPION);
+                uint32_t need = now->taken[t->sources[i].choice] || now->mine[t->sources[i].choice] ? N(POKEDEX) : N(CHAMPION);
                 Way w = {true, false, false, DEX_RUN, -1, 0, 0, 0, 0, 0, need & ~now->open, 400};
                 if (better(&w, &x->best[s])) x->best[s] = w;
                 break;
@@ -982,6 +986,35 @@ int dexFamily(FR *fr, int national) {
 }
 
 bool dexFleetHas(int national) { return national > 0 && national < DEX_SPECIES && fleetOwned[national]; }
+
+static _Thread_local int slotNow = -1; /* dexSlot's */
+
+void dexSlot(int slot) {
+    if (slot != slotNow) slotNow = slot, cached.teamMoved = true; /* (plan afresh) */
+}
+
+int dexChoice(FR *fr, int choice) {
+    static const int took[4] = {0, 0, 0x232, 0x278}; /* each set taken from: Mt. Moon's (either fossil's script sets it), the Dojo's */
+    if (choice < 2 || choice > 3 || frFlag(fr, took[choice])) return 0; /* (the starters: the fleet gives each slot its own) */
+    const DexTable *t = dexTable(fr);
+    int set[4], n = 0;
+    for (int i = 0; i < t->count; i++) { /* the set, by national number */
+        int s = t->sources[i].species, k = n;
+        if (t->sources[i].choice != choice || s > DEX_KANTO || n == 4) continue;
+        bool again = false;
+        for (int j = 0; j < n; j++) again |= set[j] == s;
+        if (again) continue;
+        while (k > 0 && set[k - 1] > s) set[k] = set[k - 1], k--;
+        set[k] = s, n++;
+    }
+    int mine = slotNow >= 0 && n ? set[slotNow % n] : 0, lack = 0, have = 0;
+    for (int k = 0; k < n; k++)
+        if (fleetOwned[set[k]]) have++;
+        else if (!lack) lack = set[k];
+    if (have && lack && (!mine || fleetOwned[mine])) return lack; /* (the slot's in the fleet and another isn't: the runs that take
+                                                                     that one are behind, or starting over) */
+    return mine;
+}
 
 void dexForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;

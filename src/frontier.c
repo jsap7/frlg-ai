@@ -90,10 +90,10 @@ void frontierScan(FR *fr, int map, int x, int y, int depth, Frontier *out) {
                 item.kind = FRONTIER_ITEM, item.done = hidden;
                 frItemName(fr, ball, item.name);
             } else if (sym && !strncmp(sym, "MtMoon_", 7) && strstr(sym, "Fossil")) {
-                /* Mt. Moon's fossils: take one (the Super Nerd takes the other), and the way on opens; the one the fleet hasn't
-                   got (every run took the Dome, the nearer, and no run had Omanyte) */
-                bool dome = strstr(sym, "Dome") != NULL;
-                item.kind = FRONTIER_ITEM, item.done = hidden || (dexFleetHas(dome ? 140 : 138) && !dexFleetHas(dome ? 138 : 140));
+                /* Mt. Moon's fossils: take one (the Super Nerd takes the other), and the way on opens; the one this run's slot
+                   takes (dexChoice: every run took the Dome, the nearer, and no run had Omanyte), the other left be */
+                int mine = dexChoice(fr, 2);
+                item.kind = FRONTIER_ITEM, item.done = hidden || (mine && mine != (strstr(sym, "Dome") ? 140 : 138));
                 snprintf(item.name, sizeof item.name, "%s", strstr(sym, "Dome") ? "DOME FOSSIL" : "HELIX FOSSIL");
             } else if (sym && strstr(sym, "_FossilScie")) { /* (symbol names stop at 63 characters: ..._FossilScientist) */
                 /* Cinnabar's lab revives a fossil held (the first of these: his menu's first choice). He takes it and
