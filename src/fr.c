@@ -37,14 +37,14 @@ struct FR {
     uint32_t surfTable;    /* per behavior, bit 0: surfable */
     int counter;           /* the counter behavior */
     int *byAddress;        /* symbol indices sorted by address, for frSymName */
-    uint32_t mapGroups, bagPockets, items, bagMenu, bagCallback, nationalTable, wildHeaders, saveBlock2Key;
+    uint32_t mapGroups, bagPockets, items, bagMenu, bagCallback, buyCallback, nationalTable, wildHeaders, saveBlock2Key;
     uint32_t tasks, shopData, shopTasks[3]; /* the shop's menu, list and quantity box */
     uint32_t sellTasks[4], itemId;            /* selling, in the bag: the list, how many, YES / NO, sold; gSpecialVar_ItemId */
     uint32_t iconTable, iconPaletteIndices, iconPalettes;
     uint32_t partyMenuCallback, partyMenuInit, partyMenu, evolutionCallback, scriptInstr, whiteoutCallback, namingCallback;
     uint32_t enemyParty, trainers, trainerClassNames, opponent, rng;
     uint32_t speciesInfo, learnsets, evolutions, experience, storage, startCursor, startCount, startOrder, menu, partyInternal;
-    uint32_t boxArea, boxSlot, forgetCursor, menuTasks[16], listMenuTask, tmhm, moveToLearn, battleStruct, battlerParty, disableStructs;
+    uint32_t boxArea, boxSlot, forgetCursor, menuTasks[17], optionMenu, listMenuTask, tmhm, moveToLearn, battleStruct, battlerParty, disableStructs;
     uint32_t battleResults, attacker, failedToRun; /* the stats recorder's */
     int pc; /* the PC's behavior */
     int learnMoveOp, stopLearningOp, yesNoOp; /* the battle script commands that ask about a new move, and YES / NO ("Will you
@@ -225,6 +225,7 @@ FR *frOpen(const char *rom, const char *symbols) {
     fr->items = frSym(fr, "gItems");
     fr->bagMenu = frSym(fr, "gBagMenuState");
     fr->bagCallback = frSym(fr, "CB2_BagMenuRun");
+    fr->buyCallback = frSym(fr, "CB2_BuyMenu");
     fr->tasks = frSym(fr, "gTasks");
     fr->partyMenuCallback = frSym(fr, "CB2_UpdatePartyMenu");
     fr->namingCallback = frSym(fr, "CB2_NamingScreen");
@@ -281,12 +282,13 @@ FR *frOpen(const char *rom, const char *symbols) {
     fr->battleResults = frSym(fr, "gBattleResults");
     fr->attacker = frSym(fr, "gBattlerAttacker");
     fr->failedToRun = frSym(fr, "BattleScript_PrintFailedToRunString");
-    static const char *menuTasks[16] = {NULL, "Task_StartMenuHandleInput", "Task_HandleChooseMonInput", "Task_HandleSelectionMenuInput",
+    static const char *menuTasks[17] = {NULL, "Task_StartMenuHandleInput", "Task_HandleChooseMonInput", "Task_HandleSelectionMenuInput",
                                         "Task_MultichoiceMenu_HandleInput", "Task_PCMainMenu", "Task_PokeStorageMain", "Task_OnSelectedMon",
                                         "Task_DepositMenu", "Task_OnBPressed", "Task_InputHandler_SelectOrForgetMove", "Task_BagMenu_HandleInput",
                                         "Task_FieldItemContextMenuHandleInput", "Task_HandleListInput", "Task_ContextMenu_HandleInput",
-                                        "Task_ReplaceMoveYesNo"};
-    for (int i = 1; i < 16; i++) fr->menuTasks[i] = frSym(fr, menuTasks[i]);
+                                        "Task_ReplaceMoveYesNo", "Task_OptionMenu"};
+    for (int i = 1; i < 17; i++) fr->menuTasks[i] = frSym(fr, menuTasks[i]);
+    fr->optionMenu = frSym(fr, "sOptionMenuPtr");
     fr->listMenuTask = frSym(fr, "ListMenuDummyTask");
     fr->tmhm = frSym(fr, "sTMHMLearnsets");
     fr->pc = compareConstant(fr, "MetatileBehavior_IsPC");
@@ -701,6 +703,7 @@ int frShop(FR *fr, FRShop *s) {
     else if (findTask(fr, fr->shopTasks[1]) >= 0) s->phase = FR_SHOP_LIST;
     else if (quantity >= 0) s->phase = FR_SHOP_QUANTITY, s->quantity = (int16_t)frRead(fr, fr->tasks + 0x28 * quantity + 8 + 2, 2);
     uint32_t callback2 = frRead(fr, fr->main + 4, 4) & ~1u;
+    s->buying = fr->buyCallback && callback2 == fr->buyCallback;
     if (!s->phase && callback2 == fr->bagCallback && frRead(fr, fr->bagMenu + 4, 1) == 2) { /* the bag, opened by SELL
                                        (gBagMenuState.location: ITEMMENULOCATION_SHOP): the one task runs it all, each step a function */
         int many = findTask(fr, fr->sellTasks[1]);
@@ -806,6 +809,27 @@ static bool dexBit(FR *fr, int offset, int national) {
 }
 bool frOwned(FR *fr, int national) { return dexBit(fr, 0x28, national); }
 bool frSeen(FR *fr, int national) { return dexBit(fr, 0x5C, national); }
+
+/* SaveBlock2's options: the button mode at 0x13, then a u16 at 0x14: text speed in bits 0-2, the window frame 3-7, sound 8, battle style
+   9 (set), battle scene 10 (off). */
+bool frOptions(FR *fr, int *textSpeed, bool *sceneOff, bool *styleSet) {
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    if (!inRAM(sb2)) return false;
+    uint32_t bits = frRead(fr, sb2 + 0x14, 2);
+    if (textSpeed) *textSpeed = bits & 7;
+    if (sceneOff) *sceneOff = bits >> 10 & 1;
+    if (styleSet) *styleSet = bits >> 9 & 1;
+    return true;
+}
+
+/* The options as the bot sets them in the Options screen (bot.c optionsMenus), written in: for tests that start in front of a fight, where
+   there's no field to open START on. */
+void frSetOptions(FR *fr, int textSpeed, bool sceneOff) {
+    uint32_t sb2 = frRead(fr, fr->saveBlock2, 4);
+    if (!inRAM(sb2)) return;
+    uint32_t bits = frRead(fr, sb2 + 0x14, 2);
+    frWrite(fr, sb2 + 0x14, (bits & ~(7u | 1u << 10)) | (textSpeed & 7) | (sceneOff ? 1u << 10 : 0), 2);
+}
 
 void frSpeciesName(FR *fr, int species, char out[13]) {
     out[0] = 0;
@@ -1350,6 +1374,7 @@ void frMenuCursor(FR *fr, int *cursor, int *count) {
    left, top, then the cursor at 2 and the last row at 4. sPartyMenuInternal: the actions at 15, their count at 23. */
 int frMenu(FR *fr, FRMenu *out) {
     memset(out, 0, sizeof *out);
+    if (findTask(fr, fr->menuTasks[FR_MENU_OPTIONS]) >= 0) out->menu = FR_MENU_OPTIONS; /* (first: it's up over the field's own) */
     for (int m = FR_MENU_START; m <= FR_MENU_REPLACE_MOVE && !out->menu; m++)
         if (findTask(fr, fr->menuTasks[m]) >= 0) out->menu = m;
     out->cursor = (int8_t)frRead(fr, fr->menu + 2, 1);
@@ -1358,6 +1383,13 @@ int frMenu(FR *fr, FRMenu *out) {
         out->cursor = frRead(fr, fr->startCursor, 1);
         out->count = frRead(fr, fr->startCount, 1);
         for (int i = 0; i < out->count && i < 9; i++) out->items[i] = frRead(fr, fr->startOrder + i, 1);
+    } else if (out->menu == FR_MENU_OPTIONS) { /* sOptionMenuPtr's struct: the settings as u16s (option[7]), then the cursor row */
+        uint32_t menu = frRead(fr, fr->optionMenu, 4);
+        out->count = inRAM(menu) ? 7 : 0; /* (none: its struct isn't made yet, or is freed) */
+        if (inRAM(menu)) {
+            out->cursor = frRead(fr, menu + 14, 2);
+            for (int i = 0; i < 6; i++) out->items[i] = frRead(fr, menu + 2 * i, 2);
+        }
     } else if (out->menu == FR_MENU_PARTY) { /* gPartyMenu.action 8: SWITCH picked, choosing where to with slotId2 */
         out->switching = frRead(fr, fr->partyMenu + 11, 1) == 8;
         out->cursor = out->switching ? (int8_t)frRead(fr, fr->partyMenu + 10, 1) : frPartyCursor(fr);

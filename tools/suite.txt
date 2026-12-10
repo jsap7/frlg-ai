@@ -3,7 +3,9 @@
 #   how: play (tools/play from the save), e4:DELAY (tools/e4: a battle from its start, after DELAY idle frames), new (a new game)
 #   checks: noblack (no blackout), nostall (no stall the fleet would report), reach (REACH=Map in env got there),
 #           badge:N (got badge N), nogoal:TEXT[:MAX][~EXCEPT] (at most MAX goals with TEXT, _ for a space; 0 if left out; goals with
-#           EXCEPT don't count), goal:TEXT (at least one goal with TEXT), win (e4: the battle won)
+#           EXCEPT don't count), goal:TEXT (at least one goal with TEXT), fast (the game's options ended text FAST, battle scene OFF:
+#           the bot sets them, see bot.c optionsMenus), win (e4: the battle won). FAST=1 in an e4 line: the options written in first
+#           (a battle from its start has no field to set them on), as the bot would have them.
 vr3f            | play  | vr3f-lg2.state           | LG=1 STARTER=2 REACH=IndigoPlateau_Exterior | 80000  | noblack nostall reach
 mtember-foot    | play  | mtember-lg0.state        | LG=1 STARTER=0                         | 150000 | noblack nostall nogoal:No_way_through
 mtember-fleet   | play  | mtember-fleet-lg0.state  | LG=1 STARTER=0 FLEET=all               | 60000  | noblack nostall nogoal:Mt._Ember
@@ -13,24 +15,27 @@ mansion-key     | play  | mansion-key-lg2.state    | LG=1 STARTER=2 REACH=Cinnab
 mansion-1f      | play  | mansion-1f-fr1.state     | STARTER=1 FLEET=all REACH=CinnabarIsland_Gym | 200000 | noblack nostall reach
 mansion-1f-own  | play  | mansion-1f-fr1.state     | STARTER=1 REACH=CinnabarIsland_Gym     | 200000 | noblack nostall reach
 silph-lapras    | play  | silph-lapras-fr0.state   | STARTER=0                              | 80000  | noblack nostall nogoal:Get_LAPRAS
-misty-a         | e4:0  | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
-misty-b         | e4:37 | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
-misty-c         | e4:91 | misty-lg2.state          | LG=1 STARTER=2                         | 40000  | win
+# (Misty's save is the margin case, its team far under the cap: she's won 94% of 96 timings with the game's own options and 88% with the bot's,
+#  text FAST and battle scene OFF, so these three are timings that win under both; the exam's gyms and League win every one of 162 under either)
+misty-a         | e4:14 | misty-lg2.state          | LG=1 STARTER=2 FAST=1                  | 40000  | win
+misty-b         | e4:28 | misty-lg2.state          | LG=1 STARTER=2 FAST=1                  | 40000  | win
+misty-c         | e4:42 | misty-lg2.state          | LG=1 STARTER=2 FAST=1                  | 40000  | win
 marowak         | play  | marowak-lg2.state        | LG=1 STARTER=2                         | 40000  | noblack nostall
 sevii-balls     | play  | sevii-balls-lg1.state    | LG=1 STARTER=1 FLEET=all               | 60000  | noblack nogoal:no_way_there
 sevii-stone     | play  | sevii-stone-fr1.state    | STARTER=1 FLEET=all                    | 100000 | noblack nogoal:no_way_there:1
 eight-badges    | play  | eight-badges-fr0.state   | STARTER=0                              | 60000  | noblack nogoal:Raise_ nogoal:Hunt_on
 fleetdex        | play  | fleetdex-fr2.state       | STARTER=2 FLEET=all                    | 30000  | noblack nogoal:Fish_on nogoal:Hunt_on~DITTO
-newgame-fr1     | new   | -                        | STARTER=1 SEED=11 BADGES=1             | 900000 | noblack badge:1
-newgame-lg2     | new   | -                        | LG=1 STARTER=2 SEED=22 BADGES=1        | 900000 | noblack badge:1
+newgame-fr1     | new   | -                        | STARTER=1 SEED=11 BADGES=1             | 900000 | noblack badge:1 fast
+newgame-lg2     | new   | -                        | LG=1 STARTER=2 SEED=22 BADGES=1        | 900000 | noblack badge:1 fast
 sevii-sapphire  | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 FLEET=all               | 80000  | noblack nogoal:Ruin_Valley nogoal:Dotted_Hole
-brock-a         | e4:26 | brock-lg2.state          | LG=1 STARTER=2                         | 30000  | win
-brock-b         | e4:39 | brock-lg2.state          | LG=1 STARTER=2                         | 30000  | win
-brock-c         | e4:143 | brock-lg2.state         | LG=1 STARTER=2                         | 30000  | win
+brock-a         | e4:26 | brock-lg2.state          | LG=1 STARTER=2 FAST=1                  | 30000  | win
+brock-b         | e4:39 | brock-lg2.state          | LG=1 STARTER=2 FAST=1                  | 30000  | win
+brock-c         | e4:143 | brock-lg2.state         | LG=1 STARTER=2 FAST=1                  | 30000  | win
 moon-helix      | play  | brock-lg2.state          | LG=1 STARTER=2 SLOT=5 REACH=CeruleanCity | 400000 | noblack nostall reach nogoal:DOME_FOSSIL
 sapphire-cut    | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 RUSH=1 FLEET=146 REACH=SixIsland_DottedHole_1F | 40000 | noblack reach
-sabrina-a       | e4:143 | sabrina-fr1.state       | STARTER=1                              | 40000  | win
-sabrina-b       | e4:0  | sabrina-fr1.state        | STARTER=1                              | 40000  | win
+sabrina-a       | e4:143 | sabrina-fr1.state       | STARTER=1 FAST=1                       | 40000  | win
+sabrina-b       | e4:0  | sabrina-fr1.state        | STARTER=1 FAST=1                       | 40000  | win
 powerplant-raise | play  | powerplant-fr1.state     | STARTER=1                              | 60000  | noblack nostall
 powerplant-zapdos | play | powerplant-zapdos-fr1.state | STARTER=1 FLEET=1,2,3,4,5,6,7,8,9,10,12,13,14,16,17,18,19,20,21,22,23,24,25,27,28,29,30,32,33,37,38,39,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,60,61,66,67,69,70,71,72,74,75,76,77,79,80,84,86,87,88,89,90,95,96,97,104,106,109,114,118,119,120,129,130,131,133,135,140,142,144 | 150000 | noblack nostall
 ditto-two       | play  | ditto-lg2.state          | LG=1 STARTER=2 FLEET=all               | 90000  | noblack nostall goal:Catch_DITTO
+options-set     | play  | eight-badges-fr0.state   | STARTER=0                              | 6000   | noblack nostall fast

@@ -46,6 +46,7 @@ grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how s
             case $t in *:[0-9]*) max=${t##*:}; t=${t%:*} ;; esac
             t=$(echo "$t" | tr '_' ' '); n=$(grep -v -e '^STALL' -e '^END' -e '^REACHED' $log | grep -F "$t" | grep -v -F "$skip" | grep -c "")
             [ "$n" -gt "$max" ] && bad="$bad '$t'x$n" ;;
+        fast) grep -q '^OPTIONS text FAST scene OFF' $log || bad="$bad options-not-set" ;; # (the bot set the game's options: see bot.c optionsMenus)
         goal:*) t=$(echo "${c#goal:}" | tr '_' ' ')
             grep -v -e '^STALL' -e '^END' -e '^REACHED' $log | grep -q -F "$t" || bad="$bad no-goal-'$t'" ;;
         esac

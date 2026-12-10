@@ -231,6 +231,9 @@ typedef struct {
                                    holds to lend while a run lacks it), 0 for nothing; from what, and how (DEX_PROVIDE_RAISE...):
                                    the fleet's claim on it (see shareFleet) */
     int keptFrom;               /* an evolution it stopped (the fleet's last of a kind a run lacks, see dexKeepOne): that species */
+    bool optioning;             /* the game's own options being set (START, OPTION: text FAST, battle scene OFF; see optionsMenus) */
+    long optionsAt, optionsRest; /* ...since then; not again till then (a try that didn't get through) */
+    int optionsSeen, optionsTries; /* ...free looks (decisions on the field) in a row they've read as not set; tries that got nowhere */
     bool trade;                 /* the fleet has a link-cable trade lined up (fleet.c): to a Pokémon Center's 2F, and wait there */
     char tradeWhat[96];         /* ...what it is, for showing: "Trade KADABRA for run 2's GRAVELER, and back" */
     bool tradeReady;            /* ...there, free to walk: the fleet can plug the cable in */

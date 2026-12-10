@@ -109,7 +109,10 @@ Things to know:
     Hitmonchan). It's the run of that game and starter by default. `CARDS=folder` plays it knowing what the fleet's other
     runs would tell it, from copies of their saves in that folder (`run-NN.state` and `.txt`, as `states/fleet/` has them):
     what they own, hold to lend and lack. `PROVIDE` lines say what it makes for the fleet (a species no run holds while a
-    Champion lacks it), `KEPT` an evolution it stopped (the fleet's last of a kind that a run lacks).
+    Champion lacks it), `KEPT` an evolution it stopped (the fleet's last of a kind that a run lacks). The bot sets the game's
+    own options once it has a Pokémon (text FAST, battle scene OFF; battle style stays SHIFT: the plan uses its free switch): the
+    `OPTIONS` line at the end says how they stand, `FR_NO_OPTIONS=1` keeps a save's as they are, and `e4` and `exam` write
+    them in (`FAST=1`; `EXAM_OLD_OPTIONS=1` for the game's own), since they start in front of a fight.
   - `tools/bin/cards folder`: what those cards say: each species a Champion lacks, and who holds one to lend.
   - `tools/bin/statsdump states/fleet/stats [id...]`: prints the game records. With ids, every detail.
   - `tools/bin/exam`: replays fights against each gym leader, rival and the League, for a win rate. It builds them

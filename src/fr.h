@@ -174,6 +174,7 @@ typedef struct {
     int phase, row, quantity;
     int itemCount, items[16];
     int item, most;
+    bool buying; /* the Buy screen is up (CB2_BuyMenu), whatever it shows: the list, the quantity, the YES / NO to the price, the thanks */
 } FRShop;
 int frShop(FR *fr, FRShop *shop); /* the phase */
 
@@ -296,8 +297,15 @@ enum {
     FR_MENU_TM_CASE,       /* the TM Case's list (HMs first, then TMs, by number) */
     FR_MENU_TM_ACTIONS,    /* a TM or HM picked there: USE, GIVE, EXIT */
     FR_MENU_REPLACE_MOVE,  /* teaching one: "Should a move be deleted and replaced with X?" YES / NO */
+    FR_MENU_OPTIONS,       /* the Options screen (START, OPTION): the cursor its row (0 TEXT SPEED, 1 BATTLE SCENE, 2 BATTLE STYLE, 3 SOUND, 4 BUTTON
+                              MODE, 5 FRAME, 6 CANCEL), items[0-5] each one's setting as it stands there (text speed 0 slow, 1 mid, 2 fast;
+                              battle scene 1 off; battle style 1 set; sound 1 stereo): saved when it's left */
 };
-enum { FR_START_POKEDEX, FR_START_POKEMON, FR_START_BAG }; /* START menu items */
+enum { FR_START_POKEDEX, FR_START_POKEMON, FR_START_BAG, FR_START_PLAYER, FR_START_SAVE, FR_START_OPTION, FR_START_EXIT }; /* START menu items */
+/* The game's saved options (SaveBlock2): text speed (0 slow, 1 mid, 2 fast), battle scene off, battle style set. False if they
+   can't be read (the save block's pointer mid-change). */
+bool frOptions(FR *fr, int *textSpeed, bool *sceneOff, bool *styleSet);
+void frSetOptions(FR *fr, int textSpeed, bool sceneOff); /* for tests: written in, as bot.c's Options screen would leave them */
 bool frCanLearnTM(FR *fr, int species, int tm); /* tm: 0 for TM01 ... 49 for TM50, 50 for HM01 ... */
 enum { FR_ACTION_SUMMARY, FR_ACTION_SWITCH, FR_ACTION_CANCEL,     /* party actions; field moves from MENU_FIELD_MOVES (18) on, */
        FR_ACTION_FLY = 18 + 2 };                                  /* in the game's order (Flash, Cut, Fly...) */

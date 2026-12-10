@@ -7,6 +7,8 @@
 //   exam                   every exam, each starter, 6 timings
 //   exam -u 4              ...with every team 4 levels under the cap (each such set of saves is built once too)
 //   exam -v brock 2 40     one trial, printing what the bot's doing as it changes (starter 2, 40 idle frames)
+// Every trial runs with the game's options as the bot sets them (text FAST, battle scene OFF: see bot.c optionsMenus); EXAM_OLD_OPTIONS=1 for
+// the game's own (text MID, battle scene ON).
 #include "bot.h"
 #include "world.h"
 #include <ctype.h>
@@ -348,6 +350,7 @@ static Trial trial(int index, int starter, int delay, bool verbose) {
         snprintf(t.foe, sizeof t.foe, "no save");
         return t;
     }
+    if (!getenv("EXAM_OLD_OPTIONS")) frSetOptions(fr, 2, true); /* the game's options as the bot sets them (bot.c optionsMenus); EXAM_OLD_OPTIONS=1: as a save has them */
     frRun(fr, 0, delay);
     int foe = opponent(fr, e), heals = itemsHeld(fr, HEAL_ITEMS, 5), revives = itemsHeld(fr, REVIVES, 2);
     FRState start;
@@ -493,6 +496,7 @@ int main(int argc, char **argv) {
 
     /* The table: per exam, wins by starter, then on average over its wins: fainted, team HP left, items used. */
     if (under) printf("Teams %d levels under the cap\n", under);
+    printf("Options: %s\n", getenv("EXAM_OLD_OPTIONS") ? "as the saves have them (text MID, battle scene ON)" : "as the bot sets them (text FAST, battle scene OFF)");
     printf("%-15s %5s %5s %5s %6s %6s  %7s %5s %5s %7s  %s\n", "exam", "Bulb", "Squi", "Char", "all", "ready", "fainted", "hp%", "heals", "revives", "lost to");
     int allWins = 0, allTrials = 0;
     for (int k = 0; k < EXAM_COUNT; k++) {

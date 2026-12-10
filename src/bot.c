@@ -1268,6 +1268,11 @@ static int leagueNeed(FR *fr, int *want) {
 static int shop(Bot *b, FR *fr, const FRShop *sh) {
     b->activity = BOT_SHOP;
     if (b->leagueStock && (sh->phase == FR_SHOP_MENU || sh->phase == FR_SHOP_LIST)) b->leagueShopAt = frFrames(fr), b->leagueTalks = 0;
+    int left = 0;
+    if (b->sellNow && sh->buying && valuables(fr, &left) && left) /* a press landed on BUY as the menu came up (its A for the clerk's words, the frame the menu
+                                       was made: more of them with text fast), and valuables are still to sell: out of it, B by B, to the SELL row (in
+                                       the Buy screen's YES / NO "wait" below was for the bag's, and stood there till the 20 minutes were up) */
+        return press(b, FR_B, 4, 12, "B");
     if (sh->phase >= FR_SHOP_SELL) return sell(b, fr, sh);
     if (b->sellNow && (sh->phase == FR_SHOP_MENU || sh->phase == FR_SHOP_NONE)) { /* (none left to sell: on to buying) */
         int pressed = sell(b, fr, sh); /* between the menu and the bag: A for the clerk's words, nothing while the screen changes */
@@ -3541,6 +3546,53 @@ static int flyMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     return press(b, 0, 0, 4, "-"); /* the screen changing */
 }
 
+/* The game's own options (START, OPTION), once, when it's free on the field: TEXT SPEED fast and BATTLE SCENE off. The bot reads text
+   and menus and never watches an attack's animation, so they only cost frames: a wild battle takes about a quarter fewer, an hour of
+   training half as much EXP again. BATTLE STYLE stays SHIFT: its "Will RED change POKéMON?" is a free switch the team plan uses (see
+   battle). Opened by the first moment it's free and the options have read as not set 20 looks in a row; its menus below; a try
+   that gets nowhere in half a minute is closed and not tried again for 10 game minutes (then 2 hours). FR_NO_OPTIONS=1 (tests): not
+   at all, as a save has them. */
+static bool optionsSet(FR *fr) {
+    int speed;
+    bool off, set;
+    return !frOptions(fr, &speed, &off, &set) || (speed == 2 && off); /* (unreadable: as if set, nothing's pressed on a guess) */
+}
+
+static bool optionsJob(Bot *b, FR *fr, const FRState *s) {
+    static int never = -1;
+    if (never < 0) never = getenv("FR_NO_OPTIONS") != NULL;
+    if (never || b->mission != BOT_PLAY || optionsSet(fr)) return b->optionsSeen = 0, false;
+    if (++b->optionsSeen < 20 || frFrames(fr) < b->optionsRest) return false; /* (not on a misread: 20 free looks in a row) */
+    if (b->trade || b->healing || b->teaching || b->fishing || b->fieldMove || b->flyTo >= 0 || b->swapping || b->opening || b->teamOp != TEAM_NONE ||
+        b->breedStep || b->choiceRow >= 0 || b->shopping || b->getNational || !s->overworld || s->locked || s->battle) return false; /* (nothing else is
+                                       using the menus) */
+    if (!s->partyCount) return false; /* (not before the first Pokémon: the opening's scenes read START's flag, and with no party nothing here would close
+                                         the menu the game puts back up after the Options screen) */
+    b->optioning = true, b->optionsAt = frFrames(fr);
+    return true;
+}
+
+static int optionsMenus(Bot *b, FR *fr, const FRMenu *mu, bool late) {
+    b->activity = BOT_TEAM;
+    snprintf(b->goal, sizeof b->goal, "Options: text FAST, battle scene OFF");
+    because(b, "The game's own settings: it never watches an attack's animation, so it's fewer frames a battle");
+    switch (mu->menu) {
+    case FR_MENU_OPTIONS: /* TEXT SPEED first (RIGHT: mid to fast), BATTLE SCENE next (RIGHT: on to off), then B, which saves them */
+        if (late) return press(b, FR_B, 4, 16, "B");
+        if (!mu->count) return press(b, 0, 0, 4, "-"); /* (its struct not made yet) */
+        if (mu->cursor == 0) return mu->items[0] != 2 ? press(b, FR_RIGHT, 4, 10, "FAST") : press(b, FR_DOWN, 4, 10, "down");
+        if (mu->cursor == 1) return mu->items[1] != 1 ? press(b, FR_RIGHT, 4, 10, "OFF") : press(b, FR_B, 4, 16, "B: saved");
+        return press(b, FR_UP, 4, 10, "up"); /* (anywhere else: back up to them) */
+    case FR_MENU_START: /* OPTION; or, with them saved (the screen leaves START's menu up), out of it */
+        if (!late && !optionsSet(fr))
+            for (int i = 0; i < mu->count; i++)
+                if (mu->items[i] == FR_START_OPTION) return pickRow(b, mu->cursor, i, "OPTION");
+        return press(b, FR_B, 4, 12, "B");
+    default:
+        return mu->menu ? press(b, FR_B, 4, 12, "B") : press(b, 0, 0, 4, "-"); /* (the screen changing) */
+    }
+}
+
 /* A field move from the party menu (a STEP_FIELD's: b->fieldMove): START, POKéMON, whoever knows it, the move (its action is
    MENU_FIELD_MOVES, 18, on in the game's order). Picked, it's done: what it does is the game's, read through as usual. */
 static int fieldMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
@@ -4414,6 +4466,16 @@ static int decide(Bot *b, FR *fr) {
     FRSlots sl;
     if (s.partyCount && frSlots(fr, &sl)) return slots(b, fr, &sl); /* (B, as for a screen it doesn't know, would ask to quit) */
     FRMenu mu;
+    if (b->optioning && s.battle) b->optioning = false; /* (a battle came first, as START was swallowed by a trainer's sight: not a try that got nowhere) */
+    if (b->optioning && !s.battle) { /* the game's own options: START, OPTION, TEXT SPEED, BATTLE SCENE, B (see optionsMenus) */
+        bool up = frMenu(fr, &mu) != 0, late = frFrames(fr) - b->optionsAt > 30 * 60;
+        if (late && !up) b->optioning = false, b->optionsRest = optionsSet(fr) ? 0 : frFrames(fr) + (++b->optionsTries < 2 ? 10 : 120) * 3600;
+        else if (up || (!s.overworld && !late)) return optionsMenus(b, fr, &mu, late);
+        else if (optionsSet(fr)) { /* saved: START's menu comes back up over the field once it has faded in (optionsMenus closes it) */
+            if (s.locked) return press(b, 0, 0, 4, "-");
+            b->optioning = false, b->optionsTries = 0;
+        } else if (!s.locked) return press(b, FR_START, 4, 12, "START"); /* (the first press may have gone as it stepped) */
+    }
     if (b->healing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return healMenus(b, fr, &s, &mu);
     if (b->teaching && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) {
         if (!mu.menu) return press(b, FR_A, 4, 12, "A"); /* a message between screens ("Which move should be forgotten?") */
@@ -4768,6 +4830,7 @@ static int decide(Bot *b, FR *fr) {
     if (here != b->lastMap) b->lastMap = here, b->avoidCount = b->idleOnTarget = b->sameSpot = b->noWay = 0, b->steppedOff = false;
     b->sameSpot = s.x == b->lastX && s.y == b->lastY ? b->sameSpot + 1 : 0;
     b->lastX = s.x, b->lastY = s.y;
+    if (optionsJob(b, fr, &s)) return press(b, FR_START, 4, 12, "START"); /* (the game's own options: see optionsMenus) */
 
     /* Pick the goal tiles. */
     planned = b->pcRound ? 2 : 1, b->pcRound = false;

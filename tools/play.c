@@ -5,7 +5,8 @@
 // fleet's run n (1-6) for the one-of-a-set choices (Mt. Moon's fossil, the Dojo's ball); by default its run of LG and STARTER.
 // CARDS=folder: what the other runs' saves there would put on the fleet's cards (as SLOT's run), in place of FLEET; NOPROVIDE=1:
 // as if the other runs were on everything the fleet has to make (CLAIMED=30,64: on those). LACK=4,1 (NOHELD=133): as breed's. PROVIDE lines: what it makes for the fleet; KEPT: an evolution
-// it stopped.
+// it stopped. OPTIONS line, at the end: the game's options as they stand (the bot sets text FAST and battle scene OFF itself, see bot.c
+// optionsMenus); FR_NO_OPTIONS=1: it doesn't.
 #include "fleet.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -149,6 +150,10 @@ int main(int argc, char **argv) {
     }
     FRState s;
     frState(fr, &s);
+    int speed = 0;
+    bool off = false, set = false, read = frOptions(fr, &speed, &off, &set);
+    if (read) /* the game's own options as they stand (see bot.c optionsMenus), for the suite's `fast` check */
+        printf("OPTIONS text %s scene %s style %s\n", speed == 2 ? "FAST" : speed == 1 ? "MID" : "SLOW", off ? "OFF" : "ON", set ? "SET" : "SHIFT");
     printf("END %s badges %x done %d blacked %d: %s\n", frMapLabel(fr, s.mapGroup, s.mapNum), s.badges, b.done, b.blackedOut, b.goal);
     if (argc > 3) frSaveState(fr, argv[3]);
 }
