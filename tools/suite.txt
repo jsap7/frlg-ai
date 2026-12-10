@@ -2,7 +2,8 @@
 # name | how | save (states/suite/) | env | frames | checks
 #   how: play (tools/play from the save), e4:DELAY (tools/e4: a battle from its start, after DELAY idle frames), new (a new game)
 #   checks: noblack (no blackout), nostall (no stall the fleet would report), reach (REACH=Map in env got there),
-#           badge:N (got badge N), nogoal:TEXT[:MAX] (at most MAX goals with TEXT, _ for a space; 0 if left out), win (e4: the battle won)
+#           badge:N (got badge N), nogoal:TEXT[:MAX][~EXCEPT] (at most MAX goals with TEXT, _ for a space; 0 if left out; goals with
+#           EXCEPT don't count), goal:TEXT (at least one goal with TEXT), win (e4: the battle won)
 vr3f            | play  | vr3f-lg2.state           | LG=1 STARTER=2 REACH=IndigoPlateau_Exterior | 80000  | noblack nostall reach
 mtember-foot    | play  | mtember-lg0.state        | LG=1 STARTER=0                         | 150000 | noblack nostall nogoal:No_way_through
 mtember-fleet   | play  | mtember-fleet-lg0.state  | LG=1 STARTER=0 FLEET=all               | 60000  | noblack nostall nogoal:Mt._Ember
@@ -19,7 +20,7 @@ marowak         | play  | marowak-lg2.state        | LG=1 STARTER=2             
 sevii-balls     | play  | sevii-balls-lg1.state    | LG=1 STARTER=1 FLEET=all               | 60000  | noblack nogoal:no_way_there
 sevii-stone     | play  | sevii-stone-fr1.state    | STARTER=1 FLEET=all                    | 100000 | noblack nogoal:no_way_there:1
 eight-badges    | play  | eight-badges-fr0.state   | STARTER=0                              | 60000  | noblack nogoal:Raise_ nogoal:Hunt_on
-fleetdex        | play  | fleetdex-fr2.state       | STARTER=2 FLEET=all                    | 30000  | noblack nogoal:Fish_on nogoal:Hunt_on
+fleetdex        | play  | fleetdex-fr2.state       | STARTER=2 FLEET=all                    | 30000  | noblack nogoal:Fish_on nogoal:Hunt_on~DITTO
 newgame-fr1     | new   | -                        | STARTER=1 SEED=11 BADGES=1             | 900000 | noblack badge:1
 newgame-lg2     | new   | -                        | LG=1 STARTER=2 SEED=22 BADGES=1        | 900000 | noblack badge:1
 sevii-sapphire  | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 FLEET=all               | 80000  | noblack nogoal:Ruin_Valley nogoal:Dotted_Hole
@@ -32,3 +33,4 @@ sabrina-a       | e4:143 | sabrina-fr1.state       | STARTER=1                  
 sabrina-b       | e4:0  | sabrina-fr1.state        | STARTER=1                              | 40000  | win
 powerplant-raise | play  | powerplant-fr1.state     | STARTER=1                              | 60000  | noblack nostall
 powerplant-zapdos | play | powerplant-zapdos-fr1.state | STARTER=1 FLEET=1,2,3,4,5,6,7,8,9,10,12,13,14,16,17,18,19,20,21,22,23,24,25,27,28,29,30,32,33,37,38,39,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,60,61,66,67,69,70,71,72,74,75,76,77,79,80,84,86,87,88,89,90,95,96,97,104,106,109,114,118,119,120,129,130,131,133,135,140,142,144 | 150000 | noblack nostall
+ditto-two       | play  | ditto-lg2.state          | LG=1 STARTER=2 FLEET=all               | 90000  | noblack nostall goal:Catch_DITTO

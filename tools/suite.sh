@@ -41,10 +41,13 @@ grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how s
         reach) grep -q '^REACHED' $log || bad="$bad not-reached" ;;
         badge:*) grep -q "^BADGE ${c#badge:} at" $log || bad="$bad no-badge-${c#badge:}" ;;
         win) grep -q 'blacked 0' $log || bad="$bad lost" ;;
-        nogoal:*) t=${c#nogoal:}; max=0
+        nogoal:*) t=${c#nogoal:}; max=0 skip='@@@'
+            case $t in *\~*) skip=$(echo "${t#*\~}" | tr '_' ' '); t=${t%%\~*} ;; esac # (~EXCEPT: goals with that don't count)
             case $t in *:[0-9]*) max=${t##*:}; t=${t%:*} ;; esac
-            t=$(echo "$t" | tr '_' ' '); n=$(grep -v -e '^STALL' -e '^END' -e '^REACHED' $log | grep -c -F "$t")
+            t=$(echo "$t" | tr '_' ' '); n=$(grep -v -e '^STALL' -e '^END' -e '^REACHED' $log | grep -F "$t" | grep -v -F "$skip" | grep -c "")
             [ "$n" -gt "$max" ] && bad="$bad '$t'x$n" ;;
+        goal:*) t=$(echo "${c#goal:}" | tr '_' ' ')
+            grep -v -e '^STALL' -e '^END' -e '^REACHED' $log | grep -q -F "$t" || bad="$bad no-goal-'$t'" ;;
         esac
     done
     if [ -z "$bad" ]; then echo "PASS  $name"; else echo "FAIL  $name:$bad"; fi

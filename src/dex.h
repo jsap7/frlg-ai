@@ -118,7 +118,9 @@ int dexChoice(FR *fr, int choice);
    Vaporeon, another for Flareon: see dexMustMake; and one to raise into each that levels up from it, where no run can spare
    one of the forms between: a second Bulbasaur for Ivysaur, the first kept for the runs that lack Bulbasaur). From a parent of its family this run holds (party, PC, or the Day Care
    itself) and a Ditto. A loan from a run that holds one beats breeding, and so does catching one this run lacks in the wild
-   here (over 10%). parent: the parent's species (national); ditto: this run holds a Ditto (if not, the plan hunts one). */
+   here (over 10%). parent: the parent's species (national); ditto: this run holds a Ditto (if not, the plan hunts one). After the
+   Hall of Fame the plan wants two Dittos for each run, whatever there is to breed: one stays with the Day Care lady for every egg
+   (never lent, and not counted on the fleet's cards: fleetCopies), the other's kept in the party or PC, where it counts. */
 int dexBreed(FR *fr, int *parent, bool *ditto);
 /* One the fleet has to make (by evolving one, or hatching one): no run holds one to lend, and this run lacks it, or a run past
    its Hall of Fame does. A stone goes on an Eevee for one of these first (Vaporeon, Flareon). */

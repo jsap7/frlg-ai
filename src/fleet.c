@@ -53,8 +53,9 @@ typedef struct {
     int storedCount;            /* after the Hall of Fame: one of each Kanto species in its PC and not its party, to lend */
     struct { int species, id, box, slot, level, into; } stored[160]; /* (national; the game's id, and where; what trading evolves
                                                                          it into, held item or not) */
-    uint8_t copies[DEX_KANTO + 1]; /* how many of each it holds to lend (the party's, not eggs; after the Hall of Fame the PC's too):
-                                      an Eevee for each Eeveelution still to make (see dexBreed) */
+    uint8_t copies[DEX_KANTO + 1]; /* how many of each it holds to lend (the party's, not eggs; after the Hall of Fame the PC's and the
+                                      Day Care's two too, but not its Ditto: see fleetCopies): an Eevee for each Eeveelution still to make
+                                      (see dexBreed) */
 } Card;
 
 typedef struct {
@@ -587,11 +588,14 @@ void fleetCopies(FR *fr, uint8_t copies[DEX_KANTO + 1]) {
         int nat = frNational(fr, st[i].speciesId);
         if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
     }
-    FRDaycare dc; /* (the Day Care's two: a parent away for a hatch is still held, as dex.c's ownCopies counts it) */
+    FRDaycare dc; /* (the Day Care's two: a parent away for a hatch is still held, as dex.c's ownCopies counts it; not a Ditto, which
+                     stays with her for every egg and is never taken out to lend: runs 2-5 each read as holding one, and what lacked
+                     it waited on a loan no one could make) */
+    int ditto = dexTable(fr)->ditto;
     if (frDaycare(fr, &dc))
         for (int k = 0; k < 2; k++) {
             int nat = dc.species[k] ? frNational(fr, dc.species[k]) : 0;
-            if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
+            if (nat > 0 && nat <= DEX_KANTO && nat != ditto && copies[nat] < 255) copies[nat]++;
         }
 }
 

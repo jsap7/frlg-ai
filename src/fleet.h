@@ -92,7 +92,7 @@ bool fleetRecords(Fleet *f, StatsFleet *out);
 /* The feed is kept beside the saves (feed.bin), each slot's RunStats in run-NN.stats and every game's record in
    stats/game-NNNN.bin, so they outlast a restart. */
 /* How many of each Kanto species a game holds to lend, as its card counts them: the party's (not eggs) and, after the Hall of
-   Fame, the PC's and the Day Care's two. */
+   Fame, the PC's and the Day Care's two (a parent away for a hatch; not its Ditto, which stays with her and is never lent). */
 void fleetCopies(FR *fr, uint8_t copies[DEX_KANTO + 1]);
 /* For tests: what the fleet's cards would tell this game (dexFleet, dexFleetHeld) as run `self` (0 for run 1), from a folder of
    the fleet's saves (run-NN.state, with its run-NN.txt), this game as it stands in fr in place of its own. How many were read. */

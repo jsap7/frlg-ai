@@ -1,6 +1,6 @@
 // cards folder: what the fleet's cards say, from a folder of its saves (run-NN.state and run-NN.txt): each run's game, Hall of
 // Fame and Pokédex, then each Kanto species some Champion lacks: how many the runs hold to lend (party, and after the Hall of
-// Fame the PC and the Day Care), and whose. "none held" is what no loan can deliver: what the fleet has to make or catch.
+// Fame the PC and the Day Care, but not its Ditto), and whose. "none held" is what no loan can deliver: what the fleet has to make or catch.
 // ALL=1: every species, lacked or not.
 #include "fleet.h"
 #include <stdio.h>

@@ -872,7 +872,7 @@ static void provision(FR *fr, const Weigh *x, const Now *now, DexPlan *out) {
     }
     busy = busy > 10 ? 10 : busy;
     for (int s = 1; s < DEX_KANTO && fleetKnown && frFlag(fr, 0x82C); s++) { /* (not Mew) */
-        if (!mustMake(fr, s, own) || fleetProviding[s] || f < provideRest[s]) {
+        if (s == t->ditto || !mustMake(fr, s, own) || fleetProviding[s] || f < provideRest[s]) { /* (not Ditto: each run hunts its own two, see dexPlan) */
             provideSeen[s] = 0;
             continue;
         }
@@ -965,15 +965,13 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (x.best[s].how == DEX_BREED && x.t->ditto) needed[x.t->ditto] = true;
     }
     for (int s = 1; team && s <= DEX_KANTO; s++) needed[s] |= team[s];
-    /* Breeding at Four Island (see dexBreed): with no Ditto in hand, one caught (again, if it's in the Pokédex) */
+    /* Breeding at Four Island (see dexBreed) */
     int breedParent = 0;
     bool breedDitto = false;
-    int breed = dexBreed(fr, &breedParent, &breedDitto);
-    if (breed && !breedDitto && x.t->ditto > 0 && x.t->ditto <= DEX_KANTO) needed[x.t->ditto] = true;
+    int breed = dexBreed(fr, &breedParent, &breedDitto); /* (with none in hand, the two-Ditto rule below hunts one, as for all of them) */
     /* An in-game trade's bait already in the Pokédex but not in hand (the Abra evolved, the Spearow let go): another, caught
        again. Mr. Mime, Jynx and Farfetch'd waited on what no run would look for. */
     bool bait[DEX_SPECIES] = {0}, held[DEX_SPECIES] = {0};
-    if (breed && !breedDitto && x.t->ditto > 0) bait[x.t->ditto] = true;
     {
         FRState st;
         frState(fr, &st);
@@ -988,6 +986,15 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
                 bait[x.best[s].from] = true;
     }
     bool post = frFlag(fr, 0x82C); /* the Hall of Fame: "later" is now, so anything in the wild that's open is hunted, odds or not */
+    /* Two Dittos for each run after the Hall of Fame (the user's rule): one stays with the Day Care lady, the partner of every egg
+       and never lent, and one's kept in the party or PC, where the card counts it (see fleetCopies). Hunted till this run holds
+       both (caught again, if its Pokédex has one, and by this run for itself: not waited for as a loan): runs 2-5 each had one in
+       the Day Care and none a run could lend, and the card read it as held. */
+    if (post && x.t->ditto > 0 && x.t->ditto <= DEX_KANTO) {
+        int own[DEX_SPECIES];
+        ownCopies(fr, own);
+        if (own[x.t->ditto] < 2) needed[x.t->ditto] = bait[x.t->ditto] = true;
+    }
     for (int s = 1; s <= DEX_KANTO; s++) {
         DexEntry *e = &out->e[s];
         const Way *best = &x.best[s], *open = &x.openWild[s], *anywhere = &x.bestWild[s];
@@ -997,7 +1004,7 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (now.owned[s] && bait[s] && open->ok) { /* (caught before, wanted again: see bait) */
             e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
-            snprintf(e->text, sizeof e->text, "again, %s: %s", s == x.t->ditto && breed ? "for the Day Care" : "to trade or evolve", how);
+            snprintf(e->text, sizeof e->text, "again, %s: %s", s == x.t->ditto ? "two to keep" : "to trade or evolve", how);
         } else if (now.owned[s]) {
             e->action = DEX_OWNED;
             snprintf(e->text, sizeof e->text, "caught");
@@ -1024,7 +1031,7 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         } else if (needed[s] && open->ok) {
             e->action = DEX_NEED, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
-            snprintf(e->text, sizeof e->text, "%s %s", team && team[s] ? "for the team:" : "for a trade:", how);
+            snprintf(e->text, sizeof e->text, "%s %s", team && team[s] ? "for the team:" : s == x.t->ditto ? "two to keep:" : "for a trade:", how);
         } else if (best->ok && (!best->rare || !dexWild(best->how)) && !(post && best->need && open->ok) &&
                    !(post && open->ok && (best->how == DEX_RUN || best->how == DEX_VERSION || best->how == DEX_PRIZE))) { /* (a rare
                                        one's family: from the one hunted, or by trade; after the Hall of Fame, not waiting on what
@@ -1094,6 +1101,13 @@ static uint32_t stateKey(FR *fr) {
     frState(fr, &s);
     uint32_t h = 2166136261u;
     for (int i = 1; i <= DEX_KANTO; i++) h = (h ^ frOwned(fr, i)) * 16777619u;
+    int ditto = frFlag(fr, 0x82C) ? dexTable(fr)->ditto : 0;
+    if (ditto > 0 && ditto <= DEX_KANTO) { /* (the two Dittos' count: one caught into the PC ends the hunt now, not up to 10 game seconds
+                                       on, when another's thrown at) */
+        int own[DEX_SPECIES];
+        ownCopies(fr, own);
+        h = (h ^ (uint32_t)(own[ditto] < 2 ? own[ditto] + 1 : 3)) * 16777619u;
+    }
     h = (h ^ openNow(fr)) * 16777619u;
     for (int i = 0; i < s.partyCount; i++) h = (h ^ s.party[i].speciesId) * 16777619u;
     return (h ^ s.partyCount) * 16777619u;

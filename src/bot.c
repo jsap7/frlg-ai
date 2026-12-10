@@ -4091,6 +4091,8 @@ static int breedJob(Bot *b, FR *fr, const FRState *s, bool mayStart, Breeding *x
         if (n && n == t->ditto && d < 0) d = i;
         if (n && n != t->ditto && n < DEX_SPECIES && e && (t->egg[n] == e || (t->egg[n] == 29 && e == 32)) && t->breeds[n] && (p < 0 || n == b->breedParent)) p = i;
     }
+    if (x->dcDitto >= 0) d = -1; /* (one's with her already: a second in the party, one of each run's two, isn't wanted for her, and is the best to
+                                    put in the PC for room) */
     /* Who'd go to the PC to make room: not an egg, nor one to leave with her, nor one holding mail, nor the only one left that
        knows a field move (they only work from the party: the hatchling has its parent's Cut); the lowest level, then a
        hatchling (lent from the party there's no trip to the PC for it: run 5 put its Squirtle away, took it out again for the
