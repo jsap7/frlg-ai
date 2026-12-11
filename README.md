@@ -120,7 +120,7 @@ Things to know:
     own options once it has a Pokémon (text FAST, battle scene OFF; battle style stays SHIFT: the plan uses its free switch): the
     `OPTIONS` line at the end says how they stand, `FR_NO_OPTIONS=1` keeps a save's as they are, and `e4` and `exam` write
     them in (`FAST=1`; `EXAM_OLD_OPTIONS=1` for the game's own), since they start in front of a fight. After the Hall of Fame, with
-    money short, it sells what the bag holds that nothing uses (vitamins, Rare Candies, incense, TMs...: bot.c's VALUABLES) at the nearest
+    money short (under ₽30,000) or the Items pocket full, it sells what the bag holds that nothing uses (vitamins, Rare Candies, incense, TMs...: bot.c's VALUABLES) at the nearest
     Mart before its long jobs; `FR_NO_SELL=1` makes it sell nothing, for a save that holds that stock and a scenario that isn't about it.
     The League again for its prize money is off (a loss ends a Hall-of-Fame game, run 3's): `FR_MONEY_REMATCH=1` turns it back on for a test,
     and any rematch, that or Oak's National Dex scene, is put off, half an hour at a time, till the bag holds fifteen Revives and twenty healing

@@ -39,15 +39,15 @@ sabrina-a       | e4:143 | sabrina-fr1.state       | STARTER=1 FAST=1           
 sabrina-b       | e4:0  | sabrina-fr1.state        | STARTER=1 FAST=1                       | 40000  | win
 powerplant-raise | play  | powerplant-fr1.state     | STARTER=1                              | 60000  | noblack nostall
 powerplant-zapdos | play | powerplant-zapdos-fr1.state | STARTER=1 FLEET=1,2,3,4,5,6,7,8,9,10,12,13,14,16,17,18,19,20,21,22,23,24,25,27,28,29,30,32,33,37,38,39,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,60,61,66,67,69,70,71,72,74,75,76,77,79,80,84,86,87,88,89,90,95,96,97,104,106,109,114,118,119,120,129,130,131,133,135,140,142,144 | 150000 | noblack nostall
-ditto-two       | play  | ditto-lg2.state          | LG=1 STARTER=2 FLEET=all FR_LIVING=0   | 90000  | noblack nostall goal:Catch_DITTO
+ditto-two       | play  | ditto-lg2.state          | LG=1 STARTER=2 FLEET=all FR_LIVING=0 FR_NO_SELL=1 | 90000  | noblack nostall goal:Catch_DITTO
 options-set     | play  | eight-badges-fr0.state   | STARTER=0                              | 6000   | noblack nostall fast
 # (the living dex, living.h: live saves of run 1 (FireRed) and run 4 (LeafGreen) as they were when it began, 45 and 49 of 150 held; it breeds first, at Four Island's Day Care)
 living-hatch    | play  | living-fr0.state         | STARTER=0                              | 40000  | noblack nostall goal:For_the_living_dex
-living-hatch-lg | play  | living-lg0.state         | LG=1 STARTER=0                         | 40000  | noblack nostall goal:For_the_living_dex
+living-hatch-lg | play  | living-lg0.state         | LG=1 STARTER=0 FR_NO_SELL=1            | 40000  | noblack nostall goal:For_the_living_dex
 # (run 4 at the end of an evolution, a move to forget: B was held through "Delete a move to make room?" and "Stop learning it?", both No, for good: the
 #  bot holds B only till the sprites have cycled, state 8, where it stops an evolution; this save is the scene's end, the Charmeleon a Charizard, its copy left
 #  "the fleet's last" and the choice made again)
-evolve-move     | play  | evolve-move-lg0.state    | LG=1 STARTER=0 SLOT=4                  | 20000  | noblack nostall nogoal:Keep_CHARMELEON
+evolve-move     | play  | evolve-move-lg0.state    | LG=1 STARTER=0 SLOT=4 FR_NO_SELL=1     | 20000  | noblack nostall nogoal:Keep_CHARMELEON
 # (run 5 at an evolution's move to forget, the choice from a battle before: slot 0, Strength, an HM, "HM moves can't be forgotten now", for good)
 evolve-hm       | play  | evolve-hm-lg1.state      | LG=1 STARTER=1 SLOT=5                  | 6000   | noblack nostall goal:Wild_battle
 # (run 2 on Seafoam B4F with ₽508 and no balls: B3F's boulders set aside for Articuno, but "the current stopped" wasn't, and it waited there for good, goal "Start the game")

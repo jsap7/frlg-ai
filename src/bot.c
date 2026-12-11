@@ -1450,8 +1450,8 @@ static bool rematchStocked(FR *fr) {
                                        to fifteen before the rest, and then it's this again at the door) */
 }
 
-/* At a Poké Mart's counter: BUY, balls (the best kind it sells that the money buys ten of, else the cheapest), as many
-   as wanted, YES, and out again, by what's on screen. A press the game wasn't ready for (the list fades in) just gets
+/* At a Poké Mart's counter: BUY, balls (the cheapest kind on sale: Ultra only where nothing else is sold, or for a shiny; a legendary's
+   stock is fifty Poké Balls' worth of whatever it is: see stockFor), as many as wanted, YES, and out again, by what's on screen. A press the game wasn't ready for (the list fades in) just gets
    made again. A says YES and reads on; B only leaves. Valuables are sold first, when they're to be (see sell). On a trip
    for the League's stock (leagueStock), that first. */
 static int shop(Bot *b, FR *fr, const FRShop *sh) {
@@ -1797,9 +1797,10 @@ static bool labelEndsWith(FR *fr, int map, const char *suffix) {
     return a >= b && !strcmp(label + a - b, suffix);
 }
 
-/* Where to go for balls: a Mart that sells Poké Balls if there's a way there from here (walked, flown or sailed: see labelEndsWith's "_PokeMart"), else the
+/* Where to go for balls: a Mart that sells Poké Balls if there's a way there from here (walked or flown: see labelEndsWith's "_PokeMart"), else the
    nearest Mart of any kind. A catch costs about ₽440 in Poké Balls, ₽1,240 in Great Balls and ₽1,930 in Ultra Balls (the fleet's own after the Hall of Fame),
-   and Four Island's Mart, where the Day Care keeps them, sells only Ultra Balls: two runs of a rehearsal fleet spent ₽42,600 and ₽50,000 on balls in half an hour. */
+   and Four Island's Mart, where the Day Care keeps them, sells only Ultra Balls: a rehearsal fleet's runs 2, 4 and 6 spent ₽66,600, ₽86,600 and ₽72,000 on balls
+   in fourteen to twenty-three game hours. */
 static const char *ballMart(Bot *b, FR *fr, int here, int x, int y) {
     WorldRoute r;
     (void)b;
