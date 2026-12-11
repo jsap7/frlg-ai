@@ -2167,6 +2167,10 @@ static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, co
     return -1;
 }
 
+/* No balls to throw and none to be had now (short of money, or no Mart a walk or a sail away: the Seagallop resting after a
+   loop), after the Hall of Fame: worked out as each plan starts (see decide), for legendAside */
+static _Thread_local bool ballsOut;
+
 /* In Seafoam with its boulders still to do (after the Hall of Fame, Articuno not caught): nothing else till they're down, since
    leaving puts B3F's back (run 6 went for Zapdos between two, and did B3F's three times over). Victory Road the same, and
    Route 23's north end, till the Plateau's been reached (and then it's flown back to): leaving sets its boulders back (on
@@ -2180,14 +2184,19 @@ static bool boulderPuzzle(FR *fr, const FRState *s) {
     bool now = boulderPuzzleAt(fr, s);
     long f = frFrames(fr);
     int map = s->mapGroup << 8 | s->mapNum;
+    const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
+    bool positional = !strcmp(here, "MtEmber_Exterior") || !strncmp(here, "MtEmber_SummitPath", 18); /* (where "done" goes by where the bot stands;
+                                       not the summit's room: its boulders done, Moltres is next, at once, or the story's next step went off
+                                       with the two minutes' hold, to Cerulean Cave over the sea, which put them back: run 6, round and round) */
     if (now) hold.fr = fr, hold.map = map, hold.until = f + 2 * 3600;
-    else if (hold.fr == fr && hold.map == map && f < hold.until && f + 2 * 3600 >= hold.until) now = true;
+    else if (positional && hold.fr == fr && hold.map == map && f < hold.until && f + 2 * 3600 >= hold.until) now = true;
     return now;
 }
 
 static bool boulderPuzzleAt(FR *fr, const FRState *s) {
     const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
-    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !had(fr, 144) && !strncmp(here, "SeafoamIslands_", 15)) return true;
+    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !had(fr, 144) && !ballsOut && !strncmp(here, "SeafoamIslands_", 15)) return true; /* (with no balls to
+                                       throw at it the boulders are set aside, see legendAside: not a puzzle to stay in, or the jobs it keeps back never come) */
     if (!frFlag(fr, 0x82C) && !frFlag(fr, 0x899) && (!strncmp(here, "VictoryRoad_", 12) || plateauFirst(fr, s))) return true;
     bool path = !strncmp(here, "MtEmber_SummitPath", 18); /* (the way between the foot and the summit is part of it: a step on either's boulders not done, the raise for the
                                        living dex went off from there for the PC, and the story came back for them, again and again: run 3) */
@@ -2230,6 +2239,9 @@ static bool afterRainbow(FR *fr, int step) {
     return rainbow >= 0 && mewtwo > rainbow && step > rainbow && step <= mewtwo;
 }
 
+/* A boulder puzzle's steps: the boulders, and Seafoam's last, "the current stopped" (B4F's script sets 0x2D3 on arriving once B3F's are down). */
+static bool puzzleStep(int step) { return STORY[step].kind == STEP_BOULDER || (STORY[step].kind == STEP_GO && STORY[step].flag == 0x2D3); }
+
 static bool legendAside(const Bot *b, FR *fr, int step);
 static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
     if (frFlag(fr, 0x82C) && afterRainbow(fr, step) && dexFleetHas(150) && kantoOwned(fr) < 150) return true;
@@ -2240,8 +2252,9 @@ static bool storyPast(const Bot *b, FR *fr, const FRState *s, int step) {
     /* A boulder after one set aside that isn't done: a puzzle's boulders go in order (and Mt. Ember's foot is the way to its summit),
        so it waits with that one. Mt. Ember's summit, "a boulder up" set aside by two stalls at the foot, was on to "one left", whose
        boulder that one's blocks: Strength, stuck, out and in to put them back, and again, for hours (stuck-06-1-3 to 6) */
-    return frFlag(fr, 0x82C) && step > 0 && STORY[step].kind == STEP_BOULDER && STORY[step - 1].kind == STEP_BOULDER && !stepDone(fr, s, step - 1) &&
-           storyPast(b, fr, s, step - 1);
+    return frFlag(fr, 0x82C) && step > 0 && puzzleStep(step) && STORY[step - 1].kind == STEP_BOULDER && !stepDone(fr, s, step - 1) &&
+           storyPast(b, fr, s, step - 1); /* (Seafoam's "current stopped" after B3F's last boulder: waited at B4F for good, its flag never set with the
+                                       boulders set aside, run 2 with no balls and ₽508) */
 }
 
 /* A stall on something (see decide): counted, and from the second, set aside for 2 game hours, then 4, 6... Post-game runs
@@ -3896,7 +3909,7 @@ static int legendPast(const Bot *b, FR *fr, int step) {
         const DexEntry *e = &dexNow(fr)->e[n]; /* (a one-off's errand goes by its script: see getErrand) */
         return !had(fr, n) && !catchAside(b, fr, n) && !gone && !(e->how == DEX_STATIC && e->script && skipped(b, fr, e->script));
     };
-    if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map) return 0;
+    if (!frFlag(fr, 0x82C) || !puzzleStep(step) || !map) return 0;
     if (!strncmp(map, "SeafoamIslands_", 15)) return wanted(144) ? 144 : 0;
     bool summit = !strcmp(map, "MtEmber_Summit");
     if (!summit && strcmp(map, "MtEmber_Exterior")) return 0;
@@ -3904,10 +3917,6 @@ static int legendPast(const Bot *b, FR *fr, int step) {
     bool leafGreen = frRead(fr, 0x080000AC, 4) == ('B' | 'P' << 8 | 'G' << 16 | 'E' << 24);
     return !summit && leafGreen && wanted(126) ? 126 : 0;
 }
-
-/* No balls to throw and none to be had now (short of money, or no Mart a walk or a sail away: the Seagallop resting after a
-   loop), after the Hall of Fame: worked out as each plan starts (see decide), for legendAside */
-static _Thread_local bool ballsOut;
 
 /* A legendary's boulder puzzle (Seafoam's, Mt. Ember's: see legendPast) with nothing left it's for now: what's still to get
    there set aside by a long catch's tally (two game hours), or counted gone, so the boulders wait too (had or fought, they're
@@ -3918,7 +3927,7 @@ static _Thread_local bool ballsOut;
    back up to push them, for good. */
 static bool legendAside(const Bot *b, FR *fr, int step) {
     const char *map = STORY[step].map;
-    if (!frFlag(fr, 0x82C) || STORY[step].kind != STEP_BOULDER || !map ||
+    if (!frFlag(fr, 0x82C) || !puzzleStep(step) || !map ||
         (strncmp(map, "SeafoamIslands_", 15) && strcmp(map, "MtEmber_Summit") && strcmp(map, "MtEmber_Exterior")))
         return false;
     return !legendPast(b, fr, step) || ballsOut;

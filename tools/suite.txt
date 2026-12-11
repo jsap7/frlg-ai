@@ -48,3 +48,7 @@ living-hatch-lg | play  | living-lg0.state         | LG=1 STARTER=0             
 evolve-move     | play  | evolve-move-lg0.state    | LG=1 STARTER=0 SLOT=4                  | 20000  | noblack nostall nogoal:Keep_CHARMELEON
 # (run 5 at an evolution's move to forget, the choice from a battle before: slot 0, Strength, an HM, "HM moves can't be forgotten now", for good)
 evolve-hm       | play  | evolve-hm-lg1.state      | LG=1 STARTER=1 SLOT=5                  | 6000   | noblack nostall goal:Wild_battle
+# (run 2 on Seafoam B4F with ₽508 and no balls: B3F's boulders set aside for Articuno, but "the current stopped" wasn't, and it waited there for good, goal "Start the game")
+seafoam-aside   | play  | seafoam-aside-fr1.state  | STARTER=1 SLOT=2                       | 6000   | noblack nostall nogoal:Start_the_game
+# (run 6 on Mt. Ember's summit, its boulders pushed: Moltres at once, not the story's next step, Cerulean Cave over the sea, which put them back, round and round)
+mtember-summit  | play  | mtember-summit-lg1.state | LG=1 STARTER=2 SLOT=6                  | 8000   | noblack nostall goal:Catch_MOLTRES nogoal:Sail_from_One_Island
