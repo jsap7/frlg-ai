@@ -118,6 +118,9 @@ Things to know:
   - `tools/bin/living folder`: the living dex plan of each run in a folder of saves (`run-NN.state` and `.txt`): how many of the 150
     it holds, and for each species still to get how the plan gets it; `FR_LIVING=0` turns the living dex off for a replay, and
     `FR_TEST_SWAP=1` makes a fleet test line up swaps of whatever the runs hold.
+  - `tools/bin/evotest save.state slot species [out.state]`: makes a party Pokémon that species (0: as it is) one EXP short of its
+    evolution and first in the party, then plays the bot from the save: to watch the evolution scene, or B stopping it (`FR_KEEPALL=1`:
+    every evolution is stopped, as the living dex stops a last specimen). `LG=1 STARTER=n FRAMES=n` as for `play`.
   - `tools/bin/statsdump states/fleet/stats [id...]`: prints the game records. With ids, every detail.
   - `tools/bin/exam`: replays fights against each gym leader, rival and the League, for a win rate. It builds them
     from a late-game save of your own (8 badges, Silph Co done) at `states/exams/base-fr.state`; see the top of

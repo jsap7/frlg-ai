@@ -4668,9 +4668,10 @@ static int decide(Bot *b, FR *fr) {
         if (b->switchTo >= 0) b->switchTries++;
         return press(b, FR_A, 4, 16, "A");
     }
-    static _Thread_local struct { const Bot *b; int from, slot; bool keep; } evolution; /* (decided as each one starts: the copies
+    static _Thread_local struct { const Bot *b; int from, slot, off; long since; bool keep, held; } evolution; /* (decided as each one starts: the copies
                                        change as it's done, and the last of two Bulbasaurs, the other evolving, read as one to keep) */
-    if (!s.evolving) evolution.b = NULL;
+    if (s.evolving) evolution.off = 0;
+    else if (++evolution.off > 90) evolution.b = NULL; /* (a scene is over after a few seconds off it, not a frame between two screens of it) */
     if (s.evolving) { /* B would cancel it */
         int from = 0, into = 0, slot = -1;
         bool stops = false, evolving = frEvolvingMon(fr, &from, &into, &slot, &stops);
@@ -4678,9 +4679,16 @@ static int decide(Bot *b, FR *fr) {
         frSpeciesName(fr, evolving ? from : s.party[0].speciesId, name), frSpeciesName(fr, into, to);
         b->activity = BOT_EVOLVE;
         if (evolving && (evolution.b != b || evolution.from != from || evolution.slot != slot))
-            evolution.b = b, evolution.from = from, evolution.slot = slot,
+            evolution.b = b, evolution.from = from, evolution.slot = slot, evolution.since = frFrames(fr),
             evolution.keep = stops && frFlag(fr, 0x82C) && (dexKeepOne(fr, frNational(fr, from)) || (livingOn(fr) && !livingAllows(fr, frNational(fr, from), frNational(fr, into)))); /* (the living dex: never the
                                        last of a species, see living.h) */
+        if (evolving && (evolution.b == b && evolution.since == frFrames(fr))) evolution.held = evolution.keep; /* (what was decided, for the words after it) */
+        /* Too late for B: it stops the evolution in the state the two sprites cycle in (8), and after that it's only "No": to "Delete a
+           move to make room for it?" and to "Stop learning it?", round and round for good (three runs sat there for an hour, an evolution
+           that had gone through, or one stopped with a move to learn, and the choice made again, "the fleet's last of its kind" now that
+           the Pokémon's no longer one, B held). The Pokémon being what it becomes, or twenty game seconds of B, ends it as well. */
+        if (evolving && evolution.keep && (frEvolutionState(fr) > 8 || (slot >= 0 && slot < s.partyCount && s.party[slot].speciesId == into) ||
+                                           frFrames(fr) - evolution.since > 1200)) evolution.keep = false;
         if (evolving && evolution.keep) { /* the fleet's last of its kind, and a run lacks it: kept as it is, to lend (B held through the
                                        scene stops it, as it would every level after: an Ivysaur raised for the runs that lack one,
                                        fighting on, would have been a Venusaur) */
@@ -4688,6 +4696,11 @@ static int decide(Bot *b, FR *fr) {
             snprintf(b->goal, sizeof b->goal, "Keep %s from evolving", name);
             because(b, "The fleet's last %s, and a run lacks it: kept to lend, not made a %s", name, to);
             return press(b, FR_B, 30, 2, "B");
+        }
+        if (evolving && evolution.held && slot >= 0 && slot < s.partyCount && s.party[slot].speciesId != into) { /* (stopped: the scene's words on) */
+            snprintf(b->goal, sizeof b->goal, "%s stopped evolving", name);
+            because(b, "B stopped it: on through the scene's words, A (a move to learn is Yes to forget one)");
+            return press(b, FR_A, 4, 16, "A");
         }
         snprintf(b->goal, sizeof b->goal, "%s is evolving!", name);
         because(b, "Letting it happen: B would stop it");

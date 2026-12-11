@@ -42,3 +42,7 @@ options-set     | play  | eight-badges-fr0.state   | STARTER=0                  
 # (the living dex, living.h: live saves of run 1 (FireRed) and run 4 (LeafGreen) as they were when it began, 45 and 49 of 150 held; it breeds first, at Four Island's Day Care)
 living-hatch    | play  | living-fr0.state         | STARTER=0                              | 40000  | noblack nostall goal:For_the_living_dex
 living-hatch-lg | play  | living-lg0.state         | LG=1 STARTER=0                         | 40000  | noblack nostall goal:For_the_living_dex
+# (run 4 at the end of an evolution, a move to forget: B was held through "Delete a move to make room?" and "Stop learning it?", both No, for good: the
+#  bot holds B only till the sprites have cycled, state 8, where it stops an evolution; this save is the scene's end, the Charmeleon a Charizard, its copy left
+#  "the fleet's last" and the choice made again)
+evolve-move     | play  | evolve-move-lg0.state    | LG=1 STARTER=0 SLOT=4                  | 20000  | noblack nostall nogoal:Keep_CHARMELEON

@@ -217,6 +217,7 @@ int frEvolution(FR *fr, int species, int *into);   /* the level it evolves at by
 /* The evolution scene playing (Task_EvolutionScene): the species evolving and what it becomes (the game's ids), its party slot,
    and whether B can stop it (a level's can); false with none */
 bool frEvolvingMon(FR *fr, int *species, int *into, int *slot, bool *canStop);
+int frEvolutionState(FR *fr); /* its state (0-22), -1 with none: B stops the evolution in state 8 only (the two sprites cycling), not after */
 uint32_t frExperience(FR *fr, int growth, int level); /* the total EXP a Pokémon of that growth rate has at that level */
 
 /* The PC's 14 boxes of 30. */

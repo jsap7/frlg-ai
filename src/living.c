@@ -187,6 +187,7 @@ bool livingSpare(FR *fr, int national) {
 
 bool livingAllows(FR *fr, int from, int into) {
     (void)into;
+    if (getenv("FR_KEEPALL")) return false; /* TEST: every evolution is stopped (to see B stop one) */
     return livingSpare(fr, from);
 }
 

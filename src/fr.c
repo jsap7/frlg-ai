@@ -1298,6 +1298,15 @@ bool frEvolvingMon(FR *fr, int *species, int *into, int *slot, bool *canStop) {
     return true;
 }
 
+/* Task_EvolutionScene's state (data[0]): B stops the evolution only in state 8, the cycling of the two sprites, and not after it. */
+int frEvolutionState(FR *fr) {
+    static _Thread_local FR *at;
+    static _Thread_local uint32_t task;
+    if (at != fr) at = fr, task = frSym(fr, "Task_EvolutionScene");
+    int i = task ? findTask(fr, task) : -1;
+    return i < 0 ? -1 : (int16_t)frRead(fr, fr->tasks + 0x28 * i + 8, 2);
+}
+
 uint32_t frExperience(FR *fr, int growth, int level) { /* gExperienceTables[growth][level] */
     return fr->experience && growth >= 0 && growth < 6 && level >= 0 && level <= 100 ? frRead(fr, fr->experience + 4 * (101 * growth + level), 4) : 0;
 }
