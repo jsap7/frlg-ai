@@ -2171,16 +2171,32 @@ static int seagallop(Bot *b, FR *fr, int here, int x, int y, int destination, co
    leaving puts B3F's back (run 6 went for Zapdos between two, and did B3F's three times over). Victory Road the same, and
    Route 23's north end, till the Plateau's been reached (and then it's flown back to): leaving sets its boulders back (on
    replay, run 6 walked out of 3F for Viridian's PC, to raise a Zubat). */
+static bool boulderPuzzleAt(FR *fr, const FRState *s);
+/* In one of those, and for two game minutes after it was last so on that map: where the bot stands decides some of what "done" means (past the
+   boulders), so a step west of the line read as done and the raise (the living dex's, with dozens of spares) went off for the PC, while the
+   story, east of it, came back for the boulders, over and over (run 3, five stalls on Mt. Ember's foot) */
 static bool boulderPuzzle(FR *fr, const FRState *s) {
+    static _Thread_local struct { FR *fr; int map; long until; } hold;
+    bool now = boulderPuzzleAt(fr, s);
+    long f = frFrames(fr);
+    int map = s->mapGroup << 8 | s->mapNum;
+    if (now) hold.fr = fr, hold.map = map, hold.until = f + 2 * 3600;
+    else if (hold.fr == fr && hold.map == map && f < hold.until && f + 2 * 3600 >= hold.until) now = true;
+    return now;
+}
+
+static bool boulderPuzzleAt(FR *fr, const FRState *s) {
     const char *here = frMapLabel(fr, s->mapGroup, s->mapNum);
     if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !had(fr, 144) && !strncmp(here, "SeafoamIslands_", 15)) return true;
     if (!frFlag(fr, 0x82C) && !frFlag(fr, 0x899) && (!strncmp(here, "VictoryRoad_", 12) || plateauFirst(fr, s))) return true;
-    for (int k = 0; ((!strcmp(here, "MtEmber_Summit") && !frFlag(fr, 0x52)) || !strcmp(here, "MtEmber_Exterior")) && k < STORY_COUNT; k++) /* Mt.
+    bool path = !strncmp(here, "MtEmber_SummitPath", 18); /* (the way between the foot and the summit is part of it: a step on either's boulders not done, the raise for the
+                                       living dex went off from there for the PC, and the story came back for them, again and again: run 3) */
+    for (int k = 0; ((!strcmp(here, "MtEmber_Summit") && !frFlag(fr, 0x52)) || !strcmp(here, "MtEmber_Exterior") || path) && k < STORY_COUNT; k++) /* Mt.
                                        Ember's summit the same: its boulders before Moltres (the errand walked at Moltres with them
                                        in the way: run 1, "No way through"); and its foot's (stepDone says when they're done), as
                                        between pushes the planner, going by where boulders start, sees the way past them open: run
                                        4's errand for Moltres and its hunt for Magmar walked into the boulder */
-        if (STORY[k].kind == STEP_BOULDER && STORY[k].map && !strcmp(STORY[k].map, here) && !stepDone(fr, s, k)) return true;
+        if (STORY[k].kind == STEP_BOULDER && STORY[k].map && (path ? !strncmp(STORY[k].map, "MtEmber_", 8) : !strcmp(STORY[k].map, here)) && !stepDone(fr, s, k)) return true;
     return false;
 }
 
