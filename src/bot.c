@@ -171,6 +171,22 @@ static int fishFrom(const FRMap *m, int x, int y) {
     return -1;
 }
 
+/* Spots a rod was refused at, kept per Bot (and so per run), a map and a tile each: the game answers "This isn't the time to use that!" from a raised platform's
+   edge (a Safari Zone East tile at elevation 4 beside water at 1; run 5 tried it, "Get the SUPER ROD out of the bag" and out again, a stall every ten minutes and
+   ₽500 a trip). Ground at elevation 3 first, and a refused spot not again. */
+static _Thread_local struct { const Bot *b; int n; int at[24][3]; long usedAt; } noFish;
+static bool noFishHas(const Bot *b, int map, int x, int y) {
+    for (int i = 0; noFish.b == b && i < noFish.n; i++)
+        if (noFish.at[i][0] == map && noFish.at[i][1] == x && noFish.at[i][2] == y) return true;
+    return false;
+}
+static void noFishAdd(const Bot *b, int map, int x, int y) {
+    if (noFish.b != b) memset(&noFish, 0, sizeof noFish), noFish.b = b;
+    if (noFishHas(b, map, x, y)) return;
+    if (noFish.n == 24) memmove(noFish.at[0], noFish.at[1], 23 * sizeof noFish.at[0]), noFish.n--;
+    noFish.at[noFish.n][0] = map, noFish.at[noFish.n][1] = x, noFish.at[noFish.n][2] = y, noFish.n++;
+}
+
 /* Which way a ledge tile can be hopped (an index into DX/DY), or -1. */
 static int ledge(const FRMap *m, int i) {
     int b = m->behavior[i];
@@ -2819,7 +2835,10 @@ static int rodMenus(Bot *b, FR *fr, const FRMenu *mu) {
         if (pocket != 1) return press(b, pocket < 1 ? FR_RIGHT : FR_LEFT, 4, 12, pocket < 1 ? "right" : "left");
         return pickRow(b, index, slot, rod);
     }
-    case FR_MENU_ITEM_ACTIONS: return pickRow(b, mu->cursor, 0, "USE");
+    case FR_MENU_ITEM_ACTIONS:
+        if (noFish.b != b) memset(&noFish, 0, sizeof noFish), noFish.b = b;
+        noFish.usedAt = frFrames(fr); /* (USE: if the line doesn't go out, the game refused it here: see noFish) */
+        return pickRow(b, mu->cursor, 0, "USE");
     case FR_MENU_NONE: return press(b, 0, 0, 4, "wait"); /* between screens */
     }
     b->fishing = false; /* not where it should be: out, and try again from the field */
@@ -4859,7 +4878,12 @@ static int decide(Bot *b, FR *fr) {
         if (fish >= FR_FISH_HOOKED) return press(b, FR_A, 2, 2, "A");
         return press(b, 0, 0, 1, "-");
     }
-    if (b->fishing && frFrames(fr) - b->fishingAt > 600) b->fishing = false; /* the menus never got there: from the field again */
+    if (b->fishing && frFrames(fr) - b->fishingAt > 600) { /* the menus never got there: from the field again, and not from this tile (the game refuses the rod at some
+                                       shores: see noFish) */
+        b->fishing = false;
+        if (noFish.b == b && noFish.usedAt >= b->fishingAt) noFishAdd(b, s.mapGroup << 8 | s.mapNum, s.x, s.y); /* (only if the rod was used: a swallowed START, a battle,
+                                       isn't a refusal) */
+    }
     if (b->fishing && s.partyCount && !s.battle && (frMenu(fr, &mu) || !s.overworld) && !mu.battle) return rodMenus(b, fr, &mu);
     FRShop mart;
     if (s.bag && b->shopping && b->talking && frShop(fr, &mart) >= FR_SHOP_SELL) return shop(b, fr, &mart); /* the bag a Mart's SELL opened */
@@ -6469,9 +6493,19 @@ static int decide(Bot *b, FR *fr) {
             kind = WALK;
         } else if (hunt && !train && b->huntHow >= DEX_OLD_ROD) { /* fish: to ground beside water a rod reaches (then, there, the
                                                                     rod: below) */
+            bool level = false; /* shore at ground level (elevation 3) first: a raised platform's edge is refused (see noFish); but only ground the bot can walk
+                                   to from where it is (an area of its own: 0 is none), else the platform's edge stays what there is */
+            static _Thread_local int levelOff = -1;
+            if (levelOff < 0) levelOff = getenv("FR_NO_LEVEL_FISH") != NULL; /* (TEST: no ground-level preference, the refused-spot memory alone) */
+            int mine = levelOff ? 0 : worldArea(fr, here, s.x, s.y, false);
+            for (int y = 0; y < m.height && mine > 0; y++)
+                for (int x = 0; x < w; x++)
+                    if (!blocked(&m, b, x, y) && !m.water[y * w + x] && fishFrom(&m, x, y) >= 0 && !noFishHas(b, here, x, y) && m.elevation[y * w + x] == 3 &&
+                        worldArea(fr, here, x, y, false) == mine)
+                        level = true;
             for (int y = 0; y < m.height; y++)
                 for (int x = 0; x < w; x++)
-                    if (!blocked(&m, b, x, y) && !m.water[y * w + x] && fishFrom(&m, x, y) >= 0) goal[y * w + x] = 1;
+                    if (!blocked(&m, b, x, y) && !m.water[y * w + x] && fishFrom(&m, x, y) >= 0 && !noFishHas(b, here, x, y) && (!level || m.elevation[y * w + x] == 3)) goal[y * w + x] = 1;
             for (int i = 0; i < m.warpCount; i++) /* not onto a door: that's leaving */
                 if (m.warps[i].x >= 0 && m.warps[i].y >= 0 && m.warps[i].x < w && m.warps[i].y < m.height) goal[m.warps[i].y * w + m.warps[i].x] = 0;
             kind = FISH;
