@@ -5808,13 +5808,16 @@ static int decide(Bot *b, FR *fr) {
                 }
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
+            WorldRoute mart;
             if (e->how == DEX_STATIC && !sure && ballsWorth(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
                 (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) && /* (what's kept back stays: see shop) */
-                (!ballsHeld(b, fr) || (here != e->map && martWay(b, fr, here, s.x, s.y)))) { /* (whatever balls the money buys; not once it's there, nor with no
-                                       Mart a walk or a sail away, if it has some: run 5 solved Mt. Ember's summit, went for balls, found no way, and left, which put
-                                       the boulders back. A sail counts: Mt. Ember's Mart is a ferry away, and a rehearsal fleet's run 2 went up with the odd ten balls
-                                       its last stock left, a Poké Ball's odds against Moltres 0.8%, and put the catch back forty times: see ONEOFF_TRIES) */ /* one chance:
-                                       balls to spare first (a stock of fifty Poké Balls' worth, whatever kind the Mart sells) */
+                (!ballsHeld(b, fr) || (here != e->map &&
+                worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)))) { /* (whatever
+                                       balls the money buys; not once it's there, nor with no Mart a walk away, if it has some: run 5 solved Mt. Ember's summit, went
+                                       for balls, found no way, and left, which put the boulders back. Not a sail either (martWay): Mt. Ember's Mart is a ferry away,
+                                       and a rehearsal fleet's run 4, on the Summit Path with thirteen balls, sailed for more, which put the boulders back, and the
+                                       story walked it back to push them, sailed again, round and round) */ /* one chance: balls to spare first (a stock of fifty
+                                       Poké Balls' worth, whatever kind the Mart sells) */
                 kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
                 destArea.count = 0;
                 snprintf(getText, sizeof getText, "Buy balls for %s", sp);
