@@ -3,6 +3,7 @@
 // it plays in short stretches. Up to 60 times a second its snapshot is rebuilt off to the side and swapped in under the
 // lock; the map and the frontier, the costly parts, only for the run the window has open.
 #include "fleet.h"
+#include "ledger.h"
 #include "living.h"
 #include "trade.h"
 #include "world.h"
@@ -78,6 +79,8 @@ typedef struct {
     long lastFrontier;
     int stuckSeen; /* the bot's stuck count last reported */
     int keptSeen;  /* ...and the species whose evolution it last stopped (Bot.keptFrom) */
+    int goneSeen;  /* ...and how many one-offs it counted gone (Bot.goneCount) then; resetSeen: the last put-back said */
+    char resetSeen[96];
     int stuckMap, stuckStreak; /* ...where the last ones were, and how many there in a row (see play: a reboot) */
     long stuckFirst;
     RunStats stats;
@@ -86,6 +89,7 @@ typedef struct {
     uint8_t ownedReads[387];    /* ...the same for each species newly caught (a read mid-change can show what isn't there) */
     Frontier frontier;
     StatsRecorder rec;  /* this game's record (stats.h) */
+    Ledger ledger;      /* where its money goes (ledger.h): said in the log */
     StatsGame *shown;   /* ...as last published (under the lock), for fleetGame */
     double shownAt;
     int shownEnd;       /* the end it had then: a Champion's record is kept at once */
@@ -258,6 +262,13 @@ static void newGame(Fleet *f, Run *r, int index) {
         keep(f, &r->rec.game);
     }
     bool first = !r->attempt;
+    if (f->saves[0]) { /* the game being left (a blackout's, a click on New game, a save that wouldn't load) keeps its last save, ended-NN-<seconds>.state: the new
+                          game's first save overwrote it within a second (run 3's Hall-of-Fame game, 120 of the 150, was found only from the lost battle's start) */
+        char from[600], to[640];
+        snprintf(from, sizeof from, "%s/run-%02d.state", f->saves, index + 1);
+        snprintf(to, sizeof to, "%s/ended-%02d-%ld.state", f->saves, index + 1, (long)time(NULL));
+        if (access(from, F_OK) == 0) rename(from, to);
+    }
     char bedroom[256];
     snprintf(bedroom, sizeof bedroom, "%s/bedroom.state", GAMES[r->game].states);
     r->seed = arc4random();
@@ -272,6 +283,7 @@ static void newGame(Fleet *f, Run *r, int index) {
     memset(r->stats.badgeAt, 0, sizeof r->stats.badgeAt);
     startBot(f, r);
     statsBegin(&r->rec, r->fr, newId(f), index, r->attempt, r->game, r->starter, r->seed, frPlaySeconds(r->fr) < 60);
+    ledgerReset(&r->ledger);
     r->shownAt = 0, r->shownEnd = r->rec.game.end;
     r->savedAt = 0; /* save it straight away */
     if (r->attempt > 1) event(f, index, EVENT_NEWGAME, 0, "New %s game · seed %06X", GAMES[r->game].name, r->seed & 0xFFFFFF);
@@ -352,6 +364,7 @@ static bool resumeRun(Fleet *f, Run *r, int index) {
     startBot(f, r);
     if (!(id > 0 && statsResume(&r->rec, r->fr, f->stats, id) && r->rec.game.slot == index && r->rec.game.attempt == attempt))
         statsBegin(&r->rec, r->fr, newId(f), index, attempt, r->game, r->starter, seed, false); /* one it hadn't seen: from here on */
+    ledgerReset(&r->ledger);
     r->shownAt = 0, r->shownEnd = r->rec.game.end;
     for (int k = r->badges; k < 8; k++) r->stats.badgeAt[k] = 0; /* none past what the save has (a bad read once put some there) */
     r->savedAt = now();
@@ -503,8 +516,21 @@ static void play(Fleet *f, Run *r, int index, int frames) {
     }
     for (int i = 0; i < frames && !r->bot.done; i++) {
         bool was = r->bot.inBattle;
-        frRun(r->fr, botStep(&r->bot, r->fr), 1), statsFrame(&r->rec, r->fr, &r->bot);
+        frRun(r->fr, botStep(&r->bot, r->fr), 1), statsFrame(&r->rec, r->fr, &r->bot), ledgerFrame(&r->ledger, r->fr);
         if (r->bot.inBattle && !was) free(r->battleSave), r->battleSave = frStateBytes(r->fr, &r->battleSize);
+    }
+    char spend[480];
+    if (ledgerLine(&r->ledger, r->fr, index + 1, spend, sizeof spend, r->bot.done)) printf("%s\n", spend); /* (the log: what it spent, and on what) */
+    if (!strncmp(r->bot.goal, "Soft reset: back", 16) || !strncmp(r->bot.goal, "Put the catch back", 18)) { /* a one-off put back (see bot.c's soft reset): the log keeps each */
+        if (strcmp(r->bot.goal, r->resetSeen)) snprintf(r->resetSeen, sizeof r->resetSeen, "%s", r->bot.goal), printf("Run %d: %s · %s\n", index + 1, r->bot.goal, r->bot.why);
+    }
+    if (r->bot.goneCount != r->goneSeen) { /* one counted gone (knocked out, or fled, with no game kept to put it back to), or back on the list */
+        for (int k = r->goneSeen; k < r->bot.goneCount && k < 4; k++) {
+            char name[13] = "";
+            frSpeciesName(r->fr, r->bot.gone[k], name);
+            printf("Run %d: %s is counted gone: nothing to fight now\n", index + 1, name);
+        }
+        r->goneSeen = r->bot.goneCount;
     }
     if (r->bot.keptFrom != r->keptSeen) { /* an evolution stopped: the fleet's last of a kind a run lacks, kept to lend */
         char name[13] = "";

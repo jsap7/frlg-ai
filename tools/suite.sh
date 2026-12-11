@@ -8,10 +8,10 @@
 #   JOBS=n                          how many at once (default 6)
 cd "$(dirname "$0")/.."
 if [ -n "$MINI" ]; then # (its own folder there: MINIDIR, default Development/frlg-test; see tools/remote.sh)
-    export TOOLS="play e4"
+    export TOOLS="play e4 catchtest"
     exec tools/remote.sh "JOBS=${JOBS:-6} tools/suite.sh $*"
 fi
-tools/mk.sh play e4 >/dev/null || exit 1
+tools/mk.sh play e4 catchtest >/dev/null || exit 1
 mkdir -p out/suite
 rm -f out/suite/*.log
 grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how save env frames checks; do
@@ -20,6 +20,7 @@ grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how s
     case $how in
     new) echo "env $env tools/bin/play new $frames > out/suite/$name.log 2>&1" ;;
     e4:*) echo "env $env tools/bin/e4 states/suite/$save ${how#e4:} $frames > out/suite/$name.log 2>&1" ;;
+    catch:*) echo "env $env tools/bin/catchtest states/suite/$save ${how#catch:} $frames > out/suite/$name.log 2>&1; echo END >> out/suite/$name.log" ;;
     *) echo "env $env tools/bin/play states/suite/$save $frames > out/suite/$name.log 2>&1" ;;
     esac
 done > out/suite/commands.txt
@@ -41,6 +42,8 @@ grep -v '^#' tools/suite.txt | grep -v '^ *$' | while IFS='|' read -r name how s
         reach) grep -q '^REACHED' $log || bad="$bad not-reached" ;;
         badge:*) grep -q "^BADGE ${c#badge:} at" $log || bad="$bad no-badge-${c#badge:}" ;;
         win) grep -q 'blacked 0' $log || bad="$bad lost" ;;
+        res:*) grep -q "^RES seed=[0-9]* ${c#res:} " $log || bad="$bad not-${c#res:}" ;; # (catch: the RES line's outcome: CAUGHT, RAN, BLACKOUT...)
+        nores:*) grep -q "^RES seed=[0-9]* ${c#nores:} " $log && bad="$bad ${c#nores:}" ;;
         nogoal:*) t=${c#nogoal:}; max=0 skip='@@@'
             case $t in *\~*) skip=$(echo "${t#*\~}" | tr '_' ' '); t=${t%%\~*} ;; esac # (~EXCEPT: goals with that don't count)
             case $t in *:[0-9]*) max=${t##*:}; t=${t%:*} ;; esac

@@ -73,9 +73,13 @@ MINI=that-mac.local ./mini.sh stop
 Nothing below is in git. It all stays on the Mac that plays.
 
 - `states/fleet/`: each run's save (`run-01.state`...), its attempt and seed (`run-01.txt`), and the stats of every
-  game played (`stats/`). Saves from when a run got stuck (`stuck-*.state`) or lost (`blackout-*.state`) go here too.
+  game played (`stats/`). Saves from when a run got stuck (`stuck-*.state`) or lost (`blackout-*.state`) go here too, and the last
+  save of a game that ended (a blackout, a click on New game, a save that wouldn't load) as `ended-NN-<seconds>.state`, so a new game's
+  first save doesn't overwrite it (a game restored from one is the user's call, never the bot's).
 - `states/lessons.txt`: what earlier games learned from losing.
-- The log: printed by `./fr serve`. `mini.sh` writes it to `~/Library/Logs/frlg-ai.log` on the other Mac.
+- The log: printed by `./fr serve`. `mini.sh` writes it to `~/Library/Logs/frlg-ai.log` on the other Mac. Among its lines, every ten game
+  minutes a run's money goes anywhere: `Run 6 spent ₽46800 in the last 12 game minutes (₽95688 left, 21:38): balls ₽46800; (since this run was
+  picked up: ₽52000 spent, ₽31000 come in)`, by balls, healing items, Revives, stones, Game Corner coins, Safari entries, Day Care and other (src/ledger.c).
 
 To start the whole fleet over from nothing, stop it and move `states/fleet` and `states/lessons.txt` somewhere else.
 
@@ -94,6 +98,7 @@ names for things. In `src/`:
 | `living.c` | The living dex: after the Hall of Fame and the Pokédex's 150, a count of specimens per species (one of each of Kanto's 150 held in the party or PC, each stage its own Pokémon) and how each missing one is got: caught, hatched at the Day Care, evolved from a spare, swapped in from another run, or a one-off |
 | `frontier.c` | What's left to do within reach: items, trainers, Pokémon to catch |
 | `stats.c` | The stats recorder: reads the game every frame and keeps a record of each game |
+| `ledger.c` | Where a run's money goes: each drop matched to what the bag gained for it, said in the log every ten game minutes |
 | `fleet.c` | The six runs, each on its own thread: new games, saves, lessons, trades between runs |
 | `link.c`, `trade.c` | Two games joined by an emulated link cable, and a trade through the Cable Club |
 | `serve.c`, `wire.h` | The fleet served over a socket, for a viewer on another Mac |
@@ -114,7 +119,27 @@ Things to know:
     Champion lacks it), `KEPT` an evolution it stopped (the fleet's last of a kind that a run lacks). The bot sets the game's
     own options once it has a Pokémon (text FAST, battle scene OFF; battle style stays SHIFT: the plan uses its free switch): the
     `OPTIONS` line at the end says how they stand, `FR_NO_OPTIONS=1` keeps a save's as they are, and `e4` and `exam` write
-    them in (`FAST=1`; `EXAM_OLD_OPTIONS=1` for the game's own), since they start in front of a fight.
+    them in (`FAST=1`; `EXAM_OLD_OPTIONS=1` for the game's own), since they start in front of a fight. After the Hall of Fame, with
+    money short, it sells what the bag holds that nothing uses (vitamins, Rare Candies, incense, TMs...: bot.c's VALUABLES) at the nearest
+    Mart before its long jobs; `FR_NO_SELL=1` makes it sell nothing, for a save that holds that stock and a scenario that isn't about it.
+    The League again for its prize money is off (a loss ends a Hall-of-Fame game, run 3's): `FR_MONEY_REMATCH=1` turns it back on for a test,
+    and any rematch, that or Oak's National Dex scene, waits at the Plateau's door for fifteen Revives and twenty healing items of 200 HP and
+    up, or the money for the Plateau's Mart to make them up. It throws the cheapest ball it holds (Poké, Great, Ultra: `FR_BALLPOLICY=ugp`,
+    letters in order, is an experiment's), a legendary's stock is that many Poké Balls' worth of whatever the Mart sells, and a try that runs out
+    of balls or wipes the team is put back from the game kept beside the one-off (`FR_NORELOAD=1`: none kept, as a test of the fallback). A trip for
+    balls goes to one of the four Marts that sell Poké Balls (Viridian, Pewter, Cerulean, Vermilion) when there's a way from where it is (flown, not
+    sailed: from the islands it's the nearest Mart as before), and comes home with fifty. Healing items after the Hall of Fame are bought cheapest per HP
+    first and ₽8,000 a visit while the money's under ₽80,000; a run with no balls and no money for them waits at a Center, where the trades come. A one-off's
+    battle is put back up to 400 times (then it rests ten game hours), and the log says each put-back and each legendary it counts gone.
+  - `tools/bin/catchtest save.state seed frames`: the bot from a save with the game's random state set to `seed`, to catch species `TARGET`
+    (national, 146 Moltres by default) and one `RES` line: balls thrown by kind, turns, faints, items used, the outcome. `GIVE="ULTRA BALL=47;POKé
+    BALL=100"` sets the bag's counts first, `PARTYFROM=other.state` borrows a party, `MAXTRY`, `VERBOSE=1`, `IDLE=n`: see its top.
+  - `tools/bin/selltest save.state frames [out.state]`: the bot at a Mart's counter as if it had just talked to the clerk to sell: plays
+    that many frames and prints each goal and the money (the sale on its own: a save in the Mart's menu or its bag).
+  - `tools/bin/bag save.state`: what a save's bag holds, each item's count and Mart price (and what the lot would cost at Mart prices: a Mart pays half), money and coins
+    (`LG=1` for a LeafGreen save).
+  - `tools/bin/warpsave save.state Map x y out.state` (`LG=1`): the player put on a tile of a map, as the game's own warp does it, and saved: a scenario
+    at a place the bot would take hours to walk to (Mt. Ember's summit, beside Moltres, for `catchtest`).
   - `tools/bin/cards folder`: what those cards say: each species a Champion lacks, and who holds one to lend.
   - `tools/bin/living folder`: the living dex plan of each run in a folder of saves (`run-NN.state` and `.txt`): how many of the 150
     it holds, and for each species still to get how the plan gets it; `FR_LIVING=0` turns the living dex off for a replay, and

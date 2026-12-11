@@ -344,6 +344,7 @@ static bool unsafeHit(FR *fr, const FRBattler *me, const FRBattler *foe, int i, 
 
 /* One step of a 2 x 2 menu cursor toward a target (0 1 / 2 3), or A once it's there. */
 static int pickInGrid(Bot *b, int cursor, int target, const char *what);
+static int pickMove(Bot *b, int cursor, int target, const int moves[4], const char *what);
 static int pickRow(Bot *b, int cursor, int target, const char *what);
 
 /* Who'd do better out there against the foe: the standing Pokémon (not the one out, bt->partySlot) whose strongest hit
@@ -435,32 +436,56 @@ static _Thread_local struct { const Bot *b; long until; } martBare;
 static bool ballMoney(const Bot *b, FR *fr) { return frMoney(fr) >= 200 && !(martBare.b == b && frFrames(fr) < martBare.until); }
 
 /* After the Hall of Fame no money comes in (every trainer's beaten), and it goes fast: 50 balls a legendary, coins for
-   Porygon. What the bag holds only to be sold goes to a Mart once money's short (never healing items, balls, stones, TMs,
-   or what a Pokémon could hold), the dearest first. */
-static const char *VALUABLES[7] = {"NUGGET", "STAR PIECE", "BIG PEARL", "BIG MUSHROOM", "STARDUST", "PEARL", "TINYMUSHROOM"};
+   Porygon. What the bag holds that nothing here uses goes to a Mart once money's short, the dearest first: what's found (a Nugget...),
+   and the vitamins, Rare Candies, incense, Ethers (they want a move picked, which no menu here does), X items, Repels, Escape Ropes,
+   held items and every TM (only HMs are taught), a good ₽170,000 a run against the ₽108 the runs were left with. Never healing items,
+   balls, stones, Elixirs (the League's PP) or Revives, nor what the game won't buy (no price: key items, HMs, Moon Stones, Master
+   Balls), nor the trade evolutions' Dragon Scale, Metal Coat and Up-Grade (for Johto's species: ₽2,150, kept in case the dex ever
+   goes past Kanto's 150). */
+static const char *VALUABLES[] = {
+    "NUGGET", "STAR PIECE", "HP UP", "PROTEIN", "IRON", "CARBOS", "CALCIUM", "ZINC", "PP UP", "PP MAX", "SEA INCENSE", "LAX INCENSE",
+    "BIG PEARL", "BIG MUSHROOM", "RARE CANDY", "STARDUST", "MAX ETHER", "PEARL", "ETHER",
+    "X ACCURACY", "GUARD SPEC.", "MAX REPEL", "DIRE HIT", "ESCAPE ROPE", "X DEFEND", "X ATTACK", "SUPER REPEL", "TINYMUSHROOM", "X SPEED", "X SPECIAL", "REPEL",
+    "CLEANSE TAG", "QUICK CLAW", "BLACKGLASSES", "NEVERMELTICE", "SILK SCARF"};
+enum { VALUABLE_KINDS = sizeof VALUABLES / sizeof *VALUABLES, SELL_TMS = 1 }; /* (SELL_TMS 0: the TMs stay: not one is ever taught, the HMs are) */
 enum { SELL_BELOW = 30000, MONEY_LOW = 3000 }; /* (3000, not 10000: with loans and breeding a Champion barely spends, and run 5 at ₽7,868 spent hours training a Lv 26 Raichu and a Lv 21 Jynx for a money rematch instead of trading) MONEY_LOW: with no valuables left, the League again for its prize money (see
                                                    moneyRematch) */
 
 static int valuableId(FR *fr, int k) { /* (looked up once: FireRed's and LeafGreen's are the same) */
-    static _Thread_local int ids[7];
+    static _Thread_local int ids[VALUABLE_KINDS];
     return ids[k] ? ids[k] : (ids[k] = frItemId(fr, VALUABLES[k]));
 }
 
+/* The TMs (TM01 to TM50, one id after the other) are sold from the TM Case, not the Items pocket. */
+static int tmFirst(FR *fr) {
+    static _Thread_local int first;
+    return first ? first : (first = frItemId(fr, "TM01"));
+}
+static bool isTM(FR *fr, int item) { return SELL_TMS && item > 0 && item >= tmFirst(fr) && item < tmFirst(fr) + 50; }
+
 static bool isValuable(FR *fr, int item) {
-    for (int k = 0; k < 7; k++)
+    for (int k = 0; k < VALUABLE_KINDS; k++)
         if (item > 0 && item == valuableId(fr, k)) return true;
-    return false;
+    return isTM(fr, item);
 }
 
-/* What they'd fetch, all of them (half the price, as a Mart pays), and the first to sell (0: none). */
+/* What they'd fetch, all of them (half the price, as a Mart pays), and the first to sell (0: none): the Items pocket's first, the TMs last. */
 static int valuables(FR *fr, int *first) {
+    static _Thread_local int off = -1;
     uint16_t counts[400];
     int worth = 0;
     if (first) *first = 0;
+    if (off < 0) off = getenv("FR_NO_SELL") != NULL; /* (TEST: nothing's sold, as the suite's saves from before this had it: they hold the dead stock and little money) */
+    if (off) return 0;
     frBagCounts(fr, counts);
-    for (int k = 0; k < 7; k++) {
+    for (int k = 0; k < VALUABLE_KINDS; k++) {
         int item = valuableId(fr, k);
         if (item <= 0 || !counts[item]) continue;
+        worth += counts[item] * (frItemPrice(fr, item) / 2);
+        if (first && !*first) *first = item;
+    }
+    for (int item = tmFirst(fr); SELL_TMS && item > 0 && item < tmFirst(fr) + 50; item++) {
+        if (!counts[item]) continue;
         worth += counts[item] * (frItemPrice(fr, item) / 2);
         if (first && !*first) *first = item;
     }
@@ -481,7 +506,7 @@ static int healsHeld(FR *fr) {
     return held;
 }
 
-/* Balls of every kind: how many it has, and the best one to throw (Ultra, then Great, then Poké). */
+/* Balls of every kind: how many it has. */
 static int ballsHeld(Bot *b, FR *fr) {
     static const char *names[3] = {"ULTRA BALL", "GREAT BALL", "POKé BALL"};
     int held = 0;
@@ -492,11 +517,30 @@ static int ballsHeld(Bot *b, FR *fr) {
     return held;
 }
 
-static int bestBall(Bot *b, FR *fr) {
+/* The ball to throw: the cheapest it holds (Poké, then Great, then Ultra). Against a one-off (catch rate 3) the three kinds' odds are as
+   2 : 3 : 5 for prices as 1 : 3 : 6, and a wild Pokémon's go about as 1 : 1.4 : 2 for the same prices: an Ultra Ball costs more
+   than the catch it saves (run 6: 118 Ultra Balls, Rs 141,600, and Moltres and Zapdos still to get; the fleet's real catches after the Hall of
+   Fame, runs 1, 2, 4, 5, 6: Poké Ball 2.2 throws a catch, Rs 439; Great Ball 2.1, Rs 1,239; Ultra Ball 1.6, Rs 1,926). strongest: the other way, for a shiny
+   (every ball it takes: the bank keeps it). FR_BALLPOLICY (an experiment's hook): the order, by letters, "pgu" Poké, Great, Ultra. */
+static int bestBall(Bot *b, FR *fr, bool strongest) {
     ballsHeld(b, fr);
-    for (int i = 0; i < 3; i++)
-        if (frItemCount(fr, b->balls[i])) return b->balls[i];
+    static _Thread_local const char *hook;
+    static _Thread_local bool hooked;
+    if (!hooked) hook = getenv("FR_BALLPOLICY"), hooked = true; /* (once: this is asked every frame of a battle) */
+    const char *order = hook;
+    if (!order || strlen(order) != 3) order = strongest ? "ugp" : "pgu";
+    for (int i = 0; i < 3; i++) {
+        int k = order[i] == 'u' ? 0 : order[i] == 'g' ? 1 : 2;
+        if (frItemCount(fr, b->balls[k])) return b->balls[k];
+    }
     return b->balls[2];
+}
+
+/* What the bag's balls come to, in Poké Balls: a Great Ball counts 1.5, an Ultra Ball 2.5 (their odds against a one-off, 3 and 5, to a Poké
+   Ball's 2): what the stock-up errands compare to (see shop's scaling). */
+static int ballsWorth(Bot *b, FR *fr) {
+    ballsHeld(b, fr);
+    return frItemCount(fr, b->balls[2]) + frItemCount(fr, b->balls[1]) * 3 / 2 + frItemCount(fr, b->balls[0]) * 5 / 2;
 }
 
 /* The chance one ball catches it, worked out as the game does: the catch rate times the ball's bonus (in tenths: Ultra 20,
@@ -624,6 +668,42 @@ static int passMove(Bot *b, FR *fr, const FRBattler *me) {
 }
 
 static bool eggIn(FR *fr, int slot);
+
+/* The one-off whose battle's game decide's soft reset has kept, to put back (national), 0 if none or out of tries (set as each decision starts). */
+static _Thread_local int reloadFor;
+
+/* How many times one one-off's battle is put back before it's left alone: a try that ends with the foe knocked out, the team wiped or the balls gone puts
+   the game back to before the battle, and each time that's one more try. It was 40, and run 2 (a rehearsal fleet's, Moltres with a Lv 55 Dragonite and a
+   Lv 42 Rhydon in its party) was at 44 encounters of it with none caught: the 40th used up, no game to put it back to, the 41st knocked it out and it's gone
+   for good, and so is that game's 150. Cheap balls made the tries many (a Poké Ball's odds against a catch rate of 3 are 0.8%), so: 400 of them, and then not
+   fought blind: left alone ten game hours, a new count and a new kept game after. */
+enum { ONEOFF_TRIES = 400, ONEOFF_REST = 600 * 3600 };
+static void restOneOff(Bot *b, FR *fr, uint32_t script) { /* its errand left alone for a while (see skipped) */
+    int slot = 0;
+    for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+    b->skip[slot] = script, b->skipUntil[slot] = frFrames(fr) + ONEOFF_REST;
+}
+
+/* How many of the party can take a one-off's hits for a few turns more: three of its strongest (a high roll, as `danger`), counting the one
+   out (at its HP in the battle, stages and all) if `out` is asked for. A long catch is as many of its turns as balls thrown (a
+   Poké Ball's 1 in 120, against Moltres, is the average: 2 in 100 an Ultra Ball) and nothing heals the team meanwhile: run 6's
+   Charizard Lv 96 and five far behind it (Seaking and Gyarados 66, Electabuzz and Jynx 30, Vileplume 27) went down one by one, the
+   last on its 40th turn, a blackout: 3 of 20 catches with Ultra Balls, 300 of them to throw. */
+static int steadyMons(FR *fr, const FRState *s, const FRBattle *bt, bool out) {
+    int steady = 0;
+    for (int i = 0; i < s->partyCount; i++) {
+        bool outNow = i == bt->partySlot && bt->mon[0].species == s->party[i].speciesId;
+        if (!s->party[i].speciesId || eggIn(fr, i) || (outNow && !out)) continue;
+        FRBattler c;
+        teamBattler(fr, &s->party[i], &c);
+        if (outNow) c = bt->mon[0];
+        double hit = 0;
+        for (int k = 0; k < 4; k++) hit = fmax(hit, botExpectedDamage(fr, &bt->mon[1], &c, k) * 1.25);
+        steady += c.hp > 0 && c.hp > hit * 3;
+    }
+    return steady;
+}
+
 static int battle(Bot *b, FR *fr) {
     FRBattle bt;
     frBattle(fr, &bt);
@@ -633,6 +713,7 @@ static int battle(Bot *b, FR *fr) {
     if (!b->inBattle && (b->activity == BOT_HUNT || b->activity == BOT_TRAIN)) b->progressAt = frFrames(fr); /* one sought out
                                                                       is progress (a long hunt); one met on the way, run from, isn't */
     b->inBattle = true;
+    b->foeOnce = bt.once; /* (a wild one that won't come again: what a wipe is put back for, see decide) */
     /* A move the game won't take (Disable, Torment, Taunt...) sends it back to choosing a move without a new turn: leave
        that one out until the next. Disable is also read directly. */
     /* Back here after RUN: it failed. From a faster foe that's bad luck, and each try's odds climb (30 in 256 a time), so
@@ -740,6 +821,20 @@ static int battle(Bot *b, FR *fr) {
             frState(fr, &s);
             bool shiny = frEnemyData(fr, 0, &wild) && frShiny(wild.personality, wild.otId), fresh = false;
             for (int i = 0; i < s.partyCount; i++) fresh |= i != bt.partySlot && s.party[i].hp * 2 >= s.party[i].maxHp;
+            if (bt.once && !shiny && !dexHave(fr, frNational(fr, foeSpecies))) {
+                bool putBack = reloadFor && reloadFor == frNational(fr, foeSpecies); /* (a game kept to go back to: see decide's soft reset) */
+                if (!ballsHeld(b, fr) && putBack) { /* no balls: the game before the battle, balls and all, not away from it (no more ball is ever thrown) */
+                    b->retreat = true;
+                    snprintf(b->goal, sizeof b->goal, "Put the catch back: out of balls");
+                    because(b, "Not caught, and nothing left to throw: the game before the battle, the balls and all");
+                    return press(b, 0, 0, 1, "-");
+                }
+                if (putBack) { /* a wipe is put back too (see decide), so the last ones go in as well: every ball tried before then */
+                    fresh = false;
+                    for (int i = 0; i < s.partyCount; i++) fresh |= i != bt.partySlot && s.party[i].hp > 0;
+                } else if (fresh && steadyMons(fr, &s, &bt, false) < 1) fresh = false; /* nothing to put back to: none left that takes its hits for a few
+                                       turns (see steadyMons): away, not the next one out, which could be the last, and a blackout is the game over */
+            }
             if ((bt.once || shiny) && fresh && ballsHeld(b, fr) && (shiny || !catchAside(b, fr, frNational(fr, foeSpecies)))) { /* (not
                                        one set aside: see catchTry) */
                 snprintf(b->goal, sizeof b->goal, "Next Pokémon out: on with the catch");
@@ -770,7 +865,7 @@ static int battle(Bot *b, FR *fr) {
         if (frRead(fr, frSym(fr, "gMultiUsePlayerCursor"), 1) != foe && aimed++ < 4) return press(b, FR_RIGHT, 4, 12, "next target");
         return press(b, FR_A, 4, 12, "target");
     }
-    b->ball = bestBall(b, fr);
+    b->ball = bestBall(b, fr, false);
     b->throwing = false;
     if (bt.safari) { /* no fighting here: run from what's owned; for the rest, bait the hard ones (it halves their catch odds
                         but cuts the chance they run by four) while they aren't eating, else throw; and always throw on a
@@ -800,6 +895,7 @@ static int battle(Bot *b, FR *fr) {
        The bank keeps every one. */
     FRMonData wildData;
     bool shiny = !bt.trainer && frEnemyData(fr, 0, &wildData) && wildData.otId == frTrainerIdNumber(fr) && frShiny(wildData.personality, wildData.otId);
+    if (shiny) b->ball = bestBall(b, fr, true);
     bool stay = bt.once || shiny || (bt.ghost && !unseen);
     /* With the scope, the only ghost battle left is Pokémon Tower's Marowak: it dodges every ball, so it's fought. */
     /* Not one the fleet has already, before the Hall of Fame (it comes by trade after), unless the plan wants it (the team) */
@@ -835,6 +931,15 @@ static int battle(Bot *b, FR *fr) {
     /* Helpless (it can't even weaken one: run 4's Lv 7 Magikarp, in training, led into Rock Tunnel's hunt, threw balls at full HP
        and fainted, sharing no EXP): someone else out first (below, as for one outmatched), then the catch */
     bool helpless = wanted && !bt.once && !shiny && !b->switched && me->hp > 0 && foe->hp > 0 && bestScore * 8 < foe->hp;
+    bool drained = false; /* a one-off's catch the team can't go on with, and no game kept to put back (a wipe would be put back: see decide) */
+    if (wanted && bt.once && !shiny && b->mission == BOT_PLAY && !(reloadFor && reloadFor == national) && bt.phase == FR_CHOOSE_ACTION && me->hp > 0 && foe->hp > 0) {
+        FRState rs; /* each turn: is anyone left to take another few of its hits? (see steadyMons) */
+        frState(fr, &rs);
+        if (steadyMons(fr, &rs, &bt, true) < 1) {
+            drained = !noRun; /* (away, as from one with no balls left, and back after the Center) */
+            if (drained) wanted = false;
+        }
+    }
     if (wanted && !helpless && (bt.once || me->hp * 100 >= me->maxHp * b->runAt)) { /* (hurt, in a once-only battle: straight to the balls) */
         /* Weaken it with the strongest move whose best roll (the average is 0.925 of that) still leaves it standing;
            throw once it's down to a third (the ball's odds climb as its HP drops), or if any hit might knock it out. */
@@ -891,9 +996,16 @@ static int battle(Bot *b, FR *fr) {
        Route 1's Pidgey that way) and it'd win in two turns with HP to spare: then it's safer fought, and the EXP's free. */
     double taken = 0, hit = me->hp > 0 && foe->hp > 0 ? teamHit(fr, me->species, me->level, me->moves, foe, &taken) : 0;
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
-    bool spent = bt.once && foeSpecies && !dexHave(fr, national) && (!ballsHeld(b, fr) || aside); /* a one-off out of balls (or set aside
+    bool spent = bt.once && foeSpecies && !dexHave(fr, national) && (!ballsHeld(b, fr) || aside || drained); /* a one-off out of balls (or set aside
                                        after its tries, see catchTry): away, and back with
                                        more (run 6 fought on, and knocked out Zapdos at 11%) */
+    if (spent && reloadFor && reloadFor == national && b->mission == BOT_PLAY && foe->hp > 0 && bt.phase == FR_CHOOSE_ACTION) { /* (at the menu: the last ball's
+                                       throw is over, and it broke free; the prompt for the next one out is the block above) */
+        b->retreat = true; /* (the balls thrown are put back too: only a catch costs any) */
+        snprintf(b->goal, sizeof b->goal, "Put the catch back: %s", ballsHeld(b, fr) ? "tried long enough" : "out of balls");
+        because(b, "Not caught: the game before the battle, the balls and all, and another try a moment later");
+        return press(b, 0, 0, 1, "-");
+    }
     /* After the Hall of Fame the one put first can be one raised for the Pokédex, far under the wild ones where the story goes:
        slower and outmatched, running fails turn after turn, each a free hit. Someone who'd win quickly comes in first (once a
        battle), and runs or fights from there. Run 4's Lv 23 Slugma, on Six Island's Water Path and in Ruin Valley (Lv 40s),
@@ -929,7 +1041,7 @@ static int battle(Bot *b, FR *fr) {
                                        one-off is stayed in, but not out of balls: run 5 threw its last at Moltres and Surf knocked it out) (a
                                        one-off out of balls: away even when it'd go down in two, or it does: Articuno did) */
         snprintf(b->goal, sizeof b->goal, "Run from %s", foe->name);
-        because(b, spent && aside ? "Tried long enough: back in a while" : spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
+        because(b, drained ? "No one left takes its hits for long, and a blackout is the game over: away, and back with the team healed" : spent && aside ? "Tried long enough: back in a while" : spent ? "Out of balls: back with more" : "On the way somewhere: wild battles just cost HP and PP");
         if (bt.phase == FR_CHOOSE_ACTION) return b->running = bt.actionCursor == 3, pickInGrid(b, bt.actionCursor, 3, "RUN");
         if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
     }
@@ -1042,7 +1154,7 @@ static int battle(Bot *b, FR *fr) {
         if (bt.phase != FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
         if (dot && bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
         if (bt.moveCursor == way) b->moveTried = way;
-        return pickInGrid(b, bt.moveCursor, way, me->moveNames[way]);
+        return pickMove(b, bt.moveCursor, way, me->moves, me->moveNames[way]);
     }
     if (bt.foeSlot + 1 != b->foeSeen) b->foeSeen = bt.foeSlot + 1, b->switched = b->switched && !bt.trainer, b->foeHeals = 0, b->reswitched = false;
     /* A wild one there's no running from and that isn't to be caught (Pokémon Tower's Marowak) is fought as a trainer's is:
@@ -1190,7 +1302,7 @@ static int battle(Bot *b, FR *fr) {
             if (bt.turn != b->statusTurn) b->statusTurn = bt.turn, b->statusTries++;
         }
         if (bt.moveCursor == b->bestMove) b->moveTried = b->bestMove;
-        return pickInGrid(b, bt.moveCursor, b->bestMove, me->moveNames[b->bestMove]);
+        return pickMove(b, bt.moveCursor, b->bestMove, me->moves, me->moveNames[b->bestMove]);
     }
     return press(b, FR_B, 4, 8, "B");
 }
@@ -1201,10 +1313,35 @@ static int pickInGrid(Bot *b, int cursor, int target, const char *what) {
     return press(b, key, 4, 8, key == FR_DOWN ? "down" : key == FR_UP ? "up" : key == FR_RIGHT ? "right" : "left");
 }
 
+/* A move in the 2 by 2 move menu, which has only the slots the Pokémon has moves for: DOWN from the top row goes only to a slot that's there (the game's
+   HandleInputChooseMove: cursor ^ 2 below the number of moves), so with three moves, from the top right to the bottom left DOWN goes nowhere, and the bot
+   pressed it for good: a Lv 5 Tyrogue (Tackle, Helping Hand, Brick Break) weakening a Krabby for the Pokédex, hours of stalls ("Catch KRABBY: weaken it
+   first", run 1). Sideways first, to where DOWN goes. */
+static int pickMove(Bot *b, int cursor, int target, const int moves[4], const char *what) {
+    if (cursor == target || cursor < 0 || cursor > 3 || target < 0 || target > 3) return pickInGrid(b, cursor, target, what);
+    if (cursor / 2 != target / 2 && !moves[cursor ^ 2] && moves[cursor ^ 1]) /* (the slot above or below it isn't there: the other column's) */
+        return press(b, cursor % 2 ? FR_LEFT : FR_RIGHT, 4, 8, cursor % 2 ? "left" : "right");
+    return pickInGrid(b, cursor, target, what);
+}
+
+/* The TM Case's row for a TM: the HMs held come first, then the TMs by number. */
+static int tmRow(FR *fr, int item) {
+    int first = tmFirst(fr), row = 0;
+    for (int id = first; id < first + 58; id++)
+        if (frBagSlot(fr, 3, id) >= 0 && (id >= first + 50 || id < item)) row++;
+    return row;
+}
+
+/* Between its screens the sale presses nothing (a message printing, a pocket turning, the TM Case loading); but one that waits for a
+   press, which no task says ("MOON STONE? Oh, no. I can't buy that." when a press landed on what the game won't buy), would be waited on
+   for good: a B after three game seconds of it. */
+static _Thread_local long sellBusySince, sellBusyAt;
+
 /* Selling (sellNow: see the talk to the clerk): SELL, the bag's Items pocket, a valuable, all of them, YES; then the next,
    and B out of the bag once they're gone. Only a valuable gets a YES: a press landing on the list as it came back (a
-   Potion picked) gets B, and nothing's pressed while the bag's between screens. Picked six times with none sold, or 20 game
-   minutes since it set off to sell, it's left two hours. */
+   Potion picked) gets B, and nothing's pressed while the bag's between screens. The TMs last, from the TM Case (the Key Items
+   pocket's, opened from the same bag): the first TM held, all of them, YES, till none's left. Picked six times with none
+   sold, or 20 game minutes since it set off to sell, it's left two hours. */
 static int sell(Bot *b, FR *fr, const FRShop *sh) {
     int item = 0, worth = valuables(fr, &item);
     if (worth < b->sellWorth) b->sellWorth = worth, b->sellTries = 0; /* one sold */
@@ -1213,6 +1350,13 @@ static int sell(Bot *b, FR *fr, const FRShop *sh) {
     if (!item) b->sellNow = false, b->sellSince = 0;
     char name[16];
     frItemName(fr, item, name);
+    bool tm = item && isTM(fr, item), busy = sh->phase == FR_SHOP_SELLING || sh->phase == FR_SHOP_TM_BUSY;
+    if (!busy) sellBusySince = 0;
+    else {
+        if (!sellBusySince || frFrames(fr) - sellBusyAt > 60) sellBusySince = frFrames(fr); /* (a wait of the last Mart's, left over: from now) */
+        sellBusyAt = frFrames(fr);
+        if (frFrames(fr) - sellBusySince > 180) return press(b, FR_B, 4, 12, "B");
+    }
     if (item) snprintf(b->goal, sizeof b->goal, "Sell the %s", name);
     else snprintf(b->goal, sizeof b->goal, "Done selling: ₽%d", frMoney(fr));
     if (item) because(b, "No trainers left to pay out after the Hall of Fame: valuables are its money (₽%d of them)", worth);
@@ -1223,19 +1367,32 @@ static int sell(Bot *b, FR *fr, const FRShop *sh) {
         b->sellTries++;
         return press(b, FR_A, 4, 12, "SELL");
     case FR_SHOP_SELL: {
-        int pocket, index, slot = item ? frBagSlot(fr, 0, item) : -1;
+        static _Thread_local int tmCase;
+        int pocket, index, want = tm ? 1 : 0, slot = -1;
+        if (tm && !tmCase) tmCase = frItemId(fr, "TM CASE");
+        if (item) slot = frBagSlot(fr, want, tm ? tmCase : item);
         if (slot < 0 || !frBagCursor(fr, &pocket, &index)) return press(b, FR_B, 4, 12, "B");
-        if (pocket != 0) return press(b, FR_LEFT, 4, 12, "left");
+        if (pocket != want) return press(b, pocket < want ? FR_RIGHT : FR_LEFT, 4, 12, pocket < want ? "right" : "left"); /* (Items, then Key Items for the TM Case) */
         if (index == slot) b->sellTries++;
-        return pickRow(b, index, slot, name);
+        return pickRow(b, index, slot, tm ? "TM CASE" : name);
     }
     case FR_SHOP_SELL_QUANTITY: /* all of them (right: ten more, up to the most) */
+    case FR_SHOP_TM_QUANTITY:
         if (!item || !isValuable(fr, sh->item)) return press(b, FR_B, 4, 12, "B");
         return sh->quantity < sh->most ? press(b, FR_RIGHT, 4, 6, "right") : press(b, FR_A, 4, 12, "A");
     case FR_SHOP_SELL_YES_NO:
+    case FR_SHOP_TM_YES_NO:
         if (!item || !isValuable(fr, sh->item)) return press(b, FR_B, 4, 12, "NO");
         return sh->row ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "YES");
-    case FR_SHOP_SOLD: return press(b, FR_A, 4, 12, "A");
+    case FR_SHOP_SOLD:
+    case FR_SHOP_TM_SOLD: return press(b, FR_A, 4, 12, "A");
+    case FR_SHOP_TM_LIST: { /* the HMs first ("I can't buy that"), the TMs after: the first one held, whatever the cursor started on */
+        FRMenu mu;
+        if (!tm || !frMenu(fr, &mu) || mu.menu != FR_MENU_TM_CASE) return tm ? press(b, 0, 0, 4, "wait") : press(b, FR_B, 4, 12, "B");
+        int row = tmRow(fr, item);
+        if (mu.cursor == row) b->sellTries++;
+        return pickRow(b, mu.cursor, row, name);
+    }
     }
     return press(b, 0, 0, 4, "wait");
 }
@@ -1248,7 +1405,9 @@ static int sell(Bot *b, FR *fr, const FRShop *sh) {
    while the money lasts, 30 and 15. */
 enum { LEAGUE_TIERS = 8 };
 static const struct { const char *item; int count; } LEAGUE_STOCK[LEAGUE_TIERS] = { /* (NULL: healing items) */
-    {"REVIVE", 5}, {NULL, 12}, {"FULL HEAL", 3}, {NULL, 20}, {"REVIVE", 10}, {"FULL HEAL", 5}, {NULL, 30}, {"REVIVE", 15}};
+    {"REVIVE", 5}, {NULL, 12}, {"FULL HEAL", 3}, {NULL, 20}, {"REVIVE", 10}, {"REVIVE", 15}, {"FULL HEAL", 5}, {NULL, 30}}; /* (fifteen Revives before the last healing
+                                       items and the Full Heals: rematchStocked asks for them, fifteen and twenty, and the money that fills the first tiers first had
+                                       a run ₽50,000 down at the door one Revive short) */
 static int leagueKeep(FR *fr) { return frFlag(fr, 0x82C) ? 10000 : 3000; } /* (after the Hall of Fame, balls for what's left) */
 static int leagueHas(FR *fr, const char *item) {
     if (!item) return frItemCount(fr, frItemId(fr, "HYPER POTION")) + frItemCount(fr, frItemId(fr, "MAX POTION")) + frItemCount(fr, frItemId(fr, "FULL RESTORE"));
@@ -1266,6 +1425,27 @@ static int leagueNeed(FR *fr, int *want) {
         return item;
     }
     return 0;
+}
+
+/* The League again (Oak's National Dex scene, and the prize money if it's ever turned on: see moneyRematch) only with its stock in the
+   bag, or the money for the Plateau's Mart to make it up (leagueNeed's trip). Inside, its doors shut behind and there's no Center or Mart
+   till the Champion's down, so the bag is all the healing the five fights get, and leagueReady (each fight from a full heal, no bag,
+   no carry-over) can't see them wear the team down one after another: the plan said Blastoise ended Lorelei at 93% and it ended her at
+   36%. Run 3 went in with ten Potions (20 HP each) and two Revives, all six Lv 78-89 and "ready", and lost the Champion at ₽30,108 (a game
+   with 120 of the 150, its Hall of Fame six times over). Replayed at Lv 77 from Lorelei's door, run 1's team won 1 of 8 with no Revives, 6 of 8
+   with ten, 8 of 8 with eighteen; over three teams 13 of 24 were lost with none and none of 16 with sixteen or more. Replayed from the Plateau's
+   Center, the whole chain: run 2's team won 3 of 6 with an empty bag, 3 of 6 with five Revives and five Max Potions, and 5 of 5 only with ten
+   Revives and fifteen Max Potions. So: the top of LEAGUE_STOCK's Revives (fifteen, Max Revives counted) and twenty healing items of 200 HP and
+   up (Hyper Potion, Max Potion, Full Restore: a Potion is 20), which the first clear goes in with at best. */
+enum { REMATCH_REVIVES = 15, REMATCH_HEALS = 20 };
+static bool rematchStocked(FR *fr) {
+    int revives = leagueHas(fr, "REVIVE"), heals = leagueHas(fr, NULL);
+    if (revives >= REMATCH_REVIVES && heals >= REMATCH_HEALS) return true;
+    long cost = (long)(revives < REMATCH_REVIVES ? REMATCH_REVIVES - revives : 0) * frItemPrice(fr, frItemId(fr, "REVIVE")) +
+                (long)(heals < REMATCH_HEALS ? REMATCH_HEALS - heals : 0) * frItemPrice(fr, frItemId(fr, "FULL RESTORE")) + /* (what the trip buys while the money's there) */
+                (long)(3 - frItemCount(fr, frItemId(fr, "FULL HEAL")) > 0 ? 3 - frItemCount(fr, frItemId(fr, "FULL HEAL")) : 0) * frItemPrice(fr, frItemId(fr, "FULL HEAL"));
+    return frMoney(fr) - leagueKeep(fr) >= cost; /* (the money for all that's short, not for one more item of it: the Plateau's trip buys its tiers in order, Revives
+                                       to fifteen before the rest, and then it's this again at the door) */
 }
 
 /* At a Poké Mart's counter: BUY, balls (the best kind it sells that the money buys ten of, else the cheapest), as many
@@ -1289,13 +1469,20 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
     if (b->buyItem && frHasItem(fr, b->buyItem)) b->buyItem = 0; /* (got it) */
     for (int i = 0; b->buyItem && i < sh->itemCount; i++) /* one thing asked for (a stone): just that */
         if (sh->items[i] == b->buyItem) row = i, item = b->buyItem, want = 1;
-    for (int k = 0; k < 3 && row < 0; k++)
-        for (int i = 0; i < sh->itemCount; i++)
-            if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i]) && (k == 2 || frMoney(fr) - shopReserve(fr) >= 10 * frItemPrice(fr, b->balls[k]))) row = i, b->ball = b->balls[k];
-    for (int k = 1; k >= 0 && row < 0; k--) /* only pricier ones on sale: the cheaper of those */
+    for (int k = 2; k >= 0 && row < 0; k--) /* the cheapest kind on sale: Poké Balls are only Viridian's, Pewter's, Cerulean's and Vermilion's, the rest sell Great
+                                       Balls (Ultra Balls too) and the Sevii Marts Ultra Balls: Ultra Balls cost more than the catches they save (see bestBall) */
         for (int i = 0; i < sh->itemCount; i++)
             if (sh->items[i] == b->balls[k] && bagRoom(fr, sh->items[i])) row = i, b->ball = b->balls[k];
     int ballsFor = b->shopFor > 5 ? b->shopFor : 5; /* never under five: a shiny can come any time (run 2, 8 badges, carried none) */
+    if (row >= 0 && b->ball == b->balls[2] && (b->wantBalls || balls < 5) && ballsFor < 50)
+        ballsFor = 50; /* (a trip to a Mart that sells Poké Balls, ₽200 each, is for fifty: the next one's a long way, and the money's ₽10,000 at most) */
+    if (b->stockFor > 0 && row >= 0) { /* a one-off's stock: that many Poké Balls' worth (see ballsWorth) in the kind on sale (a Great Ball counts 1.5, an Ultra
+                                       Ball 2.5), not the ten more of a plain trip */
+        int per = b->ball == b->balls[2] ? 2 : b->ball == b->balls[1] ? 3 : 5; /* (halves of a Poké Ball) */
+        int have = frItemCount(fr, b->balls[2]) * 2 + frItemCount(fr, b->balls[1]) * 3 + frItemCount(fr, b->balls[0]) * 5, lack = b->stockFor * 2 - have;
+        ballsFor = balls + (lack > 0 ? (lack + per - 1) / per : 0);
+        if (ballsFor < 5) ballsFor = 5;
+    }
     bool cureShort = false; /* before the first badge, two Antidotes before more balls too (Weedle's poison) */
     for (int i = 0; i < sh->itemCount && !frFlag(fr, 0x820); i++)
         cureShort |= sh->items[i] == frItemId(fr, "ANTIDOTE") && frItemCount(fr, sh->items[i]) < 2 && frMoney(fr) - shopReserve(fr) >= frItemPrice(fr, sh->items[i]);
@@ -1311,10 +1498,19 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
                                        ₽28, and a Safari Zone trip was out of reach for good */
     else { /* then healing items, the strongest sold that the money stretches to, keeping some back */
         row = -1, keep = shopReserve(fr);
-        for (int k = HEAL_KINDS - 1; k >= 0 && !item; k--)
+        static const int POST[HEAL_KINDS] = {2, 3, 4, 1, 0}; /* after the Hall of Fame no money comes in, and a Hyper Potion is ₽6 an HP (a Full Restore ₽12, a Super Potion ₽14): the
+                                       dearest only when there's nothing else (Four Island's Mart sells no Hyper Potion) */
+        bool post = frFlag(fr, 0x82C) && !b->leagueStock;
+        for (int j = 0; j < HEAL_KINDS && !item; j++) {
+            int k = post ? POST[j] : HEAL_KINDS - 1 - j;
             for (int i = 0; i < sh->itemCount; i++)
                 if (sh->items[i] == frItemId(fr, HEALS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
+        }
         want = (frFlag(fr, 0x820) ? b->healFor : 4) - heals; /* (before the first badge four, and then Antidotes: the money's short) */
+        if (post && item && frMoney(fr) < 80000 && want * frItemPrice(fr, item) > 8000) /* ten Full Restores were ₽30,000 of a run's ₽171,000 in one visit, every half hour (a rehearsal
+                                       fleet's runs 2, 4 and 6 spent ₽70,000 to ₽83,000 of it on healing items in fourteen to twenty-three game hours, and ended at ₽8 to ₽558
+                                       with five to twelve species missing): ₽8,000 a visit while the money's under ₽80,000, the Center's free */
+            want = 8000 / frItemPrice(fr, item) > 1 ? 8000 / frItemPrice(fr, item) : 1;
         int revives = frItemCount(fr, frItemId(fr, "REVIVE"));
         for (int i = 0; i < sh->itemCount && (!item || want <= 0) && revives < 3; i++) /* and a few Revives */
             if (sh->items[i] == frItemId(fr, "REVIVE") && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
@@ -1590,8 +1786,24 @@ static bool waterAcross(FR *fr, const FRMap *m, const FRExit *e, int x, int y) {
 
 static bool labelEndsWith(FR *fr, int map, const char *suffix) {
     const char *label = frMapLabel(fr, map >> 8, map & 255);
+    if (!strcmp(suffix, "_PokeMart")) /* the four Marts that sell Poké Balls (₽200): the others' cheapest is a Great Ball (₽600), and Three, Four and Six Island's only Ultra Balls (₽1,200) */
+        return !strcmp(label, "ViridianCity_Mart") || !strcmp(label, "PewterCity_Mart") || !strcmp(label, "CeruleanCity_Mart") || !strcmp(label, "VermilionCity_Mart");
     size_t a = strlen(label), b = strlen(suffix);
     return a >= b && !strcmp(label + a - b, suffix);
+}
+
+/* Where to go for balls: a Mart that sells Poké Balls if there's a way there from here (walked, flown or sailed: see labelEndsWith's "_PokeMart"), else the
+   nearest Mart of any kind. A catch costs about ₽440 in Poké Balls, ₽1,240 in Great Balls and ₽1,930 in Ultra Balls (the fleet's own after the Hall of Fame),
+   and Four Island's Mart, where the Day Care keeps them, sells only Ultra Balls: two runs of a rehearsal fleet spent ₽42,600 and ₽50,000 on balls in half an hour. */
+static const char *ballMart(Bot *b, FR *fr, int here, int x, int y) {
+    WorldRoute r;
+    (void)b;
+    static _Thread_local int off = -1;
+    if (off < 0) off = getenv("FR_NO_POKEMART") != NULL; /* (TEST: the nearest Mart as before, for a scenario about one that can't sell what the bag can pay for: see martBare) */
+    if (off) return "_Mart";
+    return worldRoute(fr, here, x, y, 24, ^bool(int map, int area) { (void)area; return labelEndsWith(fr, map, "_PokeMart"); }, &r) ? "_PokeMart" : "_Mart"; /* (from the
+                                       islands, no walk reaches one: the nearest Mart, as before: sailing for balls was tried, and the Seagallop's walk to its port came
+                                       and went with the tile, "no way there from here", for good) */
 }
 
 static _Thread_local bool ghostsHidden; /* no Silph Scope: Pokémon Tower's ghosts can't be caught (set as each decision starts) */
@@ -1966,12 +2178,22 @@ static bool liveAreas(Bot *b, FR *fr, const FRMap *m, int here, int x, int y, bo
 
 static _Thread_local bool rematching; /* a legendary knocked out, or Oak's scene spent: the League again, which brings it back
                                          (see decide, dexRematch) */
+/* Every door of a map as a stall's "any door" has it (off this map, and try again from there), but the League's: from the Plateau's Center one of them is
+   Lorelei's room, and a stalled run (two stalls on the Center's map, where the Marts, the sale and the League's stock all send it) walked in with whatever
+   the bag held, past rematchStocked's guard, to fight the five of them with no way out. A League door only once it's rematching. */
+static void anyDoors(FR *fr, const FRMap *m, const Bot *b, uint8_t *goal) {
+    for (int i = 0; i < m->warpCount; i++) {
+        if (frFlag(fr, 0x82C) && !rematching && !strncmp(frMapLabel(fr, m->warps[i].group, m->warps[i].num), "PokemonLeague_", 14)) continue;
+        doorGoal(m, b, i, goal);
+    }
+}
+
 /* Had: in its own Pokédex, or after the Hall of Fame in another run's (then it comes by trade, see dexPlan: no run does a
    legendary's puzzle for one the fleet already has). */
 static bool had(FR *fr, int national) { return livingOn(fr) ? dexHave(fr, national) : frOwned(fr, national) || (frFlag(fr, 0x82C) && dexFleetHas(national)); } /* (the living
                                        dex: one in hand, whatever the fleet has) */
 
-static bool stepDone(FR *fr, const FRState *s, int step) {
+static bool stepDoneNow(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
     if (STORY[step].map && !strncmp(STORY[step].map, "SeafoamIslands_", 15) && had(fr, 144)) return true; /* (Articuno's) */
     if ((!strncmp(STORY[step].name, "Sevii", 5) || (STORY[step].map && (!strncmp(STORY[step].map, "OneIsland", 9) || !strncmp(STORY[step].map, "MtEmber", 7))) ||
@@ -2055,6 +2277,36 @@ static bool stepDone(FR *fr, const FRState *s, int step) {
     if (STORY[step].move) return knows(fr, s, STORY[step].move);
     if (STORY[step].item && !strcmp(STORY[step].item, "TRI-PASS")) return seviiPass(fr); /* (or the Rainbow Pass Celio swaps it for) */
     return frHasItem(fr, frItemId(fr, STORY[step].item));
+}
+
+/* Mt. Ember's foot (its two boulders, pushed aside to the pocket behind them) as the story reads it, which is where the bot stands and what it sees:
+   a boulder out of the camera's reach (a dozen tiles) isn't on the live map, and off the map there's none to see, so a step done with the boulder in
+   place read as not done the moment the bot walked off, and the story, ahead of every hunt, called it back to push them again, and again: run 6 and
+   run 4 (LeafGreen, Moltres had, Magmar's 5% grass still wanted) went from the boulders at (16,46) to fish for a Magikarp at Kindle Road, and turned
+   round at the map's edge for the boulders, which the game puts back where they started once they're out of sight: ten stalls an hour, each
+   session. So a step seen done is done for two game hours wherever the bot is, unless the boulder's in sight and not where it goes (it's
+   being pushed, or it's back: the way up is shut again, and the step is on). */
+enum { FOOT_PUSHED = 2 * 3600 * 60 };
+static bool stepDone(FR *fr, const FRState *s, int step) {
+    bool done = stepDoneNow(fr, s, step);
+    if (STORY[step].kind != STEP_BOULDER || !STORY[step].map || strcmp(STORY[step].map, "MtEmber_Exterior")) return done;
+    static _Thread_local struct { FR *fr; long at[STORY_COUNT]; } seen;
+    long f = frFrames(fr);
+    if (seen.fr != fr) memset(&seen, 0, sizeof seen), seen.fr = fr;
+    if (seen.at[step] && (f < seen.at[step] || f - seen.at[step] >= FOOT_PUSHED)) seen.at[step] = 0; /* (a game loaded from before it, or two hours gone) */
+    bool onMap = !strcmp(frMapLabel(fr, s->mapGroup, s->mapNum), "MtEmber_Exterior");
+    if (done) {
+        if (onMap) seen.at[step] = f;
+        return true;
+    }
+    static _Thread_local FRMap at;
+    if (onMap && frMap(fr, &at))
+        for (int i = 0; i < at.liveCount; i++)
+            if (at.live[i].localId == STORY[step].boulder) { /* in sight, and not done: pushed back or not pushed yet */
+                seen.at[step] = 0;
+                return false;
+            }
+    return seen.at[step] != 0;
 }
 
 /* A step on the islands only the Rainbow Pass sails to (Four to Seven, and Waterfall from Four's HM07), with no Rainbow Pass
@@ -2336,6 +2588,13 @@ static bool dexRematch(const Bot *b, FR *fr, const FRState *s) {
    down to ₽7,570 and ₽4,162. */
 static bool leagueReady(const Bot *b, FR *fr, const FRState *s, int *failing, int *low, int *need);
 static bool moneyRematch(Bot *b, FR *fr, const FRState *s) {
+    /* OFF (FR_MONEY_REMATCH=1 turns it on, for a test): a loss ends a Hall-of-Fame game (36 real hours of play, run 3's at 120 of the 150), and a
+       clear is ₽35,100 less the stock it burns (₽8,000 to ₽33,000), so any loss rate above 0.05% costs more than it pays; replays at Lv 77 lost
+       a quarter of them to a fifth. The bag's dead stock sold (see VALUABLES), the cheaper balls (see bestBall) and the Seeker (not built) are
+       the money now. */
+    static _Thread_local int on = -1;
+    if (on < 0) on = getenv("FR_MONEY_REMATCH") != NULL;
+    if (!on) return false;
     int here = s->mapGroup << 8 | s->mapNum, money = frMoney(fr);
     if (money < 0 || money > 999999) return b->forMoney; /* (a frame as the save block moves reads nonsense: -1710339082 on run 2's
                                        replay; as it was, rather than the story's steps flipping and what they reset) */
@@ -3735,6 +3994,9 @@ static const char *SLOT_MACHINE = "_EventScript_SlotMachine7"; /* one by the cle
    going and the row to choose. */
 static bool porygonJob(Bot *b, FR *fr, const FRState *s, int here) {
     if (had(fr, 137) || !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame) */
+    if (livingOn(fr) && (!dexFleetKnown() || dexFleetCopies(137) > 0)) return false; /* (another run holds one, which breeds, with a Ditto: a swap or a hatch brings it,
+                                       and so no coins: ₽590,000 of the ₽720,000 the six runs spent on them bought nothing, runs 1 and 2 left with 7,000 and 8,000, FireRed's
+                                       9999 being ₽200,000; and the cards aren't all in just after a restart: nothing's bought on a guess) */
     int price = porygonPrice(fr), g, n;
     int coins = frCoins(fr), packs = coins >= price ? 0 : (price - coins + 499) / 500;
     bool fifty = packs && (price - coins < 500 || 9999 - coins < 500); /* the last few, or the Coin Case nearly full (it holds 9999,
@@ -4309,20 +4571,53 @@ static int decide(Bot *b, FR *fr) {
        was set aside, and Zapdos was fought on a game kept before Electrode's battle that the reset never looked at: a Zapdos
        knocked out there was lost for good. Put back, it's no longer counted gone, nor set aside. (who, x, y: the map's one-offs
        still there and where they stand; tries: by national number, 40 each.) */
-    static _Thread_local struct { const Bot *b; int species, map, count, who[4], x[4], y[4], keptX, keptY; uint8_t tries[DEX_KANTO + 1];
-                                  uint32_t script, whoScript[4]; long waitUntil; char path[256]; } sr; /* (script: whose battle it's kept
+    static _Thread_local struct { const Bot *b; int species, map, count, who[4], x[4], y[4], keptX, keptY; uint16_t tries[DEX_KANTO + 1];
+                                  uint32_t script, whoScript[4], trainer; long waitUntil; char path[256]; } sr; /* (script: whose battle it's kept
                                   for, as the plan had it then: the plan moves on to another of its kind once it's gone, Route 16's
                                   Snorlax to Route 12's, and the one to put back is this one) */
-    if (sr.b != b) memset(&sr, 0, sizeof sr), sr.b = b, snprintf(sr.path, sizeof sr.path, "%s/frlg-soft-%p.state", getenv("TMPDIR") ?: "/tmp", (void *)b);
+    uint32_t trainerNow = s.partyCount ? (uint32_t)frTrainerIdNumber(fr) : 0; /* (a new game, after a blackout, has its own trainer, and the Bot's the same address: what was kept for the game
+                                       that ended isn't put back into this one, which would give it back) */
+    if (sr.b != b || (trainerNow && sr.trainer && sr.trainer != trainerNow)) {
+        if (sr.b == b) remove(sr.path);
+        memset(&sr, 0, sizeof sr), sr.b = b, snprintf(sr.path, sizeof sr.path, "%s/frlg-soft-%p.state", getenv("TMPDIR") ?: "/tmp", (void *)b);
+    }
+    if (trainerNow && !sr.trainer) sr.trainer = trainerNow;
+    static _Thread_local int noReload = -1;
+    if (noReload < 0) noReload = getenv("FR_NORELOAD") != NULL;
+    reloadFor = sr.species && sr.tries[sr.species] < ONEOFF_TRIES && b->mission == BOT_PLAY && !noReload ? sr.species : 0; /* (for battle: a catch can be put back; FR_NORELOAD: a test's, none to put back) */
+    /* Every one of them down against the one-off the game's kept for (a long catch with no healing: 3 of 20 with Ultra Balls and 8 of 20 with Poké Balls, the
+       suite's Moltres, Charizard Lv 96 and five far behind it): put back like a knock-out (the rule's: soft resets for a legendary), not a blackout, which is
+       the game over. And a catch with no balls left, which battle decided: the same, and its balls with it (only the catch that comes off costs any), a
+       little later each try so the battle goes differently. */
+    bool wiped = s.whiteout && s.partyCount && reloadFor && b->foeOnce && !b->trainerBattle && frNational(fr, b->foeSpecies) == reloadFor && !b->blackedOut;
+    if (b->retreat || wiped) {
+        b->retreat = false;
+        if (reloadFor && (s.battle || wiped) && frLoadState(fr, sr.path)) {
+            int tries = ++sr.tries[sr.species];
+            sr.waitUntil = frFrames(fr) + 30 + 37 * tries;
+            for (int k = 0; k < 8; k++)
+                if (b->catchTally[k].species == sr.species) memset(&b->catchTally[k], 0, sizeof b->catchTally[k]); /* (the balls put back aren't tries) */
+            if (tries >= ONEOFF_TRIES) restOneOff(b, fr, sr.script), sr.tries[sr.species] = 0; /* (this many and none caught: see ONEOFF_TRIES) */
+            char name[16];
+            frSpeciesName(fr, sr.species, name);
+            snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, tries + 1);
+            because(b, wiped ? "Every one of them went down: the game as it was before the battle, balls and all, not a blackout" : "No balls left: the game as it was before the battle, balls and all");
+            b->throws = 0, b->healItem = 0, b->switchTo = -1, b->movedAt = b->progressAt = b->getSince = frFrames(fr); /* (each try its own hour, see getErrand) */
+            b->statusFoe = b->statusTries = b->statusTurn = 0; /* (and its own sleep and paralysis tries: the count ran up over the tries and then none was made) */
+            return press(b, 0, 0, 1, "-");
+        }
+        if (sr.species) sr.tries[sr.species] = ONEOFF_TRIES; /* (the game kept won't load: no more of this, or it asks every frame) */
+    }
     if (frFlag(fr, 0x82C) && s.overworld && !s.battle && b->mission == BOT_PLAY) {
         int here = s.mapGroup << 8 | s.mapNum;
         const DexPlan *p = dexNow(fr);
         if (sr.species && dexHave(fr, sr.species)) sr.tries[sr.species] = 0, sr.species = 0, remove(sr.path); /* caught */
         if (sr.species && here != sr.map && !s.locked) sr.species = 0, remove(sr.path); /* (left its map: a new keep next time) */
         if (sr.species && here == sr.map && !s.locked) {
-            if (staticGone(fr, sr.map, sr.script, here) && sr.tries[sr.species] < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
+            if (staticGone(fr, sr.map, sr.script, here) && sr.tries[sr.species] < ONEOFF_TRIES && frLoadState(fr, sr.path)) { /* knocked out: back */
                 int tries = ++sr.tries[sr.species];
                 sr.waitUntil = frFrames(fr) + 30 + 37 * tries;
+                if (tries >= ONEOFF_TRIES) restOneOff(b, fr, sr.script), sr.tries[sr.species] = 0; /* (see ONEOFF_TRIES) */
                 for (int k = 0; k < b->goneCount; k++)
                     if (b->gone[k] == sr.species) b->gone[k--] = b->gone[--b->goneCount];
                 for (int k = 0; k < 8; k++)
@@ -4332,6 +4627,7 @@ static int decide(Bot *b, FR *fr) {
                 snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, tries + 1);
                 because(b, "It's gone (knocked out; Snorlax, any end but a catch), and it never comes back: the game as it was before the battle");
                 b->throws = 0, b->movedAt = b->progressAt = frFrames(fr);
+                b->statusFoe = b->statusTries = b->statusTurn = 0;
                 return press(b, 0, 0, 1, "-");
             }
         }
@@ -4366,7 +4662,7 @@ static int decide(Bot *b, FR *fr) {
         const DexPlan *p = dexNow(fr);
         int here = s.mapGroup << 8 | s.mapNum;
         for (int n = 1; n <= DEX_KANTO; n++)
-            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && !(n == sr.species && sr.tries[n] < 40) &&
+            if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && !(n == sr.species && sr.tries[n] < ONEOFF_TRIES) &&
                 staticGone(fr, p->e[n].map, p->e[n].script, here)) { /* (from anywhere: run 1, restarted by a deploy, forgot Moltres
                                        was knocked out and never went back; not the one the soft reset's about to put back) */
                 bool known = dexStaticLeft(fr, n, here); /* (not while another of its kind is still on its map: the plan,
@@ -4384,6 +4680,11 @@ static int decide(Bot *b, FR *fr) {
     rematching = rematching || dexRematch(b, fr, &s); /* (and for Oak's National Dex scene) */
     b->forMoney = !rematching && moneyRematch(b, fr, &s);
     rematching = rematching || b->forMoney; /* (and for its prize money) */
+    if (rematching && strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14) && !rematchStocked(fr)) /* the one place every way into the League
+                                       again passes (dexRematch, moneyRematch): not with a thin bag (see rematchStocked), nor training for it; half an hour, then
+                                       looked at again (inside it's one way, on to the Champion: below) */
+        rematching = b->forMoney = false, b->rematchAfter = frFrames(fr) + 30 * 3600, memset(&b->pick, 0, sizeof b->pick), b->pick.partySlot = -1; /* (and no one
+                                       left in training for it) */
     if (rematching && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_HallOfFame"))
         b->goneCount = 0, rematching = false, memset(b->skipUntil, 0, sizeof b->skipUntil); /* (back: look for them again) */
     else if (frFlag(fr, 0x82C) && !strncmp(frMapLabel(fr, s.mapGroup, s.mapNum), "PokemonLeague_", 14)) rematching = true; /* in the League
@@ -4683,6 +4984,20 @@ static int decide(Bot *b, FR *fr) {
             if (next >= 0 && s.party[next].hp <= 0) next = -1;
         }
         if (next < 0) next = bench(fr, &s, &bt, true, 101, 0);
+        if (bt.once && !bt.trainer && !bt.doubles && b->mission == BOT_PLAY && b->switchTo < 0 && ballsHeld(b, fr) && !dexHave(fr, frNational(fr, bt.mon[1].species))) { /* a one-off's catch, the one out
+                                       down: whoever stands up to its hits for the most turns (the party's in the screen's order: the one
+                                       out first, fainted) */
+            double bestRoom = 0;
+            for (int i = 1; i < s.partyCount; i++) {
+                if (!s.party[i].speciesId || s.party[i].hp <= 0 || eggIn(fr, i)) continue;
+                FRBattler c;
+                teamBattler(fr, &s.party[i], &c);
+                double hit = 0;
+                for (int k = 0; k < 4; k++) hit = fmax(hit, botExpectedDamage(fr, &bt.mon[1], &c, k) * 1.25);
+                double room = s.party[i].hp / fmax(hit, 1);
+                if (room > bestRoom) bestRoom = room, next = i;
+            }
+        }
         for (int i = 1; i < s.partyCount && next < 0; i++)
             if (s.party[i].hp > 0) next = i;
         if (next <= 0) return press(b, FR_B, 4, 12, "B");
@@ -4958,6 +5273,7 @@ static int decide(Bot *b, FR *fr) {
         const char *person = NULL, *what = "Head for Viridian City", *kindOf = NULL; /* kindOf: a label ending, like "_Mart" */
         bool shop = false, hunt = false, train = false, pc = false, gymStep = false, toSomeone = false; /* toSomeone: a gift or trade */
         bool breeding = false; /* the Day Care's errand (see breedJob) */
+        bool saleDue = false;  /* the bag's valuables to a Mart first (see below) */
         Breeding breed;
         int destination = -1, depth = 8, g, n, hp = 0, maxHp = 0, errandStep = -1, stoneSlot = -1, stone = 0, storeMap = -1;
         if (frFindMap(fr, "CeladonCity_DepartmentStore_4F", &g, &n)) storeMap = g << 8 | n;
@@ -5070,6 +5386,13 @@ static int decide(Bot *b, FR *fr) {
             /* Breeding at the Day Care (as the last decision had it, after the Hall of Fame) comes before everything below it in the chain, so what's in reach
                isn't looked for while it walks for its eggs: the frontier's searches were half of what each step cost, at Four Island, with nothing there to find */
             bool breeding0 = b->breedStep != BREED_NONE && b->mission == BOT_PLAY && frFlag(fr, 0x82C);
+            /* The bag's valuables to a Mart (see sell), once money's short after the Hall of Fame: before the long jobs below it (the Day Care's
+               eggs, the raise, the team's training), which took the decision for hours (run 3, ₽3,008, walked for Eevee eggs with its Nuggets
+               unsold: the Day Care job starts from ₽2,000) */
+            saleDue = b->mission == BOT_PLAY && !b->rush && !oneOff && frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter &&
+                           frFrames(fr) >= b->quietUntil && strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && !boulderPuzzle(fr, &s) &&
+                           valuables(fr, NULL) && martNear(fr, here, s.x, s.y); /* (not out of a boulder puzzle: leaving sets the boulders back) */
+            if (!saleDue && !b->sellNow) b->sellSince = 0; /* (its twenty minutes are the trip's: a gap of something else, a heal, a hatch, and the trip gave up on coming back, at the counter too) */
             const FrontierItem *item = hurt || b->rush || breeding0 ? NULL : nearestTodo(b, fr, here, s.x, s.y, FRONTIER_ITEM, &toObject), *trainer = NULL;
             if (!item && !hurt && !b->rush && !breeding0) trainer = nearestTodo(b, fr, here, s.x, s.y, FRONTIER_TRAINER, &toObject);
             /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
@@ -5129,6 +5452,8 @@ static int decide(Bot *b, FR *fr) {
                 }
                 kindOf = "_PokemonCenter_2F", what = b->tradeWhat;
                 because(b, "Trades are at a Pokémon Center's Cable Club, upstairs");
+            } else if (saleDue) { /* (see above: the sale's own branch below) */
+                stage = BOT_BEAT_BROCK;
             } else if (b->breedStep) { /* breeding at Four Island's Day Care (see breedJob): ahead of what's in reach and the hunt (no
                                       run has one to lend, so nothing else gets it), its errand below, as the story's are */
                 stage = BOT_BEAT_BROCK, breeding = true;
@@ -5284,7 +5609,7 @@ static int decide(Bot *b, FR *fr) {
                 else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
                 else because(b, "The team is down to %d%% HP", teamHp);
             } else if (!balls && ballMoney(b, fr)) {
-                kindOf = "_Mart", person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true;
+                kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true;
                 because(b, "Out of Poké Balls, with ₽%d to spend", frMoney(fr));
             } else if (!balls && frMoney(fr) < 200) {
                 b->done = true;
@@ -5361,9 +5686,7 @@ static int decide(Bot *b, FR *fr) {
                 if (script && script != b->recentObject[0]) /* (what a stall counts: see getErrand's) */
                     b->recentObject[1] = b->recentObject[0], b->recentObject[0] = script;
             }
-        } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && !b->rush && !oneOff && frFlag(fr, 0x82C) && (frMoney(fr) < SELL_BELOW || pocketFull(fr)) && frFrames(fr) >= b->sellAfter &&
-                   frFrames(fr) >= b->quietUntil && strncmp(label, "VictoryRoad_", 12) && strncmp(label, "PokemonLeague_", 14) && valuables(fr, NULL) &&
-                   martNear(fr, here, s.x, s.y)) { /* short of money after the Hall of Fame: the valuables to a Mart (see sell) */
+        } else if (stage == BOT_BEAT_BROCK && saleDue) { /* short of money after the Hall of Fame: the valuables to a Mart (see sell) */
             if (!b->sellSince) b->sellSince = frFrames(fr);
             if (frFrames(fr) - b->sellSince > 20 * 3600) { /* 20 game minutes and none sold (no way to the clerk, or no talking
                                        to them): left two hours */
@@ -5379,7 +5702,7 @@ static int decide(Bot *b, FR *fr) {
                    frFrames(fr) - b->healShopAt > 30 * 3600 && nearby(fr, here, s.x, s.y, "_Mart")) { /* low on healing items, with
                                          money: a Mart first (once in a while: the nearest may not sell them), if there's one in
                                          reach (run 1 stood in the Rocket Hideout's B2F for an hour, none in reach from there) */
-            kindOf = "_Mart", person = "_EventScript_Clerk", shop = true;
+            kindOf = ballsHeld(b, fr) ? "_Mart" : ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true; /* (no balls: one that sells Poké Balls, if there's a way) */
             what = ballsHeld(b, fr) ? "Stock up on healing items at the nearest Mart" : "Buy Poké Balls at the nearest Mart";
             if (!ballsHeld(b, fr)) because(b, "No Poké Balls left (a shiny could turn up any time), and ₽%d to spend", frMoney(fr));
             else because(b, "Only %d healing items in the bag, and ₽%d to spend", healsHeld(fr), frMoney(fr));
@@ -5389,7 +5712,7 @@ static int decide(Bot *b, FR *fr) {
             destArea = targetArea(fr, destination, frMapLabel(fr, destination >> 8, destination & 255), person);
             b->activity = BOT_STORY;
             if (b->cornerPerson == SLOT_MACHINE) because(b, "Porygon (%d coins of %d): the clerk sells no more past 9950", frCoins(fr), b->cornerPrice);
-            else because(b, "Porygon: no run has one, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
+            else because(b, "Porygon: no run has one to lend or hatch, and it's the Game Corner's (%d coins of %d)", frCoins(fr), b->cornerPrice);
         } else if (stage == BOT_BEAT_BROCK && b->mission == BOT_PLAY && frFrames(fr) >= b->quietUntil && !boulderPuzzle(fr, &s) && !oneOff && stoneJob(b, fr, &s, &stoneSlot, &stone) &&
                    (frHasItem(fr, stone) || stoneWay(b, fr, here, s.x, s.y, stone, storeMap))) { /* (where it'll go for it: see stoneWay) */
             char item[16], into[13] = "something", why[96];
@@ -5485,15 +5808,14 @@ static int decide(Bot *b, FR *fr) {
                 }
                 if (lead > 0) return lead_(b, &s, lead, sp), press(b, FR_START, 4, 12, "START");
             }
-            WorldRoute mart;
-            if (e->how == DEX_STATIC && !sure && ballsHeld(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
+            if (e->how == DEX_STATIC && !sure && ballsWorth(b, fr) < 30 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) &&
                 (frFrames(fr) >= b->quietUntil || !ballsHeld(b, fr)) && /* (what's kept back stays: see shop) */
-                (!ballsHeld(b, fr) || (here != e->map &&
-                worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)))) { /* (whatever
-                                       balls the money buys; not once it's there, nor with no Mart a walk away, if it has some: run 5
-                                       solved Mt. Ember's summit, went for balls, found no way, and left, which put the boulders back) */ /* one chance: balls to spare first (Ultra
-                                                                                             Balls, the best the money buys ten of) */
-                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
+                (!ballsHeld(b, fr) || (here != e->map && martWay(b, fr, here, s.x, s.y)))) { /* (whatever balls the money buys; not once it's there, nor with no
+                                       Mart a walk or a sail away, if it has some: run 5 solved Mt. Ember's summit, went for balls, found no way, and left, which put
+                                       the boulders back. A sail counts: Mt. Ember's Mart is a ferry away, and a rehearsal fleet's run 2 went up with the odd ten balls
+                                       its last stock left, a Poké Ball's odds against Moltres 0.8%, and put the catch back forty times: see ONEOFF_TRIES) */ /* one chance:
+                                       balls to spare first (a stock of fifty Poké Balls' worth, whatever kind the Mart sells) */
+                kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
                 destArea.count = 0;
                 snprintf(getText, sizeof getText, "Buy balls for %s", sp);
             }
@@ -5545,8 +5867,16 @@ static int decide(Bot *b, FR *fr) {
                                        (the catching stage's own check went by a Mart a walk away: run 4, its balls spent, hunted Haunter in
                                        Five Island's Lost Cave and ran from every one, "On the way somewhere") */
                     snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
-                    kindOf = "_Mart", person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true, depth = 24;
+                    kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true, depth = 24;
                     because(b, "Out of Poké Balls, with ₽%d to spend: nothing's caught without", frMoney(fr));
+                } else if (!ballsHeld(b, fr) && !ballMoney(b, fr) && dexNow(fr)->counts[DEX_CATCH] + dexNow(fr)->counts[DEX_HUNT] + dexNow(fr)->counts[DEX_NEED]) {
+                    /* no balls and no money for them, with something to catch: a hunt would only run from every one (a rehearsal fleet's run 4, ₽72, hunted Dugtrio in
+                       Diglett's Cave for hours, and run 2, ₽8, stood at the Safari desk, "no way there", a stall every two game minutes): half an hour at a Center
+                       (the branch above), where the trades come, and then looked at again */
+                    b->huntAfter = frFrames(fr) + 30 * 3600;
+                    snprintf(b->goal, sizeof b->goal, "Post-game: no balls, and no money for them");
+                    because(b, "₽%d: a hunt with nothing to throw only runs; the trades come to a Center", frMoney(fr));
+                    return press(b, 0, 0, 20, "wait");
                 } else {
                 snprintf(b->story, sizeof b->story, "Post-game · the Pokédex");
                 hunt = true, depth = 24, b->activity = BOT_HUNT;
@@ -5589,7 +5919,7 @@ static int decide(Bot *b, FR *fr) {
                    off for balls; below the foot's two, put back, the puzzle came first again, and up it went, and down, for good) */
                 char name[16];
                 frSpeciesName(fr, legendPast(b, fr, step), name);
-                kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
+                kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
                 snprintf(text, sizeof text, "Buy balls for %s first", name);
                 what = text;
                 because(b, "%s is past these boulders, and there are no balls to throw at it", name);
@@ -5651,13 +5981,13 @@ static int decide(Bot *b, FR *fr) {
                 int level, wild = frScriptWild(fr, frSym(fr, who), &level);
                 WorldRoute mart;
                 bool sure = frNational(fr, wild) == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL")); /* (Mewtwo: the Master Ball, kept for it) */
-                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsHeld(b, fr) < 15 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) && !sure && frFrames(fr) >= b->quietUntil &&
+                if (wild > 0 && !frOwned(fr, frNational(fr, wild)) && ballsWorth(b, fr) < 15 && (ballsHeld(b, fr) ? frMoney(fr) - shopReserve(fr) >= 1200 : frMoney(fr) >= 1000) && !sure && frFrames(fr) >= b->quietUntil &&
                     worldRoute(fr, here, s.x, s.y, 8, ^bool(int map, int area) { return labelEndsWith(fr, map, "_Mart"); }, &mart)) { /* (with no
                                        Mart a walk away, on with what it has: run 3, on One Island, waited for one for Mewtwo for hours) */
                     /* a battle there's no second go at (Snorlax): plenty of balls first */
                     char name[16];
                     frSpeciesName(fr, wild, name);
-                    kindOf = "_Mart", person = "_EventScript_Clerk", shop = true, b->stockUp = 20, depth = 8;
+                    kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true, b->stockUp = 20, depth = 8;
                     snprintf(text, sizeof text, "Stock up on balls for %s", name);
                     because(b, "There's one chance to catch %s: running or knocking it out loses it", name);
                 }
@@ -6057,7 +6387,7 @@ static int decide(Bot *b, FR *fr) {
             static _Thread_local char escape[96];
             snprintf(escape, sizeof escape, "%s: out of here first", what);
             what = escape, hunt = pc = false, person = NULL, b->object = 0, r.map = here;
-            for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
+            anyDoors(fr, &m, b, goal);
             kind = DOOR;
             }
         }
@@ -6165,7 +6495,7 @@ static int decide(Bot *b, FR *fr) {
                 return press(b, KEY[d], 16, push ? 24 : 0, push ? "push" : DIR[d]);
             } else { /* stuck against something: out and back in puts every boulder back */
                 snprintf(b->goal, sizeof b->goal, "The boulder's stuck: out and back in to reset it");
-                for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
+                anyDoors(fr, &m, b, goal);
                 kind = DOOR;
             }
         } else if (field >= 0) { /* onto its tile; there, facing north, START for the party menu (fieldMenus does the rest) */
@@ -6245,7 +6575,7 @@ static int decide(Bot *b, FR *fr) {
     }
     if (b->repairs >= 2 && s.partyCount) { /* plans afresh didn't help: off this map by any door, and try again from there */
         memset(goal, 0, sizeof goal);
-        for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
+        anyDoors(fr, &m, b, goal);
         kind = DOOR;
         snprintf(b->goal, sizeof b->goal, "Stuck: leaving by any door");
     }
@@ -6406,7 +6736,7 @@ static int decide(Bot *b, FR *fr) {
                 int held = ballsHeld(b, fr); /* ten more on a trip for balls; else only up to five (each word with the clerk on a
                                                 trip for healing items bought ten more: 55 and counting) */
                 b->shopFor = b->wantBalls || held < 5 ? held + (count < 10 ? count : 10) : held;
-                if (b->stockUp > b->shopFor) b->shopFor = b->stockUp;
+                b->stockFor = b->stockUp; /* (shop scales it to the kind it buys) */
                 b->healFor = 10, b->healShopAt = frFrames(fr);
                 b->leagueTalks += b->leagueStock; /* (the stock's done once the clerk's menu is up: see shop) */
                 b->stockUp = 0;

@@ -38,6 +38,7 @@ typedef struct {
     int startOwned;                  /* the Pokédex's caught count when it started, so `caught` comes from the game */
     int shopFor;                     /* shopping: how many Poké Balls to have when done */
     int stockUp;                     /* ...at least this many: a once-only catch is next (Snorlax) */
+    int stockFor;                    /* ...as the clerk was talked to: that many Poké Balls' worth (shop scales it to the kind it buys) */
     int healFor;                     /* ...and healing items, after the balls */
     long healShopAt;                 /* when it last went shopping (it tries for healing items now and then) */
     bool leagueStock;                /* ...this trip's for the League's stock (see leagueNeed); its menu last up then; words with the */
@@ -166,6 +167,8 @@ typedef struct {
     int statusFoe, statusTries, statusTurn; /* the foe (species and level) a status move was tried on, how many times, and
                                                the turn of the last try */
     int throws;                 /* Poké Balls thrown this battle: 8 and it stops (a ghost can't be caught) */
+    bool retreat;               /* a one-off's catch to be put back (decide's soft reset): no balls left */
+    bool foeOnce;               /* the foe's a wild one that won't come again (a legendary, Snorlax): a wipe against it is put back, not a blackout */
     long catchWork;             /* tries at a long catch that count as progress (see catchTry): balls at a weakened one-off or
                                    shiny, Safari Zone encounters with one it wants */
     struct { int species, tries; double odds; long at, until; } catchTally[8]; /* ...by species (national): its tries, their

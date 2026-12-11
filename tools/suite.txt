@@ -1,15 +1,17 @@
 # The regression suite (tools/suite.sh): each line a save that once showed a bug, and what must hold from it now.
 # name | how | save (states/suite/) | env | frames | checks
-#   how: play (tools/play from the save), e4:DELAY (tools/e4: a battle from its start, after DELAY idle frames), new (a new game)
+#   how: play (tools/play from the save), e4:DELAY (tools/e4: a battle from its start, after DELAY idle frames), new (a new game),
+#        catch:SEED (tools/catchtest: the bot's catch of TARGET with that random seed, one RES line)
 #   checks: noblack (no blackout), nostall (no stall the fleet would report), reach (REACH=Map in env got there),
 #           badge:N (got badge N), nogoal:TEXT[:MAX][~EXCEPT] (at most MAX goals with TEXT, _ for a space; 0 if left out; goals with
 #           EXCEPT don't count), goal:TEXT (at least one goal with TEXT), fast (the game's options ended text FAST, battle scene OFF:
-#           the bot sets them, see bot.c optionsMenus), win (e4: the battle won). FAST=1 in an e4 line: the options written in first
+#           the bot sets them, see bot.c optionsMenus), win (e4: the battle won), res:WORD / nores:WORD (catch: the RES line's outcome is /
+#           isn't WORD: CAUGHT, RAN, BLACKOUT, MAXTRY...). FAST=1 in an e4 line: the options written in first
 #           (a battle from its start has no field to set them on), as the bot would have them.
 vr3f            | play  | vr3f-lg2.state           | LG=1 STARTER=2 REACH=IndigoPlateau_Exterior | 80000  | noblack nostall reach
-mtember-foot    | play  | mtember-lg0.state        | LG=1 STARTER=0                         | 150000 | noblack nostall nogoal:No_way_through
-mtember-fleet   | play  | mtember-fleet-lg0.state  | LG=1 STARTER=0 FLEET=all               | 60000  | noblack nostall nogoal:Mt._Ember
-safari-broke    | play  | safari-broke-fr1.state   | STARTER=1                              | 100000 | noblack nostall nogoal:Pick_up_the_NUGGET:1
+mtember-foot    | play  | mtember-lg0.state        | LG=1 STARTER=0 FR_NO_SELL=1            | 150000 | noblack nostall nogoal:No_way_through
+mtember-fleet   | play  | mtember-fleet-lg0.state  | LG=1 STARTER=0 FLEET=all FR_NO_SELL=1  | 60000  | noblack nostall nogoal:Mt._Ember
+safari-broke    | play  | safari-broke-fr1.state   | STARTER=1 FR_NO_SELL=1                 | 100000 | noblack nostall nogoal:Pick_up_the_NUGGET:1
 mansion-switch  | play  | mansion-fr2.state        | STARTER=2 REACH=CinnabarIsland_Gym     | 80000  | noblack nostall reach
 mansion-key     | play  | mansion-key-lg2.state    | LG=1 STARTER=2 REACH=CinnabarIsland_Gym | 200000 | noblack nostall reach
 mansion-1f      | play  | mansion-1f-fr1.state     | STARTER=1 FLEET=all REACH=CinnabarIsland_Gym | 200000 | noblack nostall reach
@@ -21,18 +23,18 @@ misty-a         | e4:14 | misty-lg2.state          | LG=1 STARTER=2 FAST=1      
 misty-b         | e4:28 | misty-lg2.state          | LG=1 STARTER=2 FAST=1                  | 40000  | win
 misty-c         | e4:42 | misty-lg2.state          | LG=1 STARTER=2 FAST=1                  | 40000  | win
 marowak         | play  | marowak-lg2.state        | LG=1 STARTER=2                         | 40000  | noblack nostall
-sevii-balls     | play  | sevii-balls-lg1.state    | LG=1 STARTER=1 FLEET=all               | 60000  | noblack nogoal:no_way_there
+sevii-balls     | play  | sevii-balls-lg1.state    | LG=1 STARTER=1 FLEET=all FR_NO_SELL=1  | 60000  | noblack nogoal:no_way_there
 sevii-stone     | play  | sevii-stone-fr1.state    | STARTER=1 FLEET=all                    | 100000 | noblack nogoal:no_way_there:1
 eight-badges    | play  | eight-badges-fr0.state   | STARTER=0                              | 60000  | noblack nogoal:Raise_ nogoal:Hunt_on
 fleetdex        | play  | fleetdex-fr2.state       | STARTER=2 FLEET=all                    | 30000  | noblack nogoal:Fish_on nogoal:Hunt_on~DITTO
 newgame-fr1     | new   | -                        | STARTER=1 SEED=11 BADGES=1             | 900000 | noblack badge:1 fast
 newgame-lg2     | new   | -                        | LG=1 STARTER=2 SEED=22 BADGES=1        | 900000 | noblack badge:1 fast
-sevii-sapphire  | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 FLEET=all               | 80000  | noblack nogoal:Ruin_Valley nogoal:Dotted_Hole
+sevii-sapphire  | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 FLEET=all FR_NO_SELL=1  | 80000  | noblack nogoal:Ruin_Valley nogoal:Dotted_Hole
 brock-a         | e4:26 | brock-lg2.state          | LG=1 STARTER=2 FAST=1                  | 30000  | win
 brock-b         | e4:39 | brock-lg2.state          | LG=1 STARTER=2 FAST=1                  | 30000  | win
 brock-c         | e4:143 | brock-lg2.state         | LG=1 STARTER=2 FAST=1                  | 30000  | win
 moon-helix      | play  | brock-lg2.state          | LG=1 STARTER=2 SLOT=5 REACH=CeruleanCity | 400000 | noblack nostall reach nogoal:DOME_FOSSIL
-sapphire-cut    | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 RUSH=1 FLEET=146 REACH=SixIsland_DottedHole_1F | 40000 | noblack reach
+sapphire-cut    | play  | sevii-sapphire-lg0.state | LG=1 STARTER=0 RUSH=1 FLEET=146 FR_NO_SELL=1 REACH=SixIsland_DottedHole_1F | 40000 | noblack reach
 sabrina-a       | e4:143 | sabrina-fr1.state       | STARTER=1 FAST=1                       | 40000  | win
 sabrina-b       | e4:0  | sabrina-fr1.state        | STARTER=1 FAST=1                       | 40000  | win
 powerplant-raise | play  | powerplant-fr1.state     | STARTER=1                              | 60000  | noblack nostall
@@ -49,10 +51,28 @@ evolve-move     | play  | evolve-move-lg0.state    | LG=1 STARTER=0 SLOT=4      
 # (run 5 at an evolution's move to forget, the choice from a battle before: slot 0, Strength, an HM, "HM moves can't be forgotten now", for good)
 evolve-hm       | play  | evolve-hm-lg1.state      | LG=1 STARTER=1 SLOT=5                  | 6000   | noblack nostall goal:Wild_battle
 # (run 2 on Seafoam B4F with ₽508 and no balls: B3F's boulders set aside for Articuno, but "the current stopped" wasn't, and it waited there for good, goal "Start the game")
-seafoam-aside   | play  | seafoam-aside-fr1.state  | STARTER=1 SLOT=2                       | 6000   | noblack nostall nogoal:Start_the_game
+seafoam-aside   | play  | seafoam-aside-fr1.state  | STARTER=1 SLOT=2 FR_NO_SELL=1          | 6000   | noblack nostall nogoal:Start_the_game
 # (run 6 on Mt. Ember's summit, its boulders pushed: Moltres at once, not the story's next step, Cerulean Cave over the sea, which put them back, round and round)
 mtember-summit  | play  | mtember-summit-lg1.state | LG=1 STARTER=2 SLOT=6                  | 8000   | noblack nostall goal:Catch_MOLTRES nogoal:Sail_from_One_Island
 # (run 3 at Celadon's roof room: the Eevee taken long ago (its ball hidden by flag 0x57, which the script never checks), the living plan still sent it for the gift, and it waited at the door)
-eevee-taken     | play  | eevee-taken-fr2.state    | STARTER=2 SLOT=3                       | 9000   | noblack nostall nogoal:Get_EEVEE
-# (run 4 in Cinnabar's Mart with ₽572, whose cheapest ball is a Great Ball at ₽600: "Done shopping: 0 balls", out, in again, every 250 frames, for good)
-mart-bare       | play  | mart-bare-lg0.state      | LG=1 STARTER=0 SLOT=4                  | 9000   | noblack nostall nogoal:Done_shopping:2
+eevee-taken     | play  | eevee-taken-fr2.state    | STARTER=2 SLOT=3 FR_NO_SELL=1          | 9000   | noblack nostall nogoal:Get_EEVEE
+# (run 4 in Cinnabar's Mart with ₽572, whose cheapest ball is a Great Ball at ₽600: "Done shopping: 0 balls", out, in again, every 250 frames, for good; FR_NO_POKEMART=1: the trip's to the nearest Mart as it was, where it flies to Viridian's, which sells Poké Balls, now)
+mart-bare       | play  | mart-bare-lg0.state      | LG=1 STARTER=0 SLOT=4 FR_NO_SELL=1 FR_NO_POKEMART=1 | 9000   | noblack nostall nogoal:Done_shopping:2
+# (the bags hold ₽170,000 of what nothing uses: a save above with little money now goes to a Mart first, so it says FR_NO_SELL=1 to stay the scenario it was)
+# (run 3 at ₽3,008 with ₽171,000 of such stock: the Day Care's eggs, which start from ₽2,000, came before the Mart for hours, its Nuggets and all unsold; now the sale first)
+sell-first      | play  | eevee-taken-fr2.state    | STARTER=2 SLOT=3                       | 16000  | noblack nostall goal:Sell_the_HP_UP goal:Sell_the_TM50 goal:Done_selling
+# (run 2 at Viridian with ₽508: the vitamins, incense, Rare Candies... and every TM, sold from the Items pocket and the TM Case)
+sell-dead       | play  | sell-dead-fr1.state      | STARTER=1 SLOT=2                       | 14000  | noblack nostall goal:Sell_the_HP_UP goal:Sell_the_TM50 goal:Done_selling
+# (run 4 at ₽572 with only its Revives left in the bag: the money rematch trained the team to Lv 77 for the League and would have gone in with no healing items, as run 3 did, who lost the Champion that way. The rematch is off now (FR_MONEY_REMATCH=1 turns it back on, as here), and the guard at the one place a way into the League passes keeps it out while the bag holds under fifteen Revives and twenty healing items)
+rematch-guard   | play  | rematch-guard-lg0.state  | LG=1 STARTER=0 SLOT=4 FR_NO_SELL=1 FR_MONEY_REMATCH=1 | 60000 | noblack nostall nogoal:Train_on nogoal:Challenge_Elite
+# (run 6's Moltres from the summit with fifty Poké Balls and nothing else, seed 1: the team wipes twice, each put back from the game kept beside it (not a blackout, the balls and all), and it's caught on the sixth battle for seven balls net; the cheap ball is safe only with the put-back)
+catch-moltres   | catch:1 | mtember-summit-lg1.state | LG=1 STARTER=2 SLOT=6 GIVE=ULTRA_BALL=0,GREAT_BALL=0,POKé_BALL=50 | 700000 | nores:BLACKOUT res:CAUGHT
+# (run 6 and run 4, LeafGreen, on Mt. Ember's foot with Moltres had and Magmar's 5% grass still wanted: the two boulders pushed, it set off to fish at Kindle Road, and the boulder out of the camera's reach read as not pushed, so the story, ahead of every hunt, called it back for them, over and over, ten stalls an hour. A step seen done stays done for two game hours unless its boulder's in sight and not where it goes)
+mtember-flap-6  | play  | mtember-flap-lg2.state   | LG=1 STARTER=2 SLOT=6                  | 12000  | noblack nostall nogoal:Mt._Ember,_the_other_aside:2
+mtember-flap-4  | play  | mtember-flap-lg0.state   | LG=1 STARTER=0 SLOT=4                  | 12000  | noblack nostall nogoal:Mt._Ember,_the_other_aside:2
+# (run 1 at Vermilion's dock, a Lv 5 Tyrogue with three moves weakening a Krabby with Brick Break, the bottom left of the move menu: from the top right DOWN goes nowhere with no fourth move, and the bot pressed it for good, 488 stalls in the rehearsal fleet. Sideways first now)
+krabby-menu     | play  | krabby-menu-fr0.state    | STARTER=0 SLOT=1                       | 4000   | noblack nostall goal:Catch_KRABBY:_throw_a_Poké_Ball
+# (run 5 at Cinnabar with no balls and ₽92,708: the nearest Mart sells Great Balls (₽600) and Ultra Balls, and the fleet's catches cost ₽440 in Poké Balls against ₽1,240 and ₽1,930: it flies to Viridian's, which sells them at ₽200, and goes home with fifty)
+ball-mart       | play  | ball-mart-lg1.state      | LG=1 STARTER=1 SLOT=5                  | 4000   | noblack nostall goal:Fly_to_VIRIDIAN_CITY goal:Buy_50_balls
+# (run 4 at ₽72 with no balls, Dugtrio and 41 more species to catch: a hunt with nothing to throw only runs from every one, for hours; it waits at a Center now, where the trades come, and looks again in half an hour)
+broke-wait      | play  | broke-wait-lg0.state     | LG=1 STARTER=0 SLOT=4                  | 12000  | noblack nostall goal:Post-game:_no_balls,_and_no_money_for_them nogoal:Hunt_on:1

@@ -40,6 +40,7 @@ struct FR {
     uint32_t mapGroups, bagPockets, items, bagMenu, bagCallback, buyCallback, nationalTable, wildHeaders, saveBlock2Key;
     uint32_t tasks, shopData, shopTasks[3]; /* the shop's menu, list and quantity box */
     uint32_t sellTasks[4], itemId;            /* selling, in the bag: the list, how many, YES / NO, sold; gSpecialVar_ItemId */
+    uint32_t tmCallback, tmTasks[4];          /* selling TMs, in the TM Case (CB2_Idle is its callback): the list, how many, YES / NO, sold */
     uint32_t iconTable, iconPaletteIndices, iconPalettes;
     uint32_t partyMenuCallback, partyMenuInit, partyMenu, evolutionCallback, scriptInstr, whiteoutCallback, namingCallback;
     uint32_t enemyParty, trainers, trainerClassNames, opponent, rng;
@@ -259,6 +260,11 @@ FR *frOpen(const char *rom, const char *symbols) {
     fr->sellTasks[1] = frSym(fr, "Task_SelectQuantityToSell");
     fr->sellTasks[2] = frSym(fr, "Task_CallYesOrNoCallback");
     fr->sellTasks[3] = frSym(fr, "Task_WaitPressAB_AfterSell");
+    fr->tmCallback = frSym(fr, "CB2_Idle");
+    fr->tmTasks[0] = frSym(fr, "Task_HandleListInput");
+    fr->tmTasks[1] = frSym(fr, "Task_QuantitySelect_HandleInput");
+    fr->tmTasks[2] = fr->sellTasks[2]; /* (the same YES / NO task as the bag's) */
+    fr->tmTasks[3] = frSym(fr, "Task_AfterSale_ReturnToList");
     fr->itemId = frSym(fr, "gSpecialVar_ItemId");
     fr->nationalTable = frSym(fr, "sSpeciesToNationalPokedexNum");
     fr->wildHeaders = frSym(fr, "gWildMonHeaders");
@@ -713,6 +719,16 @@ int frShop(FR *fr, FRShop *s) {
         if (many >= 0) /* its data[8] the count shown, data[2] the bag's (up to 99) */
             s->quantity = (int16_t)frRead(fr, fr->tasks + 0x28 * many + 8 + 16, 2), s->most = (int16_t)frRead(fr, fr->tasks + 0x28 * many + 8 + 4, 2);
         if (s->phase == FR_SHOP_SELL_YES_NO) s->row = (int8_t)frRead(fr, fr->menu + 2, 1);
+        return s->phase;
+    }
+    if (!s->phase && fr->tmCallback && callback2 == fr->tmCallback && frRead(fr, fr->bagMenu + 4, 1) == 2) { /* the TM Case, opened from that bag (TMs are sold there) */
+        int many = findTask(fr, fr->tmTasks[1]);
+        s->phase = findTask(fr, fr->tmTasks[0]) >= 0 ? FR_SHOP_TM_LIST : many >= 0 ? FR_SHOP_TM_QUANTITY : findTask(fr, fr->tmTasks[2]) >= 0 ? FR_SHOP_TM_YES_NO
+                 : findTask(fr, fr->tmTasks[3]) >= 0 ? FR_SHOP_TM_SOLD : FR_SHOP_TM_BUSY;
+        s->item = frRead(fr, fr->itemId, 2);
+        if (many >= 0) /* (the same data as the bag's: data[8] the count shown, data[2] the most) */
+            s->quantity = (int16_t)frRead(fr, fr->tasks + 0x28 * many + 8 + 16, 2), s->most = (int16_t)frRead(fr, fr->tasks + 0x28 * many + 8 + 4, 2);
+        if (s->phase == FR_SHOP_TM_YES_NO) s->row = (int8_t)frRead(fr, fr->menu + 2, 1);
         return s->phase;
     }
     if (s->phase && fr->shopData) {

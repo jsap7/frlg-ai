@@ -97,6 +97,8 @@ void dexTeam(const bool *team); /* what the team wants (`team` as for dexPlan), 
 void dexFleet(const bool *owned); /* what the fleet's runs have between them (by national number): not hunted before the
                                      Hall of Fame (it comes by trade after), for this thread's plans from here on */
 bool dexFleetHas(int national);   /* ...one of them */
+int dexFleetCopies(int national); /* how many the other runs hold between them (0 while the fleet's cards aren't all in: see dexFleetKnown) */
+bool dexFleetKnown(void);         /* every run's card is in: what the fleet holds is known */
 bool dexHave(FR *fr, int national); /* a Pokémon of the species in hand: the living dex's (see living.h), else the Pokédex's caught */
 /* ...and by national number: held, how many the other runs have that they could lend now (in the party, not eggs; or the PC,
    after the Hall of Fame; this run's own are counted as they stand); lack, a run past its Hall of Fame hasn't got it in its

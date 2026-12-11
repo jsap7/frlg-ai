@@ -1021,7 +1021,10 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         for (int s = 1; s < DEX_SPECIES; s++) wild[s] = x.openWild[s].ok ? x.openWild[s].percent : 0;
         for (int s = 1; s <= DEX_KANTO; s++) {
             const Way *w = &xl.direct[s];
-            if (!heldNow[s] && w->ok) oneOff[s] = w->need ? 2 : 1;
+            if (!heldNow[s] && w->ok) oneOff[s] = w->need || w->how == DEX_PRIZE ? 2 : 1; /* (a prize is never "open now": it's coins at ₽20 each, ₽130,000 to ₽200,000
+                                       for a Porygon, and what it is a one-off of is also caught, hatched or swapped for: Scyther's 5500 coins beat its 4% catch at 20,000
+                                       frames to 22,500, and no job spends coins on anything but Porygon, so run 1 waited for a Scyther nothing would fetch, and run 4
+                                       for a Pinsir) */
         }
         livingPlan(x.t, heldNow, wild, oneOff, fleetDemand, &lvPlan);
         livingStore(fr, &lvPlan);
@@ -1249,6 +1252,8 @@ int dexFamily(FR *fr, int national) {
 }
 
 bool dexFleetHas(int national) { return national > 0 && national < DEX_SPECIES && fleetOwned[national]; }
+int dexFleetCopies(int national) { return fleetKnown && national > 0 && national < DEX_SPECIES ? fleetHeld[national] : 0; }
+bool dexFleetKnown(void) { return fleetKnown; }
 
 bool dexHave(FR *fr, int national) {
     if (national > 0 && national < DEX_SPECIES && livingOn(fr)) return national > 150 || livingNow(fr)->held[national] > 0; /* (the living dex: one in hand; past
