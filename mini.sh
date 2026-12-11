@@ -7,6 +7,7 @@
 #   ./mini.sh stop      stop the runs; each saves first, and picks up from there on the next start (the saves and
 #                       the lessons stay on the mini, in states/fleet and states/lessons.txt)
 #   ./mini.sh restart   stop, copy the latest code over, build and start again where the runs left off
+#   ./mini.sh living    each run's living dex count (of the 150 held) and what it still has to get, from a copy of its saves
 # RUNS=n and SPEED=s (1, 2, 4, 0 for flat out) set how many runs and how fast; MINI=host uses another Mac; ONLY=1,2,3,5 plays
 # just those runs (the rest hold where they are, so those get the fast cores).
 set -e
@@ -53,6 +54,9 @@ stop) stop ;;
 restart)
     stop
     start
+    ;;
+living)
+    ssh "$MINI" "cd $DIR && tools/mk.sh living > /dev/null && d=\$(mktemp -d) && cp states/fleet/run-0?.state states/fleet/run-0?.txt \$d/ && tools/bin/living \$d | grep -E '^run |to get'; rm -rf \$d"
     ;;
 status)
     if running; then echo "Playing on $MINI:"; else echo "Not playing on $MINI. Last log:"; fi

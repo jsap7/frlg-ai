@@ -62,6 +62,7 @@ MINI=that-mac.local ./mini.sh start    # copy the code over, build there, start 
 MINI=that-mac.local ./mini.sh watch    # open the window here, watching them
 MINI=that-mac.local ./mini.sh status   # running or not, and the end of its log
 MINI=that-mac.local ./mini.sh restart  # ship new code: stop (each run saves), copy, build, start where they left off
+MINI=that-mac.local ./mini.sh living   # each run's living dex count (of the 150 held), and what it still has to get
 MINI=that-mac.local ./mini.sh stop
 ```
 
