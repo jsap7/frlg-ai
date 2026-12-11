@@ -182,7 +182,7 @@ int main(int argc, char **argv) {
             if (strncmp(b.goal, "Send out", 8) == 0 && strncmp(lastGoal, "Send out", 8) != 0) sends++;
         } else
             for (int k = 0; k < 4; k++) held[k] = frItemCount(fr, ids[k]); /* (a soft reset puts them back: not a throw) */
-        if (b.stuck != stuckWas) stuckWas = b.stuck, printf("  STALL at f=%ld: %s\n", f - firstFrame, b.stuckWhy);
+        if (b.stuck != stuckWas) stuckWas = b.stuck, printf("STALL at f=%ld: %s\n", f - firstFrame, b.stuckWhy);
         if (verbose && strncmp(b.goal, lastGoal, 40) && (inB || firstFrame >= 0)) printf("  f=%ld goal: %s · %s\n", f - firstFrame, b.goal, b.why);
         if (strncmp(b.goal, "Soft reset: back", 16) == 0 && strstr(b.why, "went down") && strncmp(lastGoal, "Soft reset: back", 16) != 0) wipes++;
         snprintf(lastGoal, sizeof lastGoal, "%s", b.goal);

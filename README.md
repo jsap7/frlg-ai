@@ -123,8 +123,8 @@ Things to know:
     money short, it sells what the bag holds that nothing uses (vitamins, Rare Candies, incense, TMs...: bot.c's VALUABLES) at the nearest
     Mart before its long jobs; `FR_NO_SELL=1` makes it sell nothing, for a save that holds that stock and a scenario that isn't about it.
     The League again for its prize money is off (a loss ends a Hall-of-Fame game, run 3's): `FR_MONEY_REMATCH=1` turns it back on for a test,
-    and any rematch, that or Oak's National Dex scene, waits at the Plateau's door for fifteen Revives and twenty healing items of 200 HP and
-    up, or the money for the Plateau's Mart to make them up. It throws the cheapest ball it holds (Poké, Great, Ultra: `FR_BALLPOLICY=ugp`,
+    and any rematch, that or Oak's National Dex scene, is put off, half an hour at a time, till the bag holds fifteen Revives and twenty healing
+    items of 200 HP and up, or the money above ₽10,000 covers all that's short (the Plateau's Mart fills the rest, and the door looks again). It throws the cheapest ball it holds (Poké, Great, Ultra: `FR_BALLPOLICY=ugp`,
     letters in order, is an experiment's), a legendary's stock is that many Poké Balls' worth of whatever the Mart sells, and a try that runs out
     of balls or wipes the team is put back from the game kept beside the one-off (`FR_NORELOAD=1`: none kept, as a test of the fallback). A trip for
     balls goes to one of the four Marts that sell Poké Balls (Viridian, Pewter, Cerulean, Vermilion) when there's a way from where it is (flown, not

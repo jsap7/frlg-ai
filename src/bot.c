@@ -979,8 +979,10 @@ static int battle(Bot *b, FR *fr) {
                                        progress if it's weakened */
                 FRSpecies sp;
                 double odds = frSpeciesInfo(fr, foeSpecies, &sp) ? catchOdds(b, fr, b->ball, sp.catchRate, foe->hp, foe->maxHp, foe->status) : 0;
-                catchTry(b, fr, national, odds, foe->hp * 2 <= foe->maxHp || foe->status & 0x67, !shiny && national != 143); /* (not
-                                       Snorlax: it's in the road, so it's never set aside, as before: balls till they're out) */
+                catchTry(b, fr, national, odds, foe->hp * 2 <= foe->maxHp || foe->status & 0x67 || (reloadFor && reloadFor == national), !shiny && national != 143); /* (not
+                                       Snorlax: it's in the road, so it's never set aside, as before: balls till they're out. With the game kept to put it back to, every ball counts:
+                                       a team that can't weaken Zapdos without knocking it out throws its fifty at full HP, ten game minutes a try, and that read as a stall,
+                                       two of them and the bird set aside for two hours: a rehearsal fleet's run 1) */
             }
             if (bt.phase == FR_CHOOSE_ACTION) return b->throws += bt.actionCursor == 1, pickInGrid(b, bt.actionCursor, 1, "BAG");
             if (bt.phase == FR_CHOOSE_MOVE) return press(b, FR_B, 4, 8, "B");
@@ -1506,11 +1508,14 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
             for (int i = 0; i < sh->itemCount; i++)
                 if (sh->items[i] == frItemId(fr, HEALS[k]) && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i])) row = i, item = sh->items[i];
         }
-        want = (frFlag(fr, 0x820) ? b->healFor : 4) - heals; /* (before the first badge four, and then Antidotes: the money's short) */
-        if (post && item && frMoney(fr) < 80000 && want * frItemPrice(fr, item) > 8000) /* ten Full Restores were ₽30,000 of a run's ₽171,000 in one visit, every half hour (a rehearsal
-                                       fleet's runs 2, 4 and 6 spent ₽70,000 to ₽83,000 of it on healing items in fourteen to twenty-three game hours, and ended at ₽8 to ₽558
-                                       with five to twelve species missing): ₽8,000 a visit while the money's under ₽80,000, the Center's free */
-            want = 8000 / frItemPrice(fr, item) > 1 ? 8000 / frItemPrice(fr, item) : 1;
+        int target = frFlag(fr, 0x820) ? b->healFor : 4; /* (before the first badge four, and then Antidotes: the money's short) */
+        if (post && item && frMoney(fr) < 80000 && target * frItemPrice(fr, item) > 8000) /* ten Full Restores were ₽30,000 of a run's ₽171,000 in one visit, every half hour (a
+                                       rehearsal fleet's runs 2, 4 and 6 spent ₽70,000 to ₽83,000 of it on healing items in fourteen to twenty-three game hours, and ended at
+                                       ₽8 to ₽558 with five to twelve species missing): a stock of ₽8,000's worth while the money's under ₽80,000, the Center's free. The
+                                       stock, not a size for each purchase: shop() is asked again after every one, and a cap on what's wanted bought ten Max Potions, three
+                                       at a time (₽49,000 of ₽60,000 at Six Island with the balls) */
+            target = 8000 / frItemPrice(fr, item) > 3 ? 8000 / frItemPrice(fr, item) : 3; /* (3 is what a trip starts at: see healsHeld) */
+        want = target - heals;
         int revives = frItemCount(fr, frItemId(fr, "REVIVE"));
         for (int i = 0; i < sh->itemCount && (!item || want <= 0) && revives < 3; i++) /* and a few Revives */
             if (sh->items[i] == frItemId(fr, "REVIVE") && bagRoom(fr, sh->items[i]) && frMoney(fr) - keep >= frItemPrice(fr, sh->items[i]))
@@ -1848,11 +1853,14 @@ static int farHunt(Bot *b, FR *fr, int here, int near, char *names, size_t size)
     if (f - far.at >= 60 || f < far.at) { /* (worked out once a game second) */
         const DexTable *t = dexTable(fr);
         int best = 0, pick = -1, how = DEX_GRASS;
+        bool deskWall = frMoney(fr) < WORLD_SAFARI_FEE && strncmp(frMapLabel(fr, here >> 8, here & 255), "SafariZone_", 11); /* (the Safari Zone's desk is a wall without the fee, from
+                                       outside: run 2, ₽8 and six Great Balls, set off for Tauros and found no way, stalls at 7,220 and 14,440 frames, four in seven game hours) */
         for (int map = 0; map < 43 << 8; map++) {
             if (!t->wildCount[map] || map == here) continue;
             bool bad = false;
             for (int k = 0; k < 4; k++) bad |= far.bad[k] == map && f < far.until[k];
             if (bad || (!frFlag(fr, 0x2D3) && !dexHave(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))) continue;
+            if (deskWall && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SafariZone_", 11)) continue;
             for (int h = DEX_GRASS; h <= DEX_SUPER_ROD; h++) { /* (Seafoam's puzzle first, as huntOdds has it) */
                 int odds = dexWantedThere(fr, map, h, NULL, 0);
                 if (odds > best) best = odds, pick = map, how = h;
@@ -4037,7 +4045,7 @@ static int slots(Bot *b, FR *fr, const FRSlots *sl) {
     sitting.seen = now;
     if (coins > sitting.best) sitting.best = coins, b->progressAt = now; /* (more than it's had this sitting: getting somewhere, for
                                        decide's 10 minutes without progress) */
-    bool play = price && coins < price && !had(fr, 137) && now >= b->quietUntil;
+    bool play = price && coins < price && !had(fr, 137) && now >= b->quietUntil && !(livingOn(fr) && dexFleetKnown() && dexFleetCopies(137) > 0); /* (the held-by-another half of porygonJob's gate: another run holds one, which breeds) */
     if (play && now - sitting.since > SLOTS_SITTING) play = false, sitting.restUntil = now + SLOTS_REST;
     b->activity = BOT_STORY;
     b->talking = false; /* (its "Want to play?" is behind it: back on the field, a stray A that asks again gets NO) */
@@ -4594,7 +4602,8 @@ static int decide(Bot *b, FR *fr) {
         b->retreat = false;
         if (reloadFor && (s.battle || wiped) && frLoadState(fr, sr.path)) {
             int tries = ++sr.tries[sr.species];
-            sr.waitUntil = frFrames(fr) + 30 + 37 * tries;
+            sr.waitUntil = frFrames(fr) + 30 + 37 * tries % 3900; /* (the wait that makes each try's battle go differently: it grew by 37 a try past the 4,000 frames the check
+                                       below allows from the 108th, and then there was none, the same battle again each time, 400 tries that were 107) */
             for (int k = 0; k < 8; k++)
                 if (b->catchTally[k].species == sr.species) memset(&b->catchTally[k], 0, sizeof b->catchTally[k]); /* (the balls put back aren't tries) */
             if (tries >= ONEOFF_TRIES) restOneOff(b, fr, sr.script), sr.tries[sr.species] = 0; /* (this many and none caught: see ONEOFF_TRIES) */
@@ -4616,12 +4625,12 @@ static int decide(Bot *b, FR *fr) {
         if (sr.species && here == sr.map && !s.locked) {
             if (staticGone(fr, sr.map, sr.script, here) && sr.tries[sr.species] < ONEOFF_TRIES && frLoadState(fr, sr.path)) { /* knocked out: back */
                 int tries = ++sr.tries[sr.species];
-                sr.waitUntil = frFrames(fr) + 30 + 37 * tries;
-                if (tries >= ONEOFF_TRIES) restOneOff(b, fr, sr.script), sr.tries[sr.species] = 0; /* (see ONEOFF_TRIES) */
+                sr.waitUntil = frFrames(fr) + 30 + 37 * tries % 3900;
                 for (int k = 0; k < b->goneCount; k++)
                     if (b->gone[k] == sr.species) b->gone[k--] = b->gone[--b->goneCount];
                 for (int k = 0; k < 8; k++)
                     if (b->skip[k] == sr.script) b->skipUntil[k] = 0;
+                if (tries >= ONEOFF_TRIES) restOneOff(b, fr, sr.script), sr.tries[sr.species] = 0; /* (see ONEOFF_TRIES; after the clearing above, which would take the rest off) */
                 char name[16];
                 frSpeciesName(fr, sr.species, name); /* (national is the species number for the first 251) */
                 snprintf(b->goal, sizeof b->goal, "Soft reset: back to before %s (try %d)", name, tries + 1);
@@ -4765,7 +4774,8 @@ static int decide(Bot *b, FR *fr) {
     /* (a one-off's catch can take fifty balls at one a quarter-minute, past the 10 minutes a stall gets: Zapdos, 3 in 255, at 26%
        HP with nothing to put it to sleep, "No progress in 10 minutes: Catch ZAPDOS: throw a Poké Ball" from run 2's Power Plant
        saves; catchWork above counts those, and stops counting once a hopeless catch is set aside, where counting every ball
-       thrown would hide a futile hunt till the money ran out) */
+       thrown would hide a futile hunt till the money ran out; with the game kept to put it back to, every ball counts: the balls
+       and the money come back with the put-back, and ONEOFF_TRIES ends it) */
     if (progress != b->progress || !s.partyCount || b->tradeReady) {
         if (progress - b->progress != (b->explored / 8 - b->exploredWas)) memset(b->tilesSeen, 0, sizeof b->tilesSeen); /* (real progress:
                                        the ground's new again; new ground alone keeps what it's seen, so a loop runs out of it) */
@@ -5922,7 +5932,8 @@ static int decide(Bot *b, FR *fr) {
                    off for balls; below the foot's two, put back, the puzzle came first again, and up it went, and down, for good) */
                 char name[16];
                 frSpeciesName(fr, legendPast(b, fr, step), name);
-                kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true, b->stockUp = 50, b->wantBalls = true, depth = 24, destination = -1;
+                kindOf = ballMart(b, fr, here, s.x, s.y), person = "_EventScript_Clerk", shop = true, b->stockUp = legendPast(b, fr, step) == 126 ? 20 : 50, b->wantBalls = true,
+                depth = 24, destination = -1; /* (Magmar, a 5% grass species with a catch rate of 45, isn't a bird: ₽24,000 of Ultra Balls at an island's Mart) */
                 snprintf(text, sizeof text, "Buy balls for %s first", name);
                 what = text;
                 because(b, "%s is past these boulders, and there are no balls to throw at it", name);
