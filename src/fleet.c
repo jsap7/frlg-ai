@@ -388,6 +388,7 @@ static void publish(Fleet *f, Run *r, int index) {
             r->livingMark = mark;
             if (mark == 150) event(f, index, EVENT_RECORD, 0, "Living dex complete: all 150 held, one of each");
             else event(f, index, EVENT_RECORD, 0, "Living dex: %d of 150 held", mark);
+            printf("Run %d: Living dex %s: %d of 150 held\n", index + 1, mark == 150 ? "complete" : "at", mark);
         }
     for (int n = 1; n <= 386; n++) {
         v->owned[n] = frOwned(fr, n), v->seen[n] = v->owned[n] || frSeen(fr, n);
@@ -691,9 +692,11 @@ static void card(Fleet *f, Run *r) {
         c.party[i].egg = d.egg;
         bool living = frFlag(fr, 0x82C) && livingOn(fr);
         for (int k = 0; k < table->count && d.item != everstone; k++) /* a trade evolution (method 5: no item needed) */
-            if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species &&
-                (!living || livingWants(fr, c.party[i].species, table->sources[k].species))) /* (the living dex: only a spare, into one it's still to get) */
-                c.party[i].into = table->sources[k].species;
+            if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species) {
+                if (!living || livingWants(fr, c.party[i].species, table->sources[k].species)) c.party[i].into = table->sources[k].species; /* (the living dex:
+                                       only a spare, into one it's still to get) */
+                else c.party[i].fit = false; /* ...any other would come back evolved, and the last of its kind gone: not lent at all */
+            }
     }
     if (frFlag(fr, 0x82C)) { /* the PC's, lent once it's taken out (see match) */
         static _Thread_local FRStored st[420];
@@ -704,11 +707,13 @@ static void card(Fleet *f, Run *r) {
             if (nat <= 0 || nat > DEX_KANTO || listed[nat]) continue;
             listed[nat] = true;
             int into = 0;
-            bool living = livingOn(fr);
+            bool living = livingOn(fr), unwanted = false;
             for (int k = 0; k < table->count && !into; k++)
-                if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat &&
-                    (!living || livingWants(fr, nat, table->sources[k].species)))
-                    into = table->sources[k].species;
+                if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat) {
+                    if (!living || livingWants(fr, nat, table->sources[k].species)) into = table->sources[k].species;
+                    else unwanted = true;
+                }
+            if (unwanted && !into) continue; /* (the living dex: it'd come back evolved, the last of its kind gone: not lent) */
             c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level, into};
         }
     }
@@ -865,18 +870,21 @@ static void match(Fleet *f) {
             const Card *x = &f->runs[i].card, *y = &f->runs[j].card;
             if (!x->living || !y->living || !x->open || !y->open || !x->near || !y->near || !x->rested || !y->rested) continue;
             int a = -1, b = -1, score = 0;
+            bool national = x->national && y->national; /* (past Mew, the Johto babies and the rest: only with the National Pokédex on both) */
             for (int k = 0; k < x->giveCount; k++)
-                if (y->seed[x->gives[k].species]) a = k, score += 10;
+                if (y->seed[x->gives[k].species] && (national || x->gives[k].species <= DEX_KANTO)) a = k, score += 10;
             for (int k = 0; k < y->giveCount; k++)
-                if (x->seed[y->gives[k].species]) b = k, score += 10;
+                if (x->seed[y->gives[k].species] && (national || y->gives[k].species <= DEX_KANTO)) b = k, score += 10;
             if (a < 0 && b < 0) continue;
             if (a < 0) /* (nothing the other wants: any spare of its own, the lowest level, for the one it gets) */
                 for (int k = 0; k < x->giveCount; k++)
-                    if ((b < 0 || x->gives[k].species != y->gives[b].species) && (a < 0 || x->gives[k].level < x->gives[a].level)) a = k;
+                    if ((national || x->gives[k].species <= DEX_KANTO) && (b < 0 || x->gives[k].species != y->gives[b].species) &&
+                        (a < 0 || x->gives[k].level < x->gives[a].level))
+                        a = k;
             if (a < 0) continue;
             if (b < 0)
                 for (int k = 0; k < y->giveCount; k++)
-                    if (y->gives[k].species != x->gives[a].species && (b < 0 || y->gives[k].level < y->gives[b].level)) b = k;
+                    if ((national || y->gives[k].species <= DEX_KANTO) && y->gives[k].species != x->gives[a].species && (b < 0 || y->gives[k].level < y->gives[b].level)) b = k;
             if (b >= 0 && score > swapBest) swapBest = score, swap[0] = i, swap[1] = j, swap[2] = a, swap[3] = b;
         }
     int species[2] = {0};

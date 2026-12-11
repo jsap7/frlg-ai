@@ -904,6 +904,8 @@ static uint32_t heldKey(FR *fr, int national) {
 static void provision(FR *fr, const Weigh *x, const Now *now, DexPlan *out) {
     const DexTable *t = x->t;
     long f = frFrames(fr);
+    if (livingOn(fr)) return; /* (the living dex: a run makes its own and swaps for seeds; raising its one Bulbasaur for another run's Pokédex was endless, the
+                                 evolution stopped at every level, see livingAllows) */
     if (provide.fr != fr || f < provide.since) /* (a save loaded, or a new game: the clocks start over) */
         memset(&provide, 0, sizeof provide), memset(provideSeen, 0, sizeof provideSeen), memset(provideRest, 0, sizeof provideRest), provide.fr = fr;
     int own[DEX_SPECIES], busy = 0, pick = 0, pickHow = 0, pickFrom = 0, pickRank = 99;
