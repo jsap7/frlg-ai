@@ -9,6 +9,7 @@
 // the rival picks a fight. After that, errands: a destination (a map, by its label in the decomp) and maybe
 // someone to talk to there, reached by planning across the world's doors and map edges.
 #include "bot.h"
+#include "living.h"
 #include "world.h"
 #include <ctype.h>
 #include <math.h>
@@ -773,7 +774,7 @@ static int battle(Bot *b, FR *fr) {
         FRSpecies sp;
         frSpeciesInfo(fr, foeSpecies, &sp);
         int national = frNational(fr, foeSpecies);
-        bool post = frFlag(fr, 0x82C), wanted = dexWanted(dexNow(fr), national), had = frOwned(fr, national);
+        bool post = frFlag(fr, 0x82C), wanted = dexWanted(dexNow(fr), national), had = dexHave(fr, national);
         bool want = foeSpecies && (!had || (post && wanted)) && (post || wanted) && !catchAside(b, fr, national); /* (before the Hall of
                                        Fame, only what the plan wants: the team's; after it, one had that's wanted again too: a spare to
                                        lend, see dexProvide; never one that's had its tries, see catchTry) */
@@ -806,12 +807,12 @@ static int battle(Bot *b, FR *fr) {
     bool walled = !bt.trainer && !shiny && !frFlag(fr, 0x82C) && !frFlag(fr, 0x899) && (frState(fr, &at), !strncmp(frMapLabel(fr, at.mapGroup, at.mapNum), "VictoryRoad_", 12));
     bool aside = !shiny && catchAside(b, fr, national); /* (its tries had: set aside a while, see catchTry) */
     bool wanted = !walled && (b->mission == BOT_CATCH || b->mission == BOT_PLAY) && !bt.trainer && !bt.ghost && foeSpecies && foe->hp &&
-                  (((!frOwned(fr, national) || dexWanted(dexNow(fr), national)) && !fleetHas) || shiny) && ballsHeld(b, fr) &&
+                  (((!dexHave(fr, national) || dexWanted(dexNow(fr), national)) && !fleetHas) || shiny) && ballsHeld(b, fr) &&
                   (b->throws < 8 || bt.once || shiny) && !aside; /* (one caught before, wanted again: an in-game trade's bait, see dex.c) */
     /* Mewtwo: the Master Ball, kept for it, on the first turn. 3 in 255 at full HP, it outspeeds and outhits the team, and
        Recovers; weakening it is the fight that knocks it out (one Hydro Pump's critical hit did, from full HP). */
     int master = frItemId(fr, "MASTER BALL");
-    if (b->mission == BOT_PLAY && bt.once && national == 150 && !frOwned(fr, 150) && foe->hp && frItemCount(fr, master)) {
+    if (b->mission == BOT_PLAY && bt.once && national == 150 && !dexHave(fr, 150) && foe->hp && frItemCount(fr, master)) {
         b->ball = master, b->throwing = true, b->activity = BOT_CATCHING;
         snprintf(b->goal, sizeof b->goal, "Catch %s: the Master Ball", foe->name);
         because(b, "The one sure catch, kept for it: 3 in 255 at full HP, and it hits harder than the team");
@@ -861,7 +862,7 @@ static int battle(Bot *b, FR *fr) {
         } else if (ready || flees || me->hp * 100 < me->maxHp * hurtAt) {
             b->throwing = true;
             if (shiny) because(b, "It's shiny (1 in 8,192): every ball it takes; it's at %d%% HP", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
-            else because(b, "%s %s; it's at %d%% HP", foe->name, frOwned(fr, national) ? "is wanted again" : "isn't in the Pokédex", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
+            else because(b, "%s %s; it's at %d%% HP", foe->name, dexHave(fr, national) ? "is wanted again" : livingOn(fr) ? "isn't held" : "isn't in the Pokédex", foe->hp * 100 / (foe->maxHp ? foe->maxHp : 1));
             snprintf(b->goal, sizeof b->goal, "Catch %s: throw a Poké Ball", foe->name);
             if ((bt.once || shiny) && bt.phase == FR_CHOOSE_ACTION && bt.actionCursor == 1) { /* a try at a long catch (see catchTry):
                                        progress if it's weakened */
@@ -884,7 +885,7 @@ static int battle(Bot *b, FR *fr) {
        Route 1's Pidgey that way) and it'd win in two turns with HP to spare: then it's safer fought, and the EXP's free. */
     double taken = 0, hit = me->hp > 0 && foe->hp > 0 ? teamHit(fr, me->species, me->level, me->moves, foe, &taken) : 0;
     bool fight = me->speed < foe->speed && hit > 0 && ceil(foe->hp / hit) <= 2 && me->hp > taken * 3;
-    bool spent = bt.once && foeSpecies && !frOwned(fr, national) && (!ballsHeld(b, fr) || aside); /* a one-off out of balls (or set aside
+    bool spent = bt.once && foeSpecies && !dexHave(fr, national) && (!ballsHeld(b, fr) || aside); /* a one-off out of balls (or set aside
                                        after its tries, see catchTry): away, and back with
                                        more (run 6 fought on, and knocked out Zapdos at 11%) */
     /* After the Hall of Fame the one put first can be one raised for the Pokédex, far under the wild ones where the story goes:
@@ -1476,10 +1477,8 @@ static int organize(Bot *b, FR *fr, const FRState *s, const FRMenu *mu) {
     }
     case FR_MENU_BOX_ACTIONS: return fetch || deposit ? pickRow(b, mu->cursor, 0, store || deposit ? "STORE" : "WITHDRAW") : press(b, FR_B, 4, 12, "CANCEL");
     case FR_MENU_BOX_DEPOSIT: { /* the first box with room, from the one it opens on ("The BOX is full.") */
-        static _Thread_local FRStored stored[420];
-        int count = frStored(fr, stored, 420), held[14] = {0}, at = frChosenBox(fr), want = -1;
-        for (int i = 0; i < count; i++)
-            if (stored[i].box >= 0 && stored[i].box < 14) held[stored[i].box]++;
+        int held[14], at = frChosenBox(fr), want = -1;
+        frBoxCounts(fr, held); /* (eggs too: one in BOX2, 29 and an egg, read as room, and "The BOX is full." came back to every A: run 2 stood at it for good) */
         for (int k = 0; k < 14 && want < 0; k++)
             if (held[(frBox(fr) + k) % 14] < 30) want = (frBox(fr) + k) % 14;
         if (at < 0 || want < 0 || at == want) return press(b, FR_A, 4, 12, "this box");
@@ -1597,7 +1596,7 @@ static _Thread_local int planned;       /* this decision picked a goal on the fi
    and how. A rare one that can be got later some other way isn't wanted, so it isn't hunted. */
 static int huntOdds(FR *fr, int map, int area, int *how) {
     int best = 0, way = DEX_GRASS;
-    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))
+    if (frFlag(fr, 0x82C) && !frFlag(fr, 0x2D3) && !dexHave(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))
         return how ? *how = way, 0 : 0; /* (Seafoam's puzzle first: a hunt there went in and out between its boulders, see boulderPuzzle) */
     for (int h = DEX_GRASS; h <= DEX_SUPER_ROD; h++) {
         if (!(h == DEX_GRASS ? worldGrass(fr, map, area) : h == DEX_SURF ? worldWet(fr, map, area) : worldShore(fr, map, area))) continue;
@@ -1615,10 +1614,13 @@ static int huntOdds(FR *fr, int map, int area, int *how) {
    for and not hunted at in 20 game minutes, or got to with nothing in reach to hunt, is passed over for two hours. names: what's
    wanted there. */
 static int farHunt(Bot *b, FR *fr, int here, int near, char *names, size_t size) {
-    static _Thread_local struct { const Bot *b; FR *fr; int map, how; long since, at; int bad[4]; long until[4]; } far;
+    static _Thread_local struct { const Bot *b; FR *fr; int map, how, odds; long since, at; int bad[4]; long until[4]; } far;
     long f = frFrames(fr);
     if (far.b != b || far.fr != fr || f < far.since) memset(&far, 0, sizeof far), far.b = b, far.fr = fr, far.map = -1, far.at = -1000;
-    if (near > 0) return far.map = -1; /* (hunting a walk away: a trip's over) */
+    bool living = livingOn(fr); /* (the living dex wants dozens at once: a place with a few percent in reach isn't one to stay at while another's
+                                   three times better, as Four Island's Icefall Cave, 4% for a Tentacruel, with Viridian Forest's 40s a flight away) */
+    if (near > 0 && (!living || near >= 25)) return far.map = -1; /* (hunting a walk away: a trip's over) */
+    if (far.map >= 0 && here == far.map && near > 0) far.map = -1; /* (got there, and there's something to hunt: the trip's over) */
     if (far.map >= 0 && (here == far.map || f - far.since > 20 * 3600)) { /* there, with nothing to hunt; or never got there */
         int k = 0;
         for (int i = 1; i < 4; i++) k = far.until[i] < far.until[k] ? i : k;
@@ -1631,15 +1633,16 @@ static int farHunt(Bot *b, FR *fr, int here, int near, char *names, size_t size)
             if (!t->wildCount[map] || map == here) continue;
             bool bad = false;
             for (int k = 0; k < 4; k++) bad |= far.bad[k] == map && f < far.until[k];
-            if (bad || (!frFlag(fr, 0x2D3) && !frOwned(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))) continue;
+            if (bad || (!frFlag(fr, 0x2D3) && !dexHave(fr, 144) && !strncmp(frMapLabel(fr, map >> 8, map & 255), "SeafoamIslands_", 15))) continue;
             for (int h = DEX_GRASS; h <= DEX_SUPER_ROD; h++) { /* (Seafoam's puzzle first, as huntOdds has it) */
                 int odds = dexWantedThere(fr, map, h, NULL, 0);
                 if (odds > best) best = odds, pick = map, how = h;
             }
         }
         if (pick != far.map) far.map = pick, far.since = f;
-        far.how = how, far.at = f;
+        far.how = how, far.at = f, far.odds = best;
     }
+    if (near > 0 && far.odds < near * 3) return far.map = -1; /* (living: only for much better) */
     if (names) names[0] = 0;
     if (far.map >= 0 && names) dexWantedThere(fr, far.map, far.how, names, size);
     return far.map;
@@ -1958,7 +1961,8 @@ static _Thread_local bool rematching; /* a legendary knocked out, or Oak's scene
                                          (see decide, dexRematch) */
 /* Had: in its own Pokédex, or after the Hall of Fame in another run's (then it comes by trade, see dexPlan: no run does a
    legendary's puzzle for one the fleet already has). */
-static bool had(FR *fr, int national) { return frOwned(fr, national) || (frFlag(fr, 0x82C) && dexFleetHas(national)); }
+static bool had(FR *fr, int national) { return livingOn(fr) ? dexHave(fr, national) : frOwned(fr, national) || (frFlag(fr, 0x82C) && dexFleetHas(national)); } /* (the living
+                                       dex: one in hand, whatever the fleet has) */
 
 static bool stepDone(FR *fr, const FRState *s, int step) {
     if (step < storyFrom) return true;
@@ -2735,8 +2739,11 @@ static bool raiseCandidate(FR *fr, const FRState *s, int wild, int keep, int cap
         int at = frEvolution(fr, species, &into);
         if (pass == 0 && (!at || frNational(fr, species) != from || (party && eggIn(fr, i))))
             continue; /* (the fleet's: one of those it can spare, on its way up to what no run holds) */
-        if (pass == 1 && (!at || at > cap || frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) || (keep && species != keep) ||
-                          (party && eggIn(fr, i)) || (frNational(fr, into) > 151 && kantoOwned(fr) < 150) || (post && dexKeepOne(fr, frNational(fr, species)))))
+        if (pass == 1 && (!at || at > cap || (keep && species != keep) || (party && eggIn(fr, i)) ||
+                          (post && livingOn(fr) ? !livingMakes(fr, frNational(fr, species)) /* (the living dex: a spare of one the plan evolves into
+                                       what's still to get, see living.h) */
+                                                : (frOwned(fr, frNational(fr, into)) || dexFleetHas(frNational(fr, into)) ||
+                                                   (frNational(fr, into) > 151 && kantoOwned(fr) < 150) || (post && dexKeepOne(fr, frNational(fr, species)))))))
             continue; /* (not past the cap; nor into what another run has: that comes by trade; nor an egg, that can't fight; nor into a
                          Johto one till the Kanto 150 are done: run 4 raised Sentret, Ledyba, Spinarak and Natu after the Hall of Fame, the story
                          untouched; nor the fleet's last of a kind a run lacks) */
@@ -3681,7 +3688,7 @@ static const char *SLOT_MACHINE = "_EventScript_SlotMachine7"; /* one by the cle
    it, and the fleet without one (it's lent from there). FireRed's last 49 are won at the slots (see slots). Sets where it's
    going and the row to choose. */
 static bool porygonJob(Bot *b, FR *fr, const FRState *s, int here) {
-    if (frOwned(fr, 137) || dexFleetHas(137) || !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame) */
+    if (had(fr, 137) || !frFlag(fr, 0x82C)) return false; /* (after the Hall of Fame) */
     int price = porygonPrice(fr), g, n;
     int coins = frCoins(fr), packs = coins >= price ? 0 : (price - coins + 499) / 500;
     bool fifty = packs && (price - coins < 500 || 9999 - coins < 500); /* the last few, or the Coin Case nearly full (it holds 9999,
@@ -3722,7 +3729,7 @@ static int slots(Bot *b, FR *fr, const FRSlots *sl) {
     sitting.seen = now;
     if (coins > sitting.best) sitting.best = coins, b->progressAt = now; /* (more than it's had this sitting: getting somewhere, for
                                        decide's 10 minutes without progress) */
-    bool play = price && coins < price && !frOwned(fr, 137) && !dexFleetHas(137) && now >= b->quietUntil;
+    bool play = price && coins < price && !had(fr, 137) && now >= b->quietUntil;
     if (play && now - sitting.since > SLOTS_SITTING) play = false, sitting.restUntil = now + SLOTS_REST;
     b->activity = BOT_STORY;
     b->talking = false; /* (its "Want to play?" is behind it: back on the field, a stray A that asks again gets NO) */
@@ -3772,10 +3779,14 @@ static bool stoneJob(Bot *b, FR *fr, const FRState *s, int *slot, int *stone) {
         for (int k = 0; k < t->count; k++) {
             const DexSource *e = &t->sources[k];
             if (e->how != DEX_EVOLVE || e->method != 7 || e->from != from || (party && s->party[i].hp <= 0)) continue;
-            bool must = post && dexMustMake(fr, e->species);
-            if (post && frOwned(fr, e->species) && !must) continue; /* (after the Hall of Fame, for the Pokédex: run 1 spent a Moon
+            bool living = post && livingOn(fr), must = post && dexMustMake(fr, e->species);
+            if (living) { /* the living dex (see living.h): a spare of this one, and its evolution by the stone still to get */
+                const Living *lv = livingNow(fr);
+                if (lv->how[e->species] != LV_EVOLVE || lv->from[e->species] != from || lv->make[e->species] <= 0 || !livingSpare(fr, from)) continue;
+                must = true;
+            } else if (post && frOwned(fr, e->species) && !must) continue; /* (after the Hall of Fame, for the Pokédex: run 1 spent a Moon
                                        Stone on a Clefairy, Clefable caught already; unless no run has one to lend a run that lacks it) */
-            if (post && dexKeepOne(fr, from)) continue; /* (the fleet's last of it, for a run that lacks it: kept as it is) */
+            if (!living && post && dexKeepOne(fr, from)) continue; /* (the fleet's last of it, for a run that lacks it: kept as it is) */
             char item[16];
             frItemName(fr, e->param, item);
             bool sold = false;
@@ -3957,7 +3968,7 @@ static bool personInReach(FR *fr, int here, int x, int y, int depth, int map, ui
    was as near (and first, by number), and the raise had Kabuto back in the Power Plant to train before the Mart. */
 static bool oneOffTrip(Bot *b, FR *fr, int here) {
     if (!frFlag(fr, 0x82C) || b->mission != BOT_PLAY || !b->wantBalls || ballsHeld(b, fr) || b->getNational <= 0 || b->getNational > DEX_KANTO ||
-        frOwned(fr, b->getNational) || frMoney(fr) < 1000 || (b->getNational == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL"))))
+        dexHave(fr, b->getNational) || frMoney(fr) < 1000 || (b->getNational == 150 && frItemCount(fr, frItemId(fr, "MASTER BALL"))))
         return false; /* (the errand's own terms for the trip: the money for five, and not Mewtwo with the Master Ball kept for it) */
     DexEntry e = errandEntry(b, fr);
     return e.action == DEX_GET && e.how == DEX_STATIC && e.script && e.map >= 0 && !skipped(b, fr, e.script) && !staticGone(fr, e.map, e.script, here);
@@ -4075,7 +4086,7 @@ static bool atOneOff(Bot *b, FR *fr, const FRState *s) {
     const DexPlan *p = dexNow(fr);
     for (int n = 1; n <= DEX_KANTO; n++) { /* (as the errand sees it: one run from, out of balls, is still its errand, for more) */
         const DexEntry *e = &p->e[n];
-        if (e->action == DEX_GET && e->how == DEX_STATIC && e->map == here && e->script && !frOwned(fr, n) && !skipped(b, fr, e->script) &&
+        if (e->action == DEX_GET && e->how == DEX_STATIC && e->map == here && e->script && !dexHave(fr, n) && !skipped(b, fr, e->script) &&
             !staticGone(fr, here, e->script, here))
             return true;
     }
@@ -4163,7 +4174,12 @@ static int breedJob(Bot *b, FR *fr, const FRState *s, bool mayStart, Breeding *x
         }
     bool room = s->partyCount < 6;
     int step = BREED_NONE;
-    if (eggs) /* the egg's in hand: the parent back (Ditto stays), then steps till it hatches; with the party full, the hatch
+    /* The living dex wants more of this kind than the eggs in hand: the parent stays with her while up to three are (the steps that hatch them make the
+       next, and each walk of egg cycles is the same for one as for three), then comes back for the walk till they hatch */
+    bool more = e && kin && x->dcParent >= 0 && x->dcDitto >= 0 && man && eggs < 3 && livingOn(fr) && livingNow(fr)->make[e] > eggs;
+    if (eggs && more)
+        step = dc.egg ? (room ? BREED_EGG : BREED_STORE) : BREED_WALK;
+    else if (eggs) /* the egg's in hand: the parent back (Ditto stays), then steps till it hatches; with the party full, the hatch
                  first (then one's put in the PC for it, see the store above) */
         step = x->dcParent >= 0 && woman && fee && room ? BREED_RETRIEVE : BREED_WALK;
     else if (dc.egg && kin && x->dcDitto >= 0 && man) /* the old man has it */
@@ -4259,7 +4275,7 @@ static int decide(Bot *b, FR *fr) {
     if (frFlag(fr, 0x82C) && s.overworld && !s.battle && b->mission == BOT_PLAY) {
         int here = s.mapGroup << 8 | s.mapNum;
         const DexPlan *p = dexNow(fr);
-        if (sr.species && frOwned(fr, sr.species)) sr.tries[sr.species] = 0, sr.species = 0, remove(sr.path); /* caught */
+        if (sr.species && dexHave(fr, sr.species)) sr.tries[sr.species] = 0, sr.species = 0, remove(sr.path); /* caught */
         if (sr.species && here != sr.map && !s.locked) sr.species = 0, remove(sr.path); /* (left its map: a new keep next time) */
         if (sr.species && here == sr.map && !s.locked) {
             if (staticGone(fr, sr.map, sr.script, here) && sr.tries[sr.species] < 40 && frLoadState(fr, sr.path)) { /* knocked out: back */
@@ -4287,7 +4303,7 @@ static int decide(Bot *b, FR *fr) {
             int mapped = 0; /* (read once there's one here: 1, or -1 if it couldn't be) */
             sr.count = 0;
             for (int n = 1; n <= DEX_KANTO; n++)
-                if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && !frOwned(fr, n) &&
+                if (p->e[n].action == DEX_GET && p->e[n].how == DEX_STATIC && p->e[n].map == here && !dexHave(fr, n) &&
                     !staticGone(fr, here, p->e[n].script, here)) {
                     if (!mapped) mapped = frMapAt(fr, s.mapGroup, s.mapNum, &at) ? 1 : -1;
                     if (mapped > 0 && sr.count < 4 && findPerson(fr, &at, p->e[n].script, &sr.x[sr.count], &sr.y[sr.count]))
@@ -4298,7 +4314,7 @@ static int decide(Bot *b, FR *fr) {
         }
         for (int k = 0; sr.species && here == sr.map && !s.locked && k < sr.count; k++) /* beside one still there: kept again, for it */
             if (abs(s.x - sr.x[k]) + abs(s.y - sr.y[k]) == 1 && (sr.who[k] != sr.species || s.x != sr.keptX || s.y != sr.keptY) &&
-                !frOwned(fr, sr.who[k]) && !staticGone(fr, here, sr.whoScript[k], here)) {
+                !dexHave(fr, sr.who[k]) && !staticGone(fr, here, sr.whoScript[k], here)) {
                 if (frSaveState(fr, sr.path)) sr.species = sr.who[k], sr.script = sr.whoScript[k], sr.keptX = s.x, sr.keptY = s.y;
                 break;
             }
@@ -4646,7 +4662,9 @@ static int decide(Bot *b, FR *fr) {
         frSpeciesName(fr, evolving ? from : s.party[0].speciesId, name), frSpeciesName(fr, into, to);
         b->activity = BOT_EVOLVE;
         if (evolving && (evolution.b != b || evolution.from != from || evolution.slot != slot))
-            evolution.b = b, evolution.from = from, evolution.slot = slot, evolution.keep = stops && frFlag(fr, 0x82C) && dexKeepOne(fr, frNational(fr, from));
+            evolution.b = b, evolution.from = from, evolution.slot = slot,
+            evolution.keep = stops && frFlag(fr, 0x82C) && (dexKeepOne(fr, frNational(fr, from)) || (livingOn(fr) && !livingAllows(fr, frNational(fr, from), frNational(fr, into)))); /* (the living dex: never the
+                                       last of a species, see living.h) */
         if (evolving && evolution.keep) { /* the fleet's last of its kind, and a run lacks it: kept as it is, to lend (B held through the
                                        scene stops it, as it would every level after: an Ivysaur raised for the runs that lack one,
                                        fighting on, would have been a Venusaur) */
@@ -4782,7 +4800,11 @@ static int decide(Bot *b, FR *fr) {
            straight back in, and out again, forever) */
         bool leaving = frVar(fr, 0x406E) == 2 && !strcmp(frMapLabel(fr, s.mapGroup, s.mapNum), "FuchsiaCity_SafariZone_Entrance");
         bool a = !s.partyCount || b->talking || leaving;
-        return press(b, a ? FR_A : FR_B, 4, 8, a ? "A" : "B");
+        /* Waiting for a list to choose a row from (b->choiceRow: the Game Corner's coins and prizes, the Seagallop's ports): an A that starts on the very
+           frame the list is made picks its first row (text FAST made it the same frame, every try: the prize clerk gave an Abra for Porygon's 9999 coins,
+           over and over). The pace varies, so a try that misses isn't a try that misses again. */
+        int rest = b->choiceRow >= 0 ? 8 + (int)(frFrames(fr) / 12 % 5) : 8;
+        return press(b, a ? FR_A : FR_B, 4, rest, a ? "A" : "B");
     }
     b->justPicked = b->talking = false;
     if (b->sellNow) b->sellNow = false, b->sellSince = frMoney(fr) >= SELL_BELOW && !pocketFull(fr) ? 0 : b->sellSince; /* (free to walk: the Mart's
@@ -4989,15 +5011,18 @@ static int decide(Bot *b, FR *fr) {
                 memset(b->scenes, 0, sizeof b->scenes), memset(b->sceneMaps, 0, sizeof b->sceneMaps); /* (the Silph Scope: Pokémon
                                                                           Tower's Marowak can be beaten now, so its scene ends) */
             }
-            const FrontierItem *item = hurt || b->rush ? NULL : nearestTodo(b, fr, here, s.x, s.y, FRONTIER_ITEM, &toObject), *trainer = NULL;
-            if (!item && !hurt && !b->rush) trainer = nearestTodo(b, fr, here, s.x, s.y, FRONTIER_TRAINER, &toObject);
+            /* Breeding at the Day Care (as the last decision had it, after the Hall of Fame) comes before everything below it in the chain, so what's in reach
+               isn't looked for while it walks for its eggs: the frontier's searches were half of what each step cost, at Four Island, with nothing there to find */
+            bool breeding0 = b->breedStep != BREED_NONE && b->mission == BOT_PLAY && frFlag(fr, 0x82C);
+            const FrontierItem *item = hurt || b->rush || breeding0 ? NULL : nearestTodo(b, fr, here, s.x, s.y, FRONTIER_ITEM, &toObject), *trainer = NULL;
+            if (!item && !hurt && !b->rush && !breeding0) trainer = nearestTodo(b, fr, here, s.x, s.y, FRONTIER_TRAINER, &toObject);
             /* Once only catching is left in reach: raise whoever's nearest to evolving into something new, first. It leads
                meanwhile; the gym's fighter takes over again once it's evolved. */
             b->raising = false;
             bool leagueNext = !frFlag(fr, 0x82C); /* (nothing raised just for the Pokédex till the Hall of Fame: the user's rules; run 1
                                        raised Weedles, Caterpies and a Goldeen through the PC for 27 game hours before the League, its
                                        League team untrained) */
-            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !leagueNext && !boulderPuzzle(fr, &s) && /* (not in a boulder
+            if (!hurt && !b->rush && !quiet && !oneOff && !item && !trainer && !leagueNext && !breeding0 && !boulderPuzzle(fr, &s) && /* (not in a boulder
                                        puzzle, where leaving for the PC sets the boulders back: runs 4 and 5 went from Mt. Ember's
                                        boulders to the PC for a Paras and back, over and over) */
                 !(b->ambush > 0 && !frTrainerBeaten(fr, b->ambush))) {
@@ -5129,6 +5154,7 @@ static int decide(Bot *b, FR *fr) {
                     because(b, "%s becomes %s at Lv %d: no run has one to lend, and a run lacks it", r->name, raiseInto, r->need);
                 else if (b->provideFor && b->provideHow == DEX_PROVIDE_RAISE && frNational(fr, r->species) == b->provideFrom)
                     because(b, "%s becomes %s at Lv %d, on its way to %s: no run has one to lend", r->name, raiseInto, r->need, target);
+                else if (livingOn(fr)) because(b, "%s becomes %s at Lv %d: a spare of it, and the living dex lacks the %s", r->name, raiseInto, r->need, raiseInto);
                 else because(b, "%s becomes %s at Lv %d, and the Pokédex lacks it: quicker than finding one", r->name, raiseInto, r->need);
                 if (r->partySlot == 0) {
                     hunt = train = true, depth = 4;
@@ -5229,7 +5255,10 @@ static int decide(Bot *b, FR *fr) {
             if (bred.b != b || bred.at != b->breedAt) bred.b = b, bred.at = b->breedAt, bred.makes = b->breedFor ? dexMakes(fr, b->breedFor) : 0;
             char makes[13] = "";
             if (bred.makes) frSpeciesName(fr, bred.makes, makes);
-            if (b->breedFor && bred.makes && frOwned(fr, b->breedFor)) /* (one held, but not enough: one for each evolution to make) */
+            if (b->breedFor && livingOn(fr)) { /* (the living dex: one of each species held, the evolutions' lower forms too, see living.h) */
+                const Living *lv = livingNow(fr);
+                because(b, "For the living dex: %d more %s to hold (and to evolve), hatched from %s and a Ditto", lv->make[b->breedFor], sp, parent);
+            } else if (b->breedFor && bred.makes && frOwned(fr, b->breedFor)) /* (one held, but not enough: one for each evolution to make) */
                 because(b, "For the Pokédex: no run has a %s to lend, so a %s to evolve, hatched from %s and a Ditto", makes, sp, parent);
             else if (b->breedFor) because(b, "For the Pokédex: no run has a %s to lend, so one hatched from %s and a Ditto", sp, parent);
             else because(b, "Nothing more to breed now: the parent comes back, Ditto stays for the next");

@@ -226,6 +226,8 @@ typedef struct {
 } FRStored;
 int frStored(FR *fr, FRStored *out, int max); /* everyone stored, box by box */
 int frBox(FR *fr);                            /* the box the PC opens on */
+bool frStoredShiny(FR *fr, int box, int slot); /* that one in the PC is shiny (never swapped away) */
+void frBoxCounts(FR *fr, int counts[14]);     /* how many places each box has taken: eggs too (frStored leaves them out) */
 int frChosenBox(FR *fr);                      /* depositing: the box the chooser shows */
 
 /* Wild encounters, from the ROM's tables: what lives where, and how often. FR_FISHING is every rod's slots at once;
@@ -324,6 +326,8 @@ int frEnemyParty(FR *fr, FRMon out[6]); /* in battle: the other side's whole tea
 int frTrainerId(FR *fr, uint32_t script);              /* -1 if the script starts no trainer battle (its trainerbattle command) */
 int frScriptTrainer(FR *fr, uint32_t script); /* the trainer a script would battle now, following its branches on the game's
                                                  flags and vars as they stand (a rival's, by your starter); -1 if none */
+bool frScriptCalls(FR *fr, uint32_t script, uint32_t routine); /* ...would call that routine (an in-game trade's DoInGameTrade: not once it's done) */
+bool frScriptGives(FR *fr, uint32_t script); /* ...would hand over a Pokémon now (givemon: a gift not yet taken; follows the same branches) */
 int frScriptWild(FR *fr, uint32_t script, int *level); /* ...the species it would start a scripted wild battle with (Snorlax's,
                                                           once woken), 0 if none */
 /* Every command a script could reach, down every branch whatever the game's flags say (not as it would run now): each

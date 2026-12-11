@@ -4,6 +4,7 @@
 // gSpeciesInfo's egg groups for families. When each source opens comes from its map (PLACES, in the game's own labels)
 // and how it's met (Surf, a rod). The plan weighs every way to each species against what's open now.
 #include "dex.h"
+#include "living.h"
 #include "world.h"
 #include <dirent.h>
 #include <pthread.h>
@@ -315,6 +316,7 @@ typedef struct {
     int fossil;    /* ...the fossil taken, while it's still to revive */
     int here;      /* where the player is (group << 8 | num), -1 for a game that isn't this one's as it stands */
     int mine[4];   /* ...or the one of 2 or 3 this run's slot takes (dexChoice), 0 if it goes by neither */
+    bool living;   /* weighed for the living dex (living.h): `owned` is what's held, and a one-off is left if its giver still would (sourceLeft) */
 } Now;
 
 static int item(FR *fr, const char *name) { /* item ids by name, looked up once per game */
@@ -450,8 +452,9 @@ static Way direct(FR *fr, const DexSource *s, const Now *now) {
     static const int factor[6] = {1, 1, 2, 2, 2, 3}; /* a rod's bite comes one cast in two; Rock Smash, one rock in a few */
     if (!dexWild(s->how)) {
         w.once = s->how != DEX_PRIZE, w.effort = s->how == DEX_PRIZE ? s->param / 5 : s->how == DEX_TRADE ? 30 : 10;
-        if (s->how == DEX_PRIZE && frMoney(fr) < s->param * 20) w.need |= N(CHAMPION) & ~now->open; /* coins are ₽20 each: the
-                                                                     dear ones wait for the money (Porygon's 9999) */
+        if (s->how == DEX_PRIZE && frMoney(fr) < (s->param > frCoins(fr) ? s->param - frCoins(fr) : 0) * 20) w.need |= N(CHAMPION) & ~now->open; /* coins
+                                                                     are ₽20 each (those it has already count): the dear ones wait for the money
+                                                                     (Porygon's 9999) */
         return w;
     }
     w.effort = 1000 * factor[s->how] / (s->percent ? s->percent : 1); /* (in tenths of an encounter) */
@@ -466,6 +469,7 @@ typedef struct {
     const DexTable *t, *other;
     const Now *now;
     Way best[DEX_SPECIES];     /* the best way to one (another one, if it's owned) */
+    Way direct[DEX_SPECIES];   /* ...of the one-offs alone (a gift, a battle, a trade, a fossil, a prize), before another run's loan beats them: the living dex's */
     Way bestWild[DEX_SPECIES]; /* the best odds anywhere, and open now: */
     Way openWild[DEX_SPECIES];
     bool otherSure[DEX_SPECIES], otherAny[DEX_SPECIES]; /* the other game gets it without a rare hunt; at all */
@@ -548,10 +552,30 @@ static bool staticElsewhere(const Weigh *x, int i) {
     return false;
 }
 
+/* A one-off source that a living dex weighs (the Pokédex says nothing of whether it's been used, a loan having brought the species): a gift
+   its person would still hand over, an in-game trade not yet done and with a spare of what they want in hand (more than the one it
+   keeps), a fossil still to revive (the Pokédex's word for the rest); a battle's left while its Pokémon is (see staticElsewhere and the
+   errand). */
+static bool sourceLeft(const Weigh *x, const DexSource *s) {
+    FR *fr = x->fr;
+    switch (s->how) {
+    case DEX_GIFT: return s->script && x->now->here >= 0 && frScriptGives(fr, s->script);
+    case DEX_TRADE: {
+        uint32_t trade = frSym(fr, "EventScript_DoInGameTrade");
+        int held = s->from > 0 && s->from < DEX_SPECIES ? x->now->held[s->from] : 0;
+        return s->script && x->now->here >= 0 && trade && frScriptCalls(fr, s->script, trade) && held > (s->from <= DEX_KANTO - 1 ? 1 : 0);
+    }
+    case DEX_STATIC: return x->now->here >= 0 && !dexStaticGone(fr, s->map, s->script, x->now->here);
+    case DEX_FOSSIL: return !x->now->owned[s->species] && (x->now->fossil == s->param || !x->now->taken[2] || s->choice == 0);
+    case DEX_PRIZE: return true;
+    default: return false;
+    }
+}
+
 static void weigh(Weigh *x) {
     const DexTable *t = x->t;
     const Now *now = x->now;
-    memset(x->best, 0, sizeof x->best), memset(x->bestWild, 0, sizeof x->bestWild), memset(x->openWild, 0, sizeof x->openWild);
+    memset(x->best, 0, sizeof x->best), memset(x->bestWild, 0, sizeof x->bestWild), memset(x->openWild, 0, sizeof x->openWild), memset(x->direct, 0, sizeof x->direct);
     for (int trades = 0; trades < 2; trades++) { /* trades once what they want is weighed */
         for (int i = 0; i < t->count; i++) {
             const DexSource *s = &t->sources[i];
@@ -561,7 +585,7 @@ static void weigh(Weigh *x) {
             if (s->choice && !now->taken[s->choice] && now->mine[s->choice] && s->species != now->mine[s->choice])
                 continue; /* ...or to be made by this run's slot: the rest come from the runs that take them */
             Way w = direct(x->fr, s, now);
-            if (w.once && now->owned[s->species]) continue;   /* a one-off already had */
+            if (w.once && (now->living ? !sourceLeft(x, s) : now->owned[s->species])) continue;   /* a one-off already had (for the living dex: used) */
             if (s->how == DEX_STATIC && now->here >= 0 && staticElsewhere(x, i)) continue; /* gone, and another of its kind
                                        still waits: that one (Route 12's Snorlax knocked out in every run, the plan kept sending them
                                        there and found it gone; Route 16's, in the road to the Cycling Road, never came up) */
@@ -571,6 +595,7 @@ static void weigh(Weigh *x) {
                 w.rare = !want->ok || want->rare, w.effort += want->effort;
             }
             if (better(&w, &x->best[s->species])) x->best[s->species] = w;
+            if (!dexWild(s->how) && s->how != DEX_STARTER && better(&w, &x->direct[s->species])) x->direct[s->species] = w;
             if (dexWild(s->how) && w.percent > x->bestWild[s->species].percent) x->bestWild[s->species] = w;
             if (dexWild(s->how) && !w.need && w.percent > x->openWild[s->species].percent) x->openWild[s->species] = w;
         }
@@ -650,6 +675,7 @@ static _Thread_local bool fleetBreeding[DEX_SPECIES]; /* dexFleetHeld's */
 static _Thread_local uint8_t fleetHeld[DEX_SPECIES], fleetLack[DEX_SPECIES]; /* (held: how many the other runs hold between them) */
 static _Thread_local bool fleetKnown; /* ...told at all (a fleet's run, not a test's game on its own) */
 static _Thread_local bool asideNow[DEX_SPECIES]; /* dexAside's */
+static _Thread_local uint8_t fleetDemand[DEX_SPECIES]; /* dexFleetDemand's: seeds the other runs want of it, for the living dex */
 static _Thread_local bool fleetProviding[DEX_SPECIES]; /* dexFleetProviding's: another run's making it (its claim came first) */
 /* What this run makes for the fleet (dexProvide), as the last plan had it: since when, and when it last got anywhere (key: the
    levels and copies of what it's made from, and of it) */
@@ -778,6 +804,22 @@ int dexBreed(FR *fr, int *parent, bool *ditto) {
     }
     if (ditto) *ditto = where[t->ditto] > 0;
     ownCopies(fr, own);
+    if (livingOn(fr)) { /* the living dex (living.h): the first form it's short of, hatched from the family member held that's furthest along (in the
+                           Day Care already, then the party, then the PC) */
+        const Living *lv = livingNow(fr);
+        int pick = 0, score = -1;
+        for (int e = 1; e < DEX_SPECIES; e++) {
+            if (lv->how[e] != LV_HATCH || lv->make[e] <= 0) continue;
+            int best = 0;
+            for (int p = 1; p < DEX_SPECIES; p++)
+                if (eggOf(t, p, e) && where[p] > where[best]) best = p;
+            int sc = best ? (where[best] == 3 ? 4 : 0) + 1 : 0;
+            if (!best || sc <= score) continue;
+            pick = e, score = sc;
+            if (parent) *parent = best;
+        }
+        return pick;
+    }
     /* A first form short of copies: one held for whoever lacks it (none held: hatched, as no run can lend one), and one for each
        of its evolutions the fleet still has to make (each Eevee becomes one of three: Vaporeon and Flareon each wanted an Eevee
        of their own, and the only first forms bred were ones no run held). First the one whose parent's in the Day Care already
@@ -957,6 +999,30 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         memcpy(x.otherSure, sure[!game], sizeof x.otherSure), memcpy(x.otherAny, any[!game], sizeof x.otherAny);
     }
     weigh(&x);
+    /* The living dex (living.h) first: the plan of what's held and how the rest are got, worked out here where the one-off ways are weighed
+       (the Pokédex says nothing of whether a gift's been given: a second weighing with what's held for what's owned, and a one-off left only if its
+       giver still would), and stored for the breeding, raising and stone jobs to ask */
+    bool post = frFlag(fr, 0x82C); /* the Hall of Fame: "later" is now, so anything in the wild that's open is hunted, odds or not */
+    bool living = post && livingOn(fr);
+    static _Thread_local Weigh xl;
+    static _Thread_local Now nl;
+    static _Thread_local Living lvPlan;
+    if (living) {
+        int heldNow[DEX_SPECIES];
+        uint8_t wild[DEX_SPECIES], oneOff[DEX_SPECIES] = {0};
+        livingHeld(fr, heldNow);
+        nl = now, nl.living = true;
+        for (int s = 1; s < DEX_SPECIES; s++) nl.owned[s] = heldNow[s] > 0, nl.held[s] = heldNow[s];
+        xl = x, xl.now = &nl;
+        weigh(&xl);
+        for (int s = 1; s < DEX_SPECIES; s++) wild[s] = x.openWild[s].ok ? x.openWild[s].percent : 0;
+        for (int s = 1; s <= DEX_KANTO; s++) {
+            const Way *w = &xl.direct[s];
+            if (!heldNow[s] && w->ok) oneOff[s] = w->need ? 2 : 1;
+        }
+        livingPlan(x.t, heldNow, wild, oneOff, fleetDemand, &lvPlan);
+        livingStore(fr, &lvPlan);
+    }
     /* What a trade wants (for one it's the best way to), Ditto (to breed), and the team's: caught now, rare or not. */
     bool needed[DEX_SPECIES] = {0};
     for (int s = 1; s <= DEX_KANTO; s++) {
@@ -985,7 +1051,6 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
                 x.best[s].from <= DEX_KANTO && now.owned[x.best[s].from] && !held[x.best[s].from])
                 bait[x.best[s].from] = true;
     }
-    bool post = frFlag(fr, 0x82C); /* the Hall of Fame: "later" is now, so anything in the wild that's open is hunted, odds or not */
     /* Two Dittos for each run after the Hall of Fame (the user's rule): one stays with the Day Care lady, the partner of every egg
        and never lent, and one's kept in the party or PC, where the card counts it (see fleetCopies). Hunted till this run holds
        both (caught again, if its Pokédex has one, and by this run for itself: not waited for as a loan): runs 2-5 each had one in
@@ -995,6 +1060,11 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         ownCopies(fr, own);
         if (own[x.t->ditto] < 2) needed[x.t->ditto] = bait[x.t->ditto] = true;
     }
+    /* The living dex (living.h): a specimen of each species held, so what the plan has caught in the wild is wanted whether the Pokédex has it or
+       not (caught again, as Ditto's second is) */
+    if (living)
+        for (int s = 1; s <= DEX_KANTO; s++)
+            if (lvPlan.how[s] == LV_CATCH && lvPlan.make[s] > 0) needed[s] = bait[s] = true;
     for (int s = 1; s <= DEX_KANTO; s++) {
         DexEntry *e = &out->e[s];
         const Way *best = &x.best[s], *open = &x.openWild[s], *anywhere = &x.bestWild[s];
@@ -1004,7 +1074,7 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
         if (now.owned[s] && bait[s] && open->ok) { /* (caught before, wanted again: see bait) */
             e->action = DEX_HUNT, e->how = open->how, e->map = open->map, e->percent = open->percent;
             describe(fr, x.t, s, open, how, sizeof how);
-            snprintf(e->text, sizeof e->text, "again, %s: %s", s == x.t->ditto ? "two to keep" : "to trade or evolve", how);
+            snprintf(e->text, sizeof e->text, "again, %s: %s", s == x.t->ditto ? "two to keep" : living ? "for the living dex" : "to trade or evolve", how);
         } else if (now.owned[s]) {
             e->action = DEX_OWNED;
             snprintf(e->text, sizeof e->text, "caught");
@@ -1082,6 +1152,17 @@ void dexPlan(FR *fr, const bool *team, DexPlan *out) {
             snprintf(e->text, sizeof e->text, "set aside a while: %s", was);
         }
     }
+    for (int s = 1; living && s <= DEX_KANTO; s++) { /* the living dex's one-offs: a gift, a battle, a trade, a fossil, a prize, as the plan weighed them */
+        const Way *w = &xl.direct[s];
+        char how[56];
+        DexEntry *e = &out->e[s];
+        if (lvPlan.how[s] != LV_ONEOFF || lvPlan.make[s] <= 0 || !w->ok) continue;
+        e->action = w->need ? DEX_LATER : DEX_GET, e->how = w->how, e->map = w->map, e->from = w->from, e->percent = w->percent, e->script = w->script,
+        e->param = w->param, e->need = w->need ? rank(w->need) - 1 : DEX_NEEDS;
+        describe(fr, x.t, s, w, how, sizeof how);
+        if (w->need) snprintf(e->text, sizeof e->text, "later: %s (%s)", how, dexNeedName(e->need));
+        else snprintf(e->text, sizeof e->text, "for the living dex: %s", how);
+    }
     provision(fr, &x, &now, out); /* (what this run makes for the fleet, and what that wants caught) */
     for (int s = 1; s <= DEX_KANTO; s++) out->counts[out->e[s].action]++;
 }
@@ -1109,6 +1190,11 @@ static uint32_t stateKey(FR *fr) {
         h = (h ^ (uint32_t)(own[ditto] < 2 ? own[ditto] + 1 : 3)) * 16777619u;
     }
     h = (h ^ openNow(fr)) * 16777619u;
+    if (livingOn(fr)) { /* (what's held, a few of each: one caught into the PC ends the want at once, as Ditto's) */
+        int held[DEX_SPECIES];
+        livingHeld(fr, held);
+        for (int i = 1; i <= DEX_KANTO; i++) h = (h ^ (uint32_t)(held[i] > 4 ? 4 : held[i])) * 16777619u;
+    }
     for (int i = 0; i < s.partyCount; i++) h = (h ^ s.party[i].speciesId) * 16777619u;
     return (h ^ s.partyCount) * 16777619u;
 }
@@ -1161,6 +1247,12 @@ int dexFamily(FR *fr, int national) {
 
 bool dexFleetHas(int national) { return national > 0 && national < DEX_SPECIES && fleetOwned[national]; }
 
+bool dexHave(FR *fr, int national) {
+    if (national > 0 && national < DEX_SPECIES && livingOn(fr)) return national > 150 || livingNow(fr)->held[national] > 0; /* (the living dex: one in hand; past
+                                       Kanto's 150 nothing's wanted for its own sake: a wild Sentret isn't worth the balls) */
+    return frOwned(fr, national);
+}
+
 static _Thread_local int slotNow = -1; /* dexSlot's */
 
 void dexSlot(int slot) {
@@ -1193,6 +1285,12 @@ int dexChoice(FR *fr, int choice) {
 void dexForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;
     if (provide.fr == fr) provide.fr = NULL; /* (its clocks start over) */
+}
+
+void dexFleetDemand(const uint8_t *demand) {
+    uint8_t now[DEX_SPECIES] = {0};
+    for (int n = 1; demand && n < DEX_SPECIES; n++) now[n] = demand[n];
+    if (memcmp(fleetDemand, now, sizeof now)) memcpy(fleetDemand, now, sizeof now), cached.teamMoved = true; /* (plan afresh) */
 }
 
 void dexFleetProviding(const bool *providing) {
@@ -1229,6 +1327,16 @@ int dexOpenWild(FR *fr, int species, int *level) {
         if (level) *level = s->maxLevel;
     }
     return best;
+}
+
+void dexWildOdds(FR *fr, uint8_t odds[DEX_SPECIES]) {
+    const DexTable *t = dexTable(fr);
+    uint32_t open = openThisFrame(fr);
+    memset(odds, 0, DEX_SPECIES);
+    for (int i = 0; i < t->count; i++) {
+        const DexSource *s = &t->sources[i];
+        if (s->species > 0 && s->species < DEX_SPECIES && dexWild(s->how) && !(s->need & ~open) && s->percent > odds[s->species]) odds[s->species] = s->percent;
+    }
 }
 
 int dexWantedThere(FR *fr, int map, int how, char *names, size_t size) {

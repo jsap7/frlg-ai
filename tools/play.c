@@ -6,8 +6,10 @@
 // CARDS=folder: what the other runs' saves there would put on the fleet's cards (as SLOT's run), in place of FLEET; NOPROVIDE=1:
 // as if the other runs were on everything the fleet has to make (CLAIMED=30,64: on those). LACK=4,1 (NOHELD=133): as breed's. PROVIDE lines: what it makes for the fleet; KEPT: an evolution
 // it stopped. OPTIONS line, at the end: the game's options as they stand (the bot sets text FAST and battle scene OFF itself, see bot.c
-// optionsMenus); FR_NO_OPTIONS=1: it doesn't.
+// optionsMenus); FR_NO_OPTIONS=1: it doesn't. LIVING lines: the living dex (living.h) as it stands, every 20000 frames and at the end; FR_LIVING=0: off.
+// FRAMEDBG=860 (FRAMEDBGN=80): from that frame, each frame's keys, menu and active tasks (to see what the game does between two decisions).
 #include "fleet.h"
+#include "living.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,8 +85,24 @@ int main(int argc, char **argv) {
     const char *reach = getenv("REACH"); /* REACH=IndigoPlateau_Exterior: stop on getting to that map (prints REACHED) */
     int stuckWas = b.stuck;
     const char *saveOn = getenv("SAVEON"); /* (and play file.state frames out.state saves the end) */ /* SAVEON=text: save to play-saved.state the first time the goal has that in it */
+    long dbgFrom = getenv("FRAMEDBG") ? atol(getenv("FRAMEDBG")) : 1L << 60, dbgTo = dbgFrom + (getenv("FRAMEDBGN") ? atol(getenv("FRAMEDBGN")) : 80); /* FRAMEDBG=860: each frame from there on for 80, its keys and the menu */
     for (long f = 0; f < frames && !b.done && !b.blackedOut; f++) {
-        frRun(fr, botStep(&b, fr), 1);
+        uint32_t keys = botStep(&b, fr);
+        frRun(fr, keys, 1);
+        if (f >= dbgFrom && f < dbgTo) {
+            FRMenu dm;
+            bool m = frMenu(fr, &dm);
+            FRState ds;
+            frState(fr, &ds);
+            char tasks[300] = "";
+            uint32_t gTasks = frSym(fr, "gTasks");
+            for (int i = 0, n = 0; i < 16 && n < 250; i++)
+                if (frRead(fr, gTasks + 0x28 * i + 4, 1)) { /* (active tasks by name) */
+                    const char *name = frSymName(fr, frRead(fr, gTasks + 0x28 * i, 4) & ~1u);
+                    if (name && strcmp(name, "TaskDummy")) n += snprintf(tasks + n, sizeof tasks - n, " %s", name);
+                }
+            printf("  f=%ld keys=%x menu=%d(%d) cursor=%d count=%d locked=%d tasks:%s\n", f, keys, m, m ? dm.menu : -1, m ? dm.cursor : -9, m ? dm.count : -9, ds.locked, tasks);
+        }
         if (saveOn && strstr(b.goal, saveOn)) frSaveState(fr, getenv("SAVETO") ?: "play-saved.state"), printf("saved at %ld\n", f), saveOn = NULL; /* (SAVETO=file: there instead) */
         if (b.stuck != stuckWas) stuckWas = b.stuck, printf("STALL at %ld: %s\n", f, b.stuckWhy); /* (every one the fleet would report) */
         static int provideWas, keptWas; /* PROVIDE: what it makes for the fleet (see dexProvide), as it changes; KEPT: an evolution stopped */
@@ -143,6 +161,11 @@ int main(int argc, char **argv) {
         if (!quiet && f % 20000 == 0) {
             FRState s;
             frState(fr, &s);
+            if (livingOn(fr)) { /* the living dex (living.h): how far along */
+                char text[160];
+                livingSummary(fr, text, sizeof text);
+                printf("%8ld LIVING %s\n", f, text);
+            }
             printf("%8ld badges %x on %s:", f, s.badges, frMapLabel(fr, s.mapGroup, s.mapNum));
             for (int i = 0; i < s.partyCount; i++) printf(" %s %d", s.party[i].species, s.party[i].level);
             printf("\n");
@@ -154,6 +177,11 @@ int main(int argc, char **argv) {
     bool off = false, set = false, read = frOptions(fr, &speed, &off, &set);
     if (read) /* the game's own options as they stand (see bot.c optionsMenus), for the suite's `fast` check */
         printf("OPTIONS text %s scene %s style %s\n", speed == 2 ? "FAST" : speed == 1 ? "MID" : "SLOW", off ? "OFF" : "ON", set ? "SET" : "SHIFT");
+    if (livingOn(fr)) {
+        char text[160];
+        livingSummary(fr, text, sizeof text);
+        printf("LIVING %s\n", text);
+    }
     printf("END %s badges %x done %d blacked %d: %s\n", frMapLabel(fr, s.mapGroup, s.mapNum), s.badges, b.done, b.blackedOut, b.goal);
     if (argc > 3) frSaveState(fr, argv[3]);
 }

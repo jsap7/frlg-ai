@@ -90,6 +90,7 @@ names for things. In `src/`:
 | `team.c` | Battle planning: simulates our team against a trainer's, picks who leads and who trains, and how far |
 | `world.c` | The game world as a graph of map areas and the doors between them, for finding routes |
 | `dex.c` | The Pokédex plan: every way to get each species, from the game's data, and what to catch now or later |
+| `living.c` | The living dex: after the Hall of Fame and the Pokédex's 150, a count of specimens per species (one of each of Kanto's 150 held in the party or PC, each stage its own Pokémon) and how each missing one is got: caught, hatched at the Day Care, evolved from a spare, swapped in from another run, or a one-off |
 | `frontier.c` | What's left to do within reach: items, trainers, Pokémon to catch |
 | `stats.c` | The stats recorder: reads the game every frame and keeps a record of each game |
 | `fleet.c` | The six runs, each on its own thread: new games, saves, lessons, trades between runs |
@@ -114,6 +115,9 @@ Things to know:
     `OPTIONS` line at the end says how they stand, `FR_NO_OPTIONS=1` keeps a save's as they are, and `e4` and `exam` write
     them in (`FAST=1`; `EXAM_OLD_OPTIONS=1` for the game's own), since they start in front of a fight.
   - `tools/bin/cards folder`: what those cards say: each species a Champion lacks, and who holds one to lend.
+  - `tools/bin/living folder`: the living dex plan of each run in a folder of saves (`run-NN.state` and `.txt`): how many of the 150
+    it holds, and for each species still to get how the plan gets it; `FR_LIVING=0` turns the living dex off for a replay, and
+    `FR_TEST_SWAP=1` makes a fleet test line up swaps of whatever the runs hold.
   - `tools/bin/statsdump states/fleet/stats [id...]`: prints the game records. With ids, every detail.
   - `tools/bin/exam`: replays fights against each gym leader, rival and the League, for a win rate. It builds them
     from a late-game save of your own (8 badges, Silph Co done) at `states/exams/base-fr.state`; see the top of

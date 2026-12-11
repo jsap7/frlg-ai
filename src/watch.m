@@ -1163,8 +1163,12 @@ static void splitFoe(NSString *foe, NSString **trainer, NSString **species, int 
     for (int n = 1; n <= 151; n++) dex += v->owned[n];
     x += text(@"DEX", pixel(12), TEXT2, 2, x, dy + (dh - lineOf(pixel(12))) / 2, 0) + 12;
     x += text(@(dex).stringValue, pixel(20), TEXT, 1, x, dy, 0) + 12;
+    if (v->living >= 0) { /* the living dex: of Kanto's 150, in its party or PC (see living.h) */
+        x += text(@"LIVING", pixel(12), TEXT2, 2, x, dy + (dh - lineOf(pixel(12))) / 2, 0) + 12;
+        x += text(@(v->living).stringValue, pixel(20), v->living >= 150 ? GREEN : TEXT, 1, x, dy, 0) + 12;
+    }
     CGFloat bx = ix + iw - 4 - (8 * 22 + 7 * 2);
-    bar(TL(x, dy + dh / 2 - 2.5, fmax(40, bx - 12 - x), 5), dex / 151.0, BLUE);
+    bar(TL(x, dy + dh / 2 - 2.5, fmax(40, bx - 12 - x), 5), v->living >= 0 ? v->living / 150.0 : dex / 151.0, v->living >= 0 ? GREEN : BLUE);
     for (int b = 0; b < 8; b++) drawIcon(badges[b], TL(bx + b * 24, dy + dh / 2 - 11, 22, 22), v->state.badges >> b & 1 ? 1 : 0.18);
 }
 

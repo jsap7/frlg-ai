@@ -1187,6 +1187,12 @@ int frScriptTrainer(FR *fr, uint32_t script) {
     return a && frRead(fr, a + 1, 1) <= 9 && id > 0 && id < 743 && frRead(fr, fr->trainers + 40 * id + 4, 1) != 0xFF ? id : -1;
 }
 
+bool frScriptGives(FR *fr, uint32_t script) { return scriptReach(fr, script, 0x79) != 0; }
+
+bool frScriptCalls(FR *fr, uint32_t script, uint32_t routine) {
+    return routine && scriptRun(fr, script, ^bool(uint32_t a, int op) { return op == 0x04 && (uint32_t)frRead(fr, a + 1, 4) == routine; }) != 0;
+}
+
 int frScriptWild(FR *fr, uint32_t script, int *level) {
     uint32_t a = scriptReach(fr, script, 0xB6); /* setwildbattle species level item */
     if (level) *level = a ? frRead(fr, a + 3, 1) : 0;
@@ -1303,6 +1309,24 @@ int frBox(FR *fr) { return frRead(fr, frRead(fr, fr->storage, 4), 1); }
 int frChosenBox(FR *fr) {
     uint32_t menu = frRead(fr, frSym(fr, "sChooseBoxMenu"), 4);
     return menu ? frRead(fr, menu + 0x244, 1) : -1;
+}
+
+bool frStoredShiny(FR *fr, int box, int slot) {
+    uint32_t storage = frRead(fr, fr->storage, 4);
+    if (!inRAM(storage) || box < 0 || box >= 14 || slot < 0 || slot >= 30) return false;
+    uint32_t mon = storage + 4 + 80 * (30 * box + slot);
+    return frShiny(frRead(fr, mon, 4), frRead(fr, mon + 4, 4));
+}
+
+void frBoxCounts(FR *fr, int counts[14]) {
+    uint32_t storage = frRead(fr, fr->storage, 4);
+    memset(counts, 0, 14 * sizeof *counts);
+    if (!inRAM(storage)) return;
+    for (int box = 0; box < 14; box++)
+        for (int slot = 0; slot < 30; slot++) {
+            uint32_t mon = storage + 4 + 80 * (30 * box + slot);
+            if (frRead(fr, mon, 4) && (frRead(fr, mon + 19, 1) & 2)) counts[box]++; /* (an egg takes a place: frStored skips it) */
+        }
 }
 
 int frStored(FR *fr, FRStored *out, int max) {

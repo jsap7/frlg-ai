@@ -3,6 +3,7 @@
 // it plays in short stretches. Up to 60 times a second its snapshot is rebuilt off to the side and swapped in under the
 // lock; the map and the frontier, the costly parts, only for the run the window has open.
 #include "fleet.h"
+#include "living.h"
 #include "trade.h"
 #include "world.h"
 #include "wire.h"
@@ -56,6 +57,12 @@ typedef struct {
     uint8_t copies[DEX_KANTO + 1]; /* how many of each it holds to lend (the party's, not eggs; after the Hall of Fame the PC's and the
                                       Day Care's two too, but not its Ditto: see fleetCopies): an Eevee for each Eeveelution still to make
                                       (see dexBreed) */
+    bool living;                /* in the living dex (living.h): one of each species held, so what it can't make itself comes by swap, kept */
+    bool seed[DEX_SPECIES];     /* ...a seed it wants (its plan's LV_SEED: a species its game has no way to, nor a family member to breed from) */
+    uint8_t give[DEX_SPECIES];  /* ...and how many of each it could give away now (spare, and the ones it kept for the others' seeds) */
+    int giveCount;
+    struct { int species, id, box, slot, level, party; uint32_t personality; } gives[120]; /* one to give of each (national; the game's id
+                                       and where in the PC, or the party slot (else -1) and who it is): the lowest level of that kind */
 } Card;
 
 typedef struct {
@@ -85,6 +92,7 @@ typedef struct {
     RunView view, next; /* view: the published snapshot (under the lock); next: the one being built */
     uint32_t screen[240 * 160]; /* the latest frame, published more often than the rest (under the lock) */
     long screenFrames;
+    int livingMark;     /* the living dex's count last announced to the feed (100, 150: see publish) */
     Card card;          /* what it could trade (under the lock) */
     long cardAt;        /* ...as of this frame of its game (renewed every 5 game seconds) */
     double tradeAfter;  /* no trade for it before then (one was called off; under the lock) */
@@ -141,6 +149,7 @@ struct Fleet {
         bool fromPc[2];          /* a lend from the PC, till it's taken out (personality 0): which, and where (as its card had it:
                                     by index, a card made after it's out lists another there, and run 1 lent Magneton for Scyther) */
         struct { int species, id, box, slot, level; } lend[2];
+        bool permanent;          /* a swap, kept (the living dex's seeds): one trade, each keeps the other's; else lent and back, two trades */
         bool ready[2];           /* each at its Cable Club (its bot waiting there, its game still running) */
         bool parked;             /* both are, and the other's thread keeps off its game: the leader's to run */
     } trade;
@@ -373,6 +382,13 @@ static void publish(Fleet *f, Run *r, int index) {
     int had = 0;
     for (int n = 1; n <= 386; n++) had += r->owned[n];
     v->ownedCount = v->seenCount = 0;
+    v->living = livingOn(fr) ? livingNow(fr)->have : -1;
+    for (int mark = 100; mark <= 150; mark += 50) /* (the feed: 100 held, and all of the 150) */
+        if (v->living >= mark && r->livingMark < mark) {
+            r->livingMark = mark;
+            if (mark == 150) event(f, index, EVENT_RECORD, 0, "Living dex complete: all 150 held, one of each");
+            else event(f, index, EVENT_RECORD, 0, "Living dex: %d of 150 held", mark);
+        }
     for (int n = 1; n <= 386; n++) {
         v->owned[n] = frOwned(fr, n), v->seen[n] = v->owned[n] || frSeen(fr, n);
         v->ownedCount += v->owned[n], v->seenCount += v->seen[n];
@@ -465,10 +481,16 @@ static void shareFleet(Fleet *f, Run *r, int index) {
             (c->providing != claim || c->provideAt < claimAt || (c->provideAt == claimAt && j < index)))
             providing[c->providing] = true;
     }
+    uint8_t demand[DEX_SPECIES] = {0}; /* the living dex's seeds the other runs want, of each: this one makes spares for the swaps (see living.h) */
+    for (int j = 0; j < f->count; j++) {
+        const Card *c = &f->runs[j].card;
+        for (int n = 1; j != index && c->living && n < DEX_SPECIES; n++) demand[n] += c->seed[n] && demand[n] < 3;
+    }
     pthread_mutex_unlock(&f->lock);
     dexFleet(owned);
     dexFleetHeld(known ? held : NULL, known ? lack : NULL, known ? breeding : NULL);
     dexFleetProviding(known ? providing : NULL);
+    dexFleetDemand(demand);
 }
 
 static void play(Fleet *f, Run *r, int index, int frames) {
@@ -667,8 +689,10 @@ static void card(Fleet *f, Run *r) {
         c.party[i].species = frNational(fr, d.speciesId), c.party[i].personality = d.personality;
         c.party[i].fit = !d.egg && standing - (s.party[i].hp > 0) > 0;
         c.party[i].egg = d.egg;
+        bool living = frFlag(fr, 0x82C) && livingOn(fr);
         for (int k = 0; k < table->count && d.item != everstone; k++) /* a trade evolution (method 5: no item needed) */
-            if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species)
+            if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == c.party[i].species &&
+                (!living || livingWants(fr, c.party[i].species, table->sources[k].species))) /* (the living dex: only a spare, into one it's still to get) */
                 c.party[i].into = table->sources[k].species;
     }
     if (frFlag(fr, 0x82C)) { /* the PC's, lent once it's taken out (see match) */
@@ -680,12 +704,45 @@ static void card(Fleet *f, Run *r) {
             if (nat <= 0 || nat > DEX_KANTO || listed[nat]) continue;
             listed[nat] = true;
             int into = 0;
+            bool living = livingOn(fr);
             for (int k = 0; k < table->count && !into; k++)
-                if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat) into = table->sources[k].species;
+                if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat &&
+                    (!living || livingWants(fr, nat, table->sources[k].species)))
+                    into = table->sources[k].species;
             c.stored[c.storedCount++] = (typeof(c.stored[0])){nat, st[i].speciesId, st[i].box, st[i].slot, st[i].level, into};
         }
     }
     fleetCopies(fr, c.copies);
+    c.living = frFlag(fr, 0x82C) && livingOn(fr);
+    if (c.living) { /* the living dex's swaps (see match): the seeds it wants, and one to give of each species it has to spare */
+        const Living *lv = livingNow(fr);
+        for (int n = 1; n < DEX_SPECIES; n++) c.seed[n] = lv->how[n] == LV_SEED && lv->make[n] > 0; /* (a baby's too: Smoochum for a Jynx) */
+        bool test = getenv("FR_TEST_SWAP") != NULL; /* TEST: every one in the PC is for swapping, and every species it lacks wanted (to try the swap itself) */
+        for (int n = 1; test && n <= DEX_KANTO; n++) c.seed[n] = lv->held[n] == 0;
+        for (int n = 1; n < DEX_SPECIES; n++) {
+            int spare = test ? lv->held[n] : livingGive(fr, n);
+            c.give[n] = spare > 255 ? 255 : spare;
+        }
+        static _Thread_local FRStored given[420];
+        int stored = frStored(fr, given, 420);
+        for (int i = 0; i < stored; i++) { /* the PC's (the lowest level of each kind: the best stay) */
+            int nat = frNational(fr, given[i].speciesId);
+            if (nat <= 0 || nat >= DEX_SPECIES || !c.give[nat] || frStoredShiny(fr, given[i].box, given[i].slot)) continue; /* (a shiny's kept: the bank's) */
+            int k = 0;
+            while (k < c.giveCount && c.gives[k].species != nat) k++;
+            if (k == c.giveCount && k < 120) c.gives[c.giveCount++] = (typeof(c.gives[0])){nat, given[i].speciesId, given[i].box, given[i].slot, 1000, -1, 0};
+            if (k < c.giveCount && given[i].level < c.gives[k].level)
+                c.gives[k] = (typeof(c.gives[0])){nat, given[i].speciesId, given[i].box, given[i].slot, given[i].level, -1, 0};
+        }
+        for (int i = 1; i < c.count; i++) { /* ...or the party's (not its lead), for a kind with no spare in the PC */
+            int nat = c.party[i].species;
+            FRMonData mon;
+            if (nat <= 0 || nat >= DEX_SPECIES || !c.give[nat] || !c.party[i].fit || c.party[i].egg || !frPartyData(fr, i, &mon) || frShiny(mon.personality, mon.otId)) continue;
+            int k = 0;
+            while (k < c.giveCount && c.gives[k].species != nat) k++;
+            if (k == c.giveCount && k < 120) c.gives[c.giveCount++] = (typeof(c.gives[0])){nat, s.party[i].speciesId, 0, 0, s.party[i].level, i, c.party[i].personality};
+        }
+    }
     c.breeding = r->bot.breedFor, c.committed = r->bot.breedActive, c.champion = frFlag(fr, 0x82C);
     c.providing = r->bot.provideFor > 0 && r->bot.provideFor <= DEX_KANTO ? r->bot.provideFor : 0;
     c.provideAt = c.providing && c.providing == r->card.providing ? r->card.provideAt : now(); /* (its own card: only this thread
@@ -784,11 +841,13 @@ static void match(Fleet *f) {
             if (i == j || !x->open || !y->open || !x->near || !y->near || !x->rested || !y->rested) continue;
             for (int k = 0; k < x->storedCount; k++) {
                 int s = x->stored[k].species;
-                if (y->owned[s] || !y->wants[s] || (x->stored[k].into && spent(f, i, s, j))) continue;
+                bool evolves = x->living && x->stored[k].into; /* (the living dex's: a spare that trading evolves, its plan wants made: lent for anything) */
+                if ((!evolves && (y->owned[s] || !y->wants[s])) || (x->stored[k].into && !x->living && spent(f, i, s, j))) continue;
                 for (int b = 0; b < y->count; b++) {
                     if (!y->party[b].fit || y->party[b].species > DEX_KANTO || (y->party[b].into && spent(f, j, y->party[b].species, i))) continue;
-                    int wanted = 0, forY[3] = {s, 0, 0}, forX[3] = {y->party[b].species, y->party[b].into, 0};
-                    int score = worth(y, forY, &wanted) + worth(x, forX, &wanted);
+                    int wanted = evolves, forY[3] = {s, 0, 0}, forX[3] = {y->party[b].species, y->party[b].into, 0};
+                    int score = evolves ? 5 + 5 * !!y->party[b].into : worth(y, forY, &wanted) + worth(x, forX, &wanted);
+                    if (evolves) wanted += !!y->party[b].into;
                     if (wanted && score > best) {
                         best = score, pcIndex = k;
                         pick[0] = i < j ? i : j, pick[1] = i < j ? j : i, pcSide = i < j ? 0 : 1;
@@ -797,7 +856,48 @@ static void match(Fleet *f) {
                 }
             }
         }
+    /* The living dex's swaps (the seeds a game can't make: another version's, the other starters, a fossil's other kind): each gives one it has to
+       spare that the other wants, kept, one trade. Both wanting something is worth 10 each; one wanting, the other gives any spare it has. They come first:
+       what's lent and returned changes nothing for a living dex but a trade evolution. */
+    int swap[4] = {0, 0, -1, -1}, swapBest = 0;
+    for (int i = 0; i < f->count; i++)
+        for (int j = i + 1; j < f->count; j++) {
+            const Card *x = &f->runs[i].card, *y = &f->runs[j].card;
+            if (!x->living || !y->living || !x->open || !y->open || !x->near || !y->near || !x->rested || !y->rested) continue;
+            int a = -1, b = -1, score = 0;
+            for (int k = 0; k < x->giveCount; k++)
+                if (y->seed[x->gives[k].species]) a = k, score += 10;
+            for (int k = 0; k < y->giveCount; k++)
+                if (x->seed[y->gives[k].species]) b = k, score += 10;
+            if (a < 0 && b < 0) continue;
+            if (a < 0) /* (nothing the other wants: any spare of its own, the lowest level, for the one it gets) */
+                for (int k = 0; k < x->giveCount; k++)
+                    if ((b < 0 || x->gives[k].species != y->gives[b].species) && (a < 0 || x->gives[k].level < x->gives[a].level)) a = k;
+            if (a < 0) continue;
+            if (b < 0)
+                for (int k = 0; k < y->giveCount; k++)
+                    if (y->gives[k].species != x->gives[a].species && (b < 0 || y->gives[k].level < y->gives[b].level)) b = k;
+            if (b >= 0 && score > swapBest) swapBest = score, swap[0] = i, swap[1] = j, swap[2] = a, swap[3] = b;
+        }
     int species[2] = {0};
+    if (swapBest) {
+        const Card *x = &f->runs[swap[0]].card, *y = &f->runs[swap[1]].card;
+        f->trade.state = SWAP_ON, f->trade.permanent = true, f->trade.parked = f->trade.ready[0] = f->trade.ready[1] = false;
+        f->trade.run[0] = swap[0], f->trade.run[1] = swap[1];
+        for (int side = 0; side < 2; side++) {
+            const Card *c = side ? y : x;
+            int k = swap[2 + side];
+            const typeof(c->gives[0]) *g = &c->gives[k];
+            f->trade.fromPc[side] = g->party < 0;
+            if (g->party < 0) f->trade.lend[side] = (typeof(f->trade.lend[0])){g->species, g->id, g->box, g->slot, g->level};
+            f->trade.slot[side] = g->party, f->trade.personality[side] = g->party < 0 ? 0 : g->personality;
+            species[side] = f->trade.species[side] = g->species;
+        }
+        pthread_mutex_unlock(&f->lock);
+        printf("Swap lined up: run %d's #%03d for run %d's #%03d (worth %d)\n", swap[0] + 1, species[0], swap[1] + 1, species[1], swapBest);
+        return;
+    }
+    f->trade.permanent = false;
     if (best) {
         const Card *x = &f->runs[pick[0]].card, *y = &f->runs[pick[1]].card;
         f->trade.state = SWAP_ON, f->trade.parked = f->trade.ready[0] = f->trade.ready[1] = false;
@@ -847,6 +947,7 @@ static void runPair(Fleet *f) {
                                                                      stopping): the other may be saving its game already */
     f->trade.state = SWAP_LINKED;
     int index[2] = {f->trade.run[0], f->trade.run[1]}, slot[2] = {f->trade.slot[0], f->trade.slot[1]};
+    bool keep = f->trade.permanent; /* a swap (the living dex's seeds): one trade, each keeps the other's; else two, each its own back */
     pthread_mutex_unlock(&f->lock);
     Run *runs[2] = {&f->runs[index[0]], &f->runs[index[1]]};
     char saved[2][600], names[2][13];
@@ -857,13 +958,13 @@ static void runPair(Fleet *f) {
         snprintf(saved[i], sizeof saved[i], "%s/trade-%02d.state", f->saves, index[i] + 1);
         if (!frSaveState(runs[i]->fr, saved[i]) || !frPartyData(runs[i]->fr, slot[i], &sent[i])) why = "couldn't save first";
         frDexFlags(runs[i]->fr, had[i], seen);
-        snprintf(names[i], sizeof names[i], "%s", sent[i].nickname);
+        frSpeciesName(runs[i]->fr, sent[i].speciesId, names[i]); /* (its species, not its nickname: a hatched one's reads as ???) */
         runs[i]->bot.activity = BOT_TRADE;
     }
     for (int i = 0; i < 2 && !why; i++) statsTradeBegin(&runs[i]->rec, runs[i]->fr, slot[i], runs[!i]->rec.game.id, index[!i]);
     int tries = 0;
 again:;
-    Trade *x = why ? NULL : tradeOpen(runs[0]->fr, runs[1]->fr, slot[0], slot[1], 2);
+    Trade *x = why ? NULL : tradeOpen(runs[0]->fr, runs[1]->fr, slot[0], slot[1], keep ? 1 : 2);
     double last = now(), owed = 0, shown = 0;
     int state = x ? TRADE_GOING : TRADE_FAILED;
     while (state == TRADE_GOING) {
@@ -894,9 +995,10 @@ again:;
     if (!why && state != TRADE_DONE) why = strcpy(failed, tradeWhy(x)); /* (kept past tradeClose) */
     long frames = x ? tradeFrames(x) : 0;
     tradeClose(x);
-    for (int i = 0; i < 2 && !why && x; i++) { /* there and back: each has its own in that slot again, or it's all put back */
+    for (int i = 0; i < 2 && !why && x; i++) { /* there and back: each has its own in that slot again, or it's all put back (a swap: the other's) */
         FRMonData back;
-        if (!frPartyData(runs[i]->fr, slot[i], &back) || back.personality != sent[i].personality) why = strcpy(failed, "not everyone came back");
+        if (!frPartyData(runs[i]->fr, slot[i], &back) || back.personality != sent[keep ? !i : i].personality)
+            why = strcpy(failed, keep ? "the swap didn't happen" : "not everyone came back");
     }
     if (why && x && strstr(why, "link") && !f->stopping && tries < 2) { /* a link error is the two games' timing (the same pair a
                                                        frame apart goes through): both back, the leader a frame or two on, again */
@@ -916,7 +1018,11 @@ again:;
         int fresh = 0, newest = 0;
         for (int n = 0; n < 49 * 8; n++)
             if (owned[n / 8] >> n % 8 & 1 && !(had[i][n / 8] >> n % 8 & 1)) fresh++, newest = n + 1;
-        if (!why && frPartyData(r->fr, slot[i], &back)) {
+        if (!why && keep && frPartyData(r->fr, slot[i], &back)) { /* a swap: what it gave, what it got (evolved, if trading does that) */
+            char got[13], gave[13];
+            frSpeciesName(r->fr, back.speciesId, got), frSpeciesName(r->fr, sent[i].speciesId, gave); /* (not its nickname) */
+            event(f, index[i], EVENT_TRADE, frNational(r->fr, back.speciesId), "Swapped with run %d: gave %s, got %s for the living dex", index[!i] + 1, gave, got);
+        } else if (!why && frPartyData(r->fr, slot[i], &back)) {
             char into[13];
             frSpeciesName(r->fr, back.speciesId, into);
             if (back.speciesId != sent[i].speciesId)
@@ -973,7 +1079,8 @@ static bool tradeTurn(Fleet *f, Run *r, int index) {
         char a[13], b[13];
         frSpeciesName(r->fr, mine, a), frSpeciesName(r->fr, theirs, b); /* (Kanto's: species and national numbers agree) */
         char what[96];
-        snprintf(what, sizeof what, "Trade %s for run %d's %s, and back", a, other + 1, b);
+        if (f->trade.permanent) snprintf(what, sizeof what, "Swap %s for run %d's %s, kept", a, other + 1, b);
+        else snprintf(what, sizeof what, "Trade %s for run %d's %s, and back", a, other + 1, b);
         botTrade(&r->bot, r->fr, what);
         r->tradeSince = at, r->waitFrom = 0;
     }
@@ -992,7 +1099,10 @@ static bool tradeTurn(Fleet *f, Run *r, int index) {
                     : r->waitFrom && at - r->waitFrom > 3 * 3600 ? "waited 3 game minutes for the other"
                     : gone ? "what it lends isn't in its party" : NULL;
     if (off) {
-        callOff(f, index, off, gone ? 60 : 1800);
+        pthread_mutex_lock(&f->lock);
+        bool swap = f->trade.permanent; /* (a swap, one of dozens for the living dex: tried again in five minutes; a lend, half an hour) */
+        pthread_mutex_unlock(&f->lock);
+        callOff(f, index, off, gone ? 60 : swap ? 300 : 1800);
         botTraded(&r->bot, r->fr);
         r->waitFrom = 0;
         return false;

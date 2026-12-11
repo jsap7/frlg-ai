@@ -97,6 +97,7 @@ void dexTeam(const bool *team); /* what the team wants (`team` as for dexPlan), 
 void dexFleet(const bool *owned); /* what the fleet's runs have between them (by national number): not hunted before the
                                      Hall of Fame (it comes by trade after), for this thread's plans from here on */
 bool dexFleetHas(int national);   /* ...one of them */
+bool dexHave(FR *fr, int national); /* a Pokémon of the species in hand: the living dex's (see living.h), else the Pokédex's caught */
 /* ...and by national number: held, how many the other runs have that they could lend now (in the party, not eggs; or the PC,
    after the Hall of Fame; this run's own are counted as they stand); lack, a run past its Hall of Fame hasn't got it in its
    Pokédex (1: one of this game, 2: of the other); breeding, another run's breeding it (Bot.breedFor), first. For this
@@ -139,6 +140,9 @@ bool dexKeepOne(FR *fr, int national);
    makes the first forms raised: see dexBreed.) */
 enum { DEX_PROVIDE_NONE, DEX_PROVIDE_RAISE, DEX_PROVIDE_CATCH, DEX_PROVIDE_CATCH_RAISE };
 int dexProvide(FR *fr, int *from, int *how);
+/* The living dex (living.h): how many other runs want a seed of each species (by national number, 0 for none), as their plans say, so this
+   one makes spares of the ones it can, for the swaps that bring them. For this thread's plans. */
+void dexFleetDemand(const uint8_t *demand);
 void dexFleetProviding(const bool *providing); /* by national number: another run's making it (Bot.provideFor), its claim first */
 int dexFamily(FR *fr, int national); /* the first of its evolution family (Charmander for Charizard) */
 void dexForget(FR *fr); /* a new game: plan afresh */
@@ -152,6 +156,7 @@ int dexWantedThere(FR *fr, int map, int how, char *names, size_t size);
 int dexWildAt(FR *fr, int map, int how, FRWild *out, int max);
 int dexOpenWild(FR *fr, int species, int *level); /* the best odds of meeting one somewhere open now (0: nowhere), and its
                                                     top level there */
+void dexWildOdds(FR *fr, uint8_t odds[DEX_SPECIES]); /* ...for every species at once (percent, 0 for none) */
 bool dexOpen(FR *fr, uint32_t need); /* everything that opens a source is open now */
 /* A one-off battle's Pokémon (the person with that script on that map) no longer there, as seen from `here` (the player's
    map): fought or caught, or woken (Snorlax: gone whatever comes of it). The plan passes over one that's gone for another of

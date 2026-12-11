@@ -43,6 +43,8 @@ typedef struct { /* what the window shows of one run; the map and the screen go 
     char foe[32];
     bool owned[387], seen[387];
     int ownedCount, seenCount, money, balls, heals; /* heals: healing items in the bag */
+    int living;          /* the living dex (living.h): of Kanto's 150, how many it holds in its party or PC; -1 while it isn't on (before the Hall of Fame
+                            and the Pokédex's 150) */
     RunStats stats;
     StatsSummary record; /* this game's record in short (stats.h); the whole of it: fleetGame */
     Frontier frontier;
