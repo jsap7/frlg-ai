@@ -1298,6 +1298,14 @@ bool frEvolvingMon(FR *fr, int *species, int *into, int *slot, bool *canStop) {
     return true;
 }
 
+/* The evolution scene's learner (a party slot) and the move it's learning (gMoveToLearn), -1 outside the scene. */
+int frEvolutionLearner(FR *fr, int *move) {
+    int slot = -1;
+    if (!frEvolvingMon(fr, NULL, NULL, &slot, NULL)) return -1;
+    *move = frRead(fr, fr->moveToLearn, 2);
+    return slot;
+}
+
 /* Task_EvolutionScene's state (data[0]): B stops the evolution only in state 8, the cycling of the two sprites, and not after it. */
 int frEvolutionState(FR *fr) {
     static _Thread_local FR *at;

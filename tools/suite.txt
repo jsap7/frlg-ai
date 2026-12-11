@@ -46,3 +46,5 @@ living-hatch-lg | play  | living-lg0.state         | LG=1 STARTER=0             
 #  bot holds B only till the sprites have cycled, state 8, where it stops an evolution; this save is the scene's end, the Charmeleon a Charizard, its copy left
 #  "the fleet's last" and the choice made again)
 evolve-move     | play  | evolve-move-lg0.state    | LG=1 STARTER=0 SLOT=4                  | 20000  | noblack nostall nogoal:Keep_CHARMELEON
+# (run 5 at an evolution's move to forget, the choice from a battle before: slot 0, Strength, an HM, "HM moves can't be forgotten now", for good)
+evolve-hm       | play  | evolve-hm-lg1.state      | LG=1 STARTER=1 SLOT=5                  | 6000   | noblack nostall goal:Wild_battle

@@ -2540,6 +2540,15 @@ static int rodMenus(Bot *b, FR *fr, const FRMenu *mu) {
 
 /* START, BAG, the Key Items pocket, the TM Case, USE, the TM or HM, USE, the learner, and a move to forget if it has
    four; then B back out of it all. */
+/* The move the evolution scene's learner forgets for the one it's learning (teamForget: never an HM, which the game won't let go: "HM
+   moves can't be forgotten now", and the cursor stayed on Strength for good, run 5's Charmeleon turned Charizard learning Wing Attack,
+   its choice from the battle before), -1 if none's worth it. Decided afresh at the move-select screen, as the scene asks: the battle's
+   choice (b->forget) is from another Pokémon and another move. Outside the scene it leaves what's chosen. */
+static void evolutionForget(Bot *b, FR *fr, const FRState *s) {
+    int move = 0, who = frEvolutionLearner(fr, &move);
+    if (who >= 0 && who < s->partyCount && move) b->forget = teamForget(fr, s->party[who].speciesId, s->party[who].moves, move);
+}
+
 static int teachMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu, const char *item, const char *move) {
     bool done = knows(fr, s, move);
     b->activity = BOT_TEAM;
@@ -2569,6 +2578,7 @@ static int teachMenus(Bot *b, FR *fr, const FRState *s, const FRMenu *mu, const 
         return pickRow(b, mu->cursor, b->learner, s->party[b->learner].species);
     case FR_MENU_REPLACE_MOVE: return b->forget >= 0 ? press(b, FR_A, 4, 12, "YES") : press(b, FR_B, 4, 12, "NO");
     case FR_MENU_FORGET_MOVE: {
+        evolutionForget(b, fr, s);
         int target = b->forget >= 0 ? b->forget : 4;
         if (mu->cursor != target) return press(b, mu->cursor < target ? FR_DOWN : FR_UP, 4, 8, mu->cursor < target ? "down" : "up");
         return press(b, FR_A, 4, 16, "A");
@@ -4620,6 +4630,7 @@ static int decide(Bot *b, FR *fr) {
     if (s.partyCount && frMenu(fr, &mu) && !mu.battle && mu.menu <= FR_MENU_BOX_EXIT && (mu.menu != FR_MENU_CHOICE || b->teamOp == TEAM_FETCH))
         return organize(b, fr, &s, &mu);
     if (mu.menu == FR_MENU_FORGET_MOVE) { /* the move to forget (or the new one, 4: don't learn it) */
+        evolutionForget(b, fr, &s);
         int target = b->forget >= 0 ? b->forget : 4;
         snprintf(b->goal, sizeof b->goal, target < 4 ? "Forget a move for a stronger one" : "Don't learn the new move");
         if (mu.cursor != target) return press(b, mu.cursor < target ? FR_DOWN : FR_UP, 4, 8, mu.cursor < target ? "down" : "up");
