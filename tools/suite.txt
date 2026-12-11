@@ -52,3 +52,7 @@ evolve-hm       | play  | evolve-hm-lg1.state      | LG=1 STARTER=1 SLOT=5      
 seafoam-aside   | play  | seafoam-aside-fr1.state  | STARTER=1 SLOT=2                       | 6000   | noblack nostall nogoal:Start_the_game
 # (run 6 on Mt. Ember's summit, its boulders pushed: Moltres at once, not the story's next step, Cerulean Cave over the sea, which put them back, round and round)
 mtember-summit  | play  | mtember-summit-lg1.state | LG=1 STARTER=2 SLOT=6                  | 8000   | noblack nostall goal:Catch_MOLTRES nogoal:Sail_from_One_Island
+# (run 3 at Celadon's roof room: the Eevee taken long ago (its ball hidden by flag 0x57, which the script never checks), the living plan still sent it for the gift, and it waited at the door)
+eevee-taken     | play  | eevee-taken-fr2.state    | STARTER=2 SLOT=3                       | 9000   | noblack nostall nogoal:Get_EEVEE
+# (run 4 in Cinnabar's Mart with ₽572, whose cheapest ball is a Great Ball at ₽600: "Done shopping: 0 balls", out, in again, every 250 frames, for good)
+mart-bare       | play  | mart-bare-lg0.state      | LG=1 STARTER=0 SLOT=4                  | 9000   | noblack nostall nogoal:Done_shopping:2

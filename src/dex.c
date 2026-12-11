@@ -559,7 +559,8 @@ static bool staticElsewhere(const Weigh *x, int i) {
 static bool sourceLeft(const Weigh *x, const DexSource *s) {
     FR *fr = x->fr;
     switch (s->how) {
-    case DEX_GIFT: return s->script && x->now->here >= 0 && frScriptGives(fr, s->script);
+    case DEX_GIFT: return s->script && x->now->here >= 0 && frScriptGives(fr, s->script) && !frGiverHidden(fr, s->map, s->script); /* (a ball taken is
+                                       hidden by its flag, which its script never checks: Celadon's Eevee, run 3 waited at its door for good) */
     case DEX_TRADE: {
         uint32_t trade = frSym(fr, "EventScript_DoInGameTrade");
         int held = s->from > 0 && s->from < DEX_SPECIES ? x->now->held[s->from] : 0;

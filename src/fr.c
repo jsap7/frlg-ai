@@ -1298,6 +1298,25 @@ bool frEvolvingMon(FR *fr, int *species, int *into, int *slot, bool *canStop) {
     return true;
 }
 
+/* A giver's object hidden by its flag: the person on that map with that script, and the flag they go by (a Poké Ball taken: Celadon's
+   Eevee, flag 0x57, which the script never checks, so it "gives" for good by its own flags). False if it has no flag or isn't there. */
+bool frGiverHidden(FR *fr, int map, uint32_t script) {
+    static _Thread_local struct { FR *fr; int map; uint32_t script; int flag; bool seen; } cache[24];
+    static _Thread_local int next;
+    static _Thread_local FRMap m;
+    for (int i = 0; i < 24; i++)
+        if (cache[i].seen && cache[i].fr == fr && cache[i].map == map && cache[i].script == script) return cache[i].flag > 0 && frFlag(fr, cache[i].flag);
+    int flag = 0;
+    if (script && frMapAt(fr, map >> 8, map & 255, &m))
+        for (int i = 0; i < m.templateCount; i++)
+            if (m.templates[i].script == script) {
+                flag = m.templates[i].flag;
+                break;
+            }
+    cache[next++ % 24] = (typeof(cache[0])){fr, map, script, flag, true};
+    return flag > 0 && frFlag(fr, flag);
+}
+
 /* The evolution scene's learner (a party slot) and the move it's learning (gMoveToLearn), -1 outside the scene. */
 int frEvolutionLearner(FR *fr, int *move) {
     int slot = -1;

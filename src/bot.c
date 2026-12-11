@@ -428,6 +428,12 @@ enum { SHOP_RESERVE = 3000 }; /* money kept back when buying them (a Safari trip
 static int shopReserve(FR *fr) { return frFlag(fr, 0x820) ? SHOP_RESERVE : 500; } /* before the first badge, a few Potions come
                                        first (a new game has ¥3000: it went into Viridian Forest with none, and poison did the rest) */
 
+/* A Mart visit that bought no ball for want of money (the cheapest one it sells costs more than the bag holds: Cinnabar's has Great Balls at
+   ₽600 and nothing under, run 4 with ₽572 went in, "Done shopping: 0 balls", out, and in again, for forty game minutes, four stalls): no
+   more Marts for balls for twenty game minutes, and money for them is money that buys one only after that (ballMoney). */
+static _Thread_local struct { const Bot *b; long until; } martBare;
+static bool ballMoney(const Bot *b, FR *fr) { return frMoney(fr) >= 200 && !(martBare.b == b && frFrames(fr) < martBare.until); }
+
 /* After the Hall of Fame no money comes in (every trainer's beaten), and it goes fast: 50 balls a legendary, coins for
    Porygon. What the bag holds only to be sold goes to a Mart once money's short (never healing items, balls, stones, TMs,
    or what a Pokémon could hold), the dearest first. */
@@ -1329,6 +1335,7 @@ static int shop(Bot *b, FR *fr, const FRShop *sh) {
         frItemName(fr, item, name);
         snprintf(b->goal, sizeof b->goal, "Buy a %s", name);
     } else snprintf(b->goal, sizeof b->goal, "Buy %d %s", want, item == b->ball ? "balls" : "healing items");
+    if (sh->phase == FR_SHOP_MENU && enough && !balls && b->wantBalls && !b->leagueStock) martBare.b = b, martBare.until = frFrames(fr) + 20 * 3600; /* (leaving ballless: see martBare) */
     if (sh->phase == FR_SHOP_MENU) return enough ? press(b, FR_B, 4, 12, "SEE YA") : sh->row > 0 ? press(b, FR_UP, 4, 8, "up") : press(b, FR_A, 4, 12, "BUY");
     if (sh->phase == FR_SHOP_LIST) {
         if (enough || row < 0) return press(b, FR_B, 4, 12, "B");
@@ -5236,7 +5243,7 @@ static int decide(Bot *b, FR *fr) {
                                                      trips from inside (it pushed 1F's onto the switch, went for balls, and
                                                      came back to push it again); the Plateau's Mart is on the way */
                 bool armed = ballsHeld(b, fr), seen = b->wantBalls && !ballsHeld(b, fr);
-                if (!armed && frMoney(fr) >= 200 && !walledIn) { /* money for balls only counts with a Mart it can get to: run 5, out
+                if (!armed && ballMoney(b, fr) && !walledIn) { /* money for balls only counts with a Mart it can get to: run 5, out
                                        of balls at Mt. Ember (the Sevii Marts are a ferry away), stood "no way there" for hours */
                     WorldRoute mart;
                     armed = worldRoute(fr, here, s.x, s.y, 24, ^bool(int map, int area) {
@@ -5276,10 +5283,10 @@ static int decide(Bot *b, FR *fr) {
                 else if (leadHp < b->healAt) because(b, "%s is down to %d%% HP", s.party[up].species, leadHp);
                 else if (aceHurt) because(b, "%s is down to %d%% HP", ace->species, ace->hp * 100 / ace->maxHp);
                 else because(b, "The team is down to %d%% HP", teamHp);
-            } else if (!balls && frMoney(fr) >= 200) {
+            } else if (!balls && ballMoney(b, fr)) {
                 kindOf = "_Mart", person = "_EventScript_Clerk", what = "Buy balls at the nearest Mart", shop = true, b->wantBalls = true;
                 because(b, "Out of Poké Balls, with ₽%d to spend", frMoney(fr));
-            } else if (!balls) {
+            } else if (!balls && frMoney(fr) < 200) {
                 b->done = true;
                 snprintf(b->goal, sizeof b->goal, "Out of Poké Balls and money");
                 return press(b, 0, 0, 1, "-");
@@ -5533,7 +5540,7 @@ static int decide(Bot *b, FR *fr) {
                     }
                     kindOf = "_PokemonCenter_1F", what = "Post-game: to a Pokémon Center to wait", depth = 24;
                     because(b, "Nothing left it can get itself now: trades come there");
-                } else if (!ballsHeld(b, fr) && frMoney(fr) >= 200 && dexNow(fr)->counts[DEX_CATCH] + dexNow(fr)->counts[DEX_HUNT] + dexNow(fr)->counts[DEX_NEED] &&
+                } else if (!ballsHeld(b, fr) && ballMoney(b, fr) && dexNow(fr)->counts[DEX_CATCH] + dexNow(fr)->counts[DEX_HUNT] + dexNow(fr)->counts[DEX_NEED] &&
                            martWay(b, fr, here, s.x, s.y)) { /* out of balls with something to catch: a Mart first, sailed to if need be
                                        (the catching stage's own check went by a Mart a walk away: run 4, its balls spent, hunted Haunter in
                                        Five Island's Lost Cave and ran from every one, "On the way somewhere") */
@@ -6241,6 +6248,18 @@ static int decide(Bot *b, FR *fr) {
         for (int i = 0; i < m.warpCount; i++) doorGoal(&m, b, i, goal);
         kind = DOOR;
         snprintf(b->goal, sizeof b->goal, "Stuck: leaving by any door");
+    }
+    if (kind == NONE && b->getNational && frFrames(fr) - b->movedAt > 1200) { /* an errand's person not on its map (a ball taken is hidden by its flag): set aside half
+                                       an hour, not waited for at the door (run 3, Celadon's Eevee) */
+        DexEntry errand = errandEntry(b, fr);
+        if (errand.script && errand.map == (s.mapGroup << 8 | s.mapNum)) {
+            int slot = 1;
+            for (int i = 1; i < 8; i++) slot = b->skipUntil[i] < b->skipUntil[slot] ? i : slot;
+            b->skip[slot] = errand.script, b->skipUntil[slot] = frFrames(fr) + 30 * 3600;
+            b->getNational = b->getWas = 0, b->getAt = -100000;
+            snprintf(b->goal, sizeof b->goal, "No one to see here for it: later");
+            return press(b, 0, 0, 20, "wait");
+        }
     }
     if (kind == NONE) return press(b, 0, 0, 20, "wait");
 
