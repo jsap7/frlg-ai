@@ -81,8 +81,22 @@ mtember-sail    | play  | mtember-sail-lg0.state   | LG=1 STARTER=0 SLOT=4      
 # (Six Island's Mart with ₽60,000, no balls and no healing items, Magmar's boulders next: the ₽8,000 cap on healing items was on each purchase, not the visit, and the shop is asked again after every one: ten Max Potions three at a time and twenty Ultra Balls, ₽49,000 of the ₽60,000. The cap's a stock now (three Max Potions), and Magmar's balls are twenty Poké Balls' worth)
 heal-cap        | play  | heal-cap-lg2.state       | LG=1 STARTER=2 SLOT=6 FR_NO_SELL=1     | 9000   | noblack nostall goal:Done_shopping:_8_balls,_3_healing_items nogoal:_10_healing_items nogoal:Done_shopping:_20_balls
 # (run 2 at ₽8 with six Great Balls, no Safari fee: the hunt for Tauros picked the Safari Zone, whose desk is a wall without ₽500, "no way there from here", and stalled at 7,220 and 14,440 frames, four in seven game hours; a map past a wall that's shut isn't one to hunt on)
-safari-door     | play  | safari-door-fr1.state    | STARTER=1 SLOT=2                       | 30000  | noblack nostall
+# (safari-door2-fr1.state is that save with two PC Poliwhirls made Gravelers and a Wobbuffet a Golem (tools/mkbox): with the plan no longer wanting a Graveler no hunt can get, a Geodude at
+# Rock Tunnel came first and the old save never reached the Safari desk, so the line passed without the fix; with the guard off, this one stalls at 7,220 and 14,440 as it did)
+safari-door     | play  | safari-door2-fr1.state   | STARTER=1 SLOT=2                       | 30000  | noblack nostall
+# (safari-rod2-lg1.state is that save with a PC Psyduck made a Graveler (tools/mkbox): with the plan no longer wanting a Graveler that no hunt can get, a Geodude at Rock Tunnel (35%)
+# is the better hunt, and the bot went there first: the scenario needs the Super Rod the nearest good hunt, as it was)
 # (run 5 in the Safari Zone's east side, Dratini wanted with the Super Rod: the nearest shore tile was a raised platform's edge, elevation 4, and the game answers "OAK: This isn't the time to use that!" there: "Get the SUPER ROD out of the bag", close the menus, again, a stall every ten minutes and ₽500 a trip; ground-level shore first (elevation 3), and a refused tile not again)
-safari-rod      | play  | safari-rod-lg1.state     | LG=1 STARTER=1 SLOT=5                  | 6000   | noblack nostall goal:Fishing_with_the_Super_Rod
+safari-rod      | play  | safari-rod2-lg1.state     | LG=1 STARTER=1 SLOT=5                  | 6000   | noblack nostall goal:Fishing_with_the_Super_Rod
 # (the same save with the ground-level preference off, FR_NO_LEVEL_FISH=1: the platform's edge is tried once, the game refuses the rod, the tile is remembered and the bot walks to the shore and fishes; "Close the menus" is once at the start and once after the refusal)
-safari-rod-mem  | play  | safari-rod-lg1.state     | LG=1 STARTER=1 SLOT=5 FR_NO_LEVEL_FISH=1 | 6000 | noblack nostall goal:Fishing_with_the_Super_Rod nogoal:Close_the_menus:2
+safari-rod-mem  | play  | safari-rod2-lg1.state     | LG=1 STARTER=1 SLOT=5 FR_NO_LEVEL_FISH=1 | 6000 | noblack nostall goal:Fishing_with_the_Super_Rod nogoal:Close_the_menus:2
+# (the idle fleet of 2026-12-13: all six runs stood in Pokémon Centers for 51 hours. Run 5, LeafGreen, one Graveler short, whose only wild source is Rock Smash, which no hunt
+# uses: "Nowhere to hunt from here" every 10 game minutes, the plan's WANT a Graveler at Cerulean Cave. Now a Geodude raised to 25: it sails off to hunt one. The six live saves are
+# the cards folder (CARDS), what the fleet knew)
+graveler-rs     | play  | idle-cards/run-05.state  | LG=1 STARTER=1 SLOT=5 CARDS=states/suite/idle-cards | 60000 | noblack nostall goal:Hunt_on_Rock_Tunnel nogoal:Nowhere_to_hunt_from_here
+# (run 3, FireRed, a new game at Pokédex 148 of 150, Kadabra and Graveler "by trade: another run has it" while the five living runs each keep their only one, none lendable: it
+# raised an Abra into a Kadabra itself now, and waited for nothing)
+kadabra-make    | play  | idle-cards/run-03.state  | STARTER=2 SLOT=3 CARDS=states/suite/idle-cards | 4000 | noblack nostall goal:Raise_ABRA_into_KADABRA nogoal:Post-game:_2_left
+# (a job the fleet's raise was on when the run's Pokédex filled stays set once it goes living: its last, the Graveler, always is: dexProvide kept reporting it, the card
+# kept claiming it and a second run that lacked one never made its own. It says it's done now: "PROVIDE - from -")
+provide-clear   | play  | idle-cards/run-03.state  | STARTER=2 SLOT=3 CARDS=states/suite/idle-cards | 90000 | noblack nostall goal:PROVIDE_GRAVELER_from_GEODUDE goal:PROVIDE_-_from_-_(how_0)

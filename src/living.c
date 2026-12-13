@@ -137,8 +137,9 @@ void livingPlan(const DexTable *t, const int held[DEX_SPECIES], const uint8_t wi
     }
 }
 
+static _Thread_local struct { FR *fr; long at; bool on; } seen; /* livingOn's answer, kept 60 frames (livingForget drops it: a game just loaded is at frame 0, wherever it is) */
+
 bool livingOn(FR *fr) {
-    static _Thread_local struct { FR *fr; long at; bool on; } seen;
     long f = frFrames(fr);
     if (seen.fr == fr && f >= seen.at && f - seen.at < 60) return seen.on;
     seen.fr = fr, seen.at = f, seen.on = false;
@@ -177,6 +178,7 @@ const Living *livingNow(FR *fr) {
 
 void livingForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;
+    if (seen.fr == fr) seen.fr = NULL;
 }
 
 bool livingSpare(FR *fr, int national) {

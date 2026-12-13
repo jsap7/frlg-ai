@@ -63,6 +63,7 @@ MINI=that-mac.local ./mini.sh watch    # open the window here, watching them
 MINI=that-mac.local ./mini.sh status   # running or not, and the end of its log
 MINI=that-mac.local ./mini.sh restart  # ship new code: stop (each run saves), copy, build, start where they left off
 MINI=that-mac.local ./mini.sh living   # each run's living dex count (of the 150 held), and what it still has to get
+MINI=that-mac.local ./mini.sh goals    # what each run says it is doing now: where, money, balls, its goal and why (WATCH=60 stays a minute and prints the changes)
 MINI=that-mac.local ./mini.sh stop
 ```
 
@@ -80,6 +81,8 @@ Nothing below is in git. It all stays on the Mac that plays.
 - The log: printed by `./fr serve`. `mini.sh` writes it to `~/Library/Logs/frlg-ai.log` on the other Mac. Among its lines, every ten game
   minutes a run's money goes anywhere: `Run 6 spent ₽46800 in the last 12 game minutes (₽95688 left, 21:38): balls ₽46800; (since this run was
   picked up: ₽52000 spent, ₽31000 come in)`, by balls, healing items, Revives, stones, Game Corner coins, Safari entries, Day Care and other (src/ledger.c).
+  A run with no battle in twelve game hours after its Hall of Fame says so (`Run 1: no battle in 12 game hours (₽78, 0 balls, 17:45): Post-game: 14 left, none it can get itself now · ...`),
+  and again each twelve (not from a run that holds all 150): a run waiting at a Pokémon Center for what no hunt can get looks like one that's playing otherwise (all six did, for two days).
 
 To start the whole fleet over from nothing, stop it and move `states/fleet` and `states/lessons.txt` somewhere else.
 

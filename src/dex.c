@@ -331,6 +331,10 @@ static int item(FR *fr, const char *name) { /* item ids by name, looked up once 
 
 static bool has(FR *fr, const char *name) { return frHasItem(fr, item(fr, name)); }
 
+static _Thread_local FR *caveFor; /* (openNow's: Cerulean Cave's guard flag for this game; dexForget drops it) */
+static _Thread_local int caveFlag;
+static _Thread_local struct { FR *fr; long at; uint32_t open; } openSeen; /* (openThisFrame's: dexForget drops it too: a game just loaded is at frame 0, wherever it is) */
+
 static uint32_t openNow(FR *fr) {
     uint32_t o = 0;
     static const int badges[8] = {DEX_NEED_BOULDER, DEX_NEED_CASCADE, DEX_NEED_THUNDER, DEX_NEED_RAINBOW, DEX_NEED_SOUL, DEX_NEED_MARSH,
@@ -347,8 +351,6 @@ static uint32_t openNow(FR *fr) {
     if (o & N(RAINBOW_PASS)) o |= N(TRI_PASS); /* (Celio takes the Tri-Pass for it) */
     if (frFlag(fr, 0x2A6)) o |= N(TEA); /* (the guards drank it) */
     if (frFlag(fr, 0x82C)) o |= N(CHAMPION);
-    static _Thread_local FR *caveFor;
-    static _Thread_local int caveFlag;
     if (caveFor != fr) { /* Cerulean Cave's guard: gone once his flag's set (after the Hall of Fame and the Sevii Islands) */
         static _Thread_local FRMap m;
         int g, n;
@@ -585,6 +587,9 @@ static void weigh(Weigh *x) {
                                                                                          rest of its set are gone */
             if (s->choice && !now->taken[s->choice] && now->mine[s->choice] && s->species != now->mine[s->choice])
                 continue; /* ...or to be made by this run's slot: the rest come from the runs that take them */
+            if (s->how == DEX_ROCK_SMASH) continue; /* (no hunt smashes rocks for an encounter: huntOdds and farHunt go no further than the Super Rod. Graveler's only wild
+                                       source in either game, so the plan sent every run that lacked one to Cerulean Cave "to hunt" and nothing went: five runs stood in
+                                       Pokémon Centers for two days, "Nowhere to hunt from here" every 10 game minutes. Without it, a Graveler is a Geodude raised to 25) */
             Way w = direct(x->fr, s, now);
             if (w.once && (now->living ? !sourceLeft(x, s) : now->owned[s->species])) continue;   /* a one-off already had (for the living dex: used) */
             if (s->how == DEX_STATIC && now->here >= 0 && staticElsewhere(x, i)) continue; /* gone, and another of its kind
@@ -694,7 +699,7 @@ static bool eggOf(const DexTable *t, int parent, int egg) {
 static bool commonThere(FR *fr, int species) {
     const DexTable *o = dexOther(fr);
     for (int i = 0; o && i < o->count; i++)
-        if (o->sources[i].species == species && dexWild(o->sources[i].how) && o->sources[i].percent > 10) return true;
+        if (o->sources[i].species == species && dexWild(o->sources[i].how) && o->sources[i].how != DEX_ROCK_SMASH && o->sources[i].percent > 10) return true;
     return false;
 }
 
@@ -905,8 +910,12 @@ static uint32_t heldKey(FR *fr, int national) {
 static void provision(FR *fr, const Weigh *x, const Now *now, DexPlan *out) {
     const DexTable *t = x->t;
     long f = frFrames(fr);
-    if (livingOn(fr)) return; /* (the living dex: a run makes its own and swaps for seeds; raising its one Bulbasaur for another run's Pokédex was endless, the
-                                 evolution stopped at every level, see livingAllows) */
+    if (livingOn(fr)) { /* (the living dex: a run makes its own and swaps for seeds; raising its one Bulbasaur for another run's Pokédex was endless, the
+                           evolution stopped at every level, see livingAllows. A job it was on when its Pokédex filled is over: left set, dexProvide went on
+                           reporting it, its card kept claiming it for the others and the raise kept picking its parent: run 3's last, a Graveler, is exactly that) */
+        if (provide.fr == fr) provide.species = provide.how = provide.from = 0;
+        return;
+    }
     if (provide.fr != fr || f < provide.since) /* (a save loaded, or a new game: the clocks start over) */
         memset(&provide, 0, sizeof provide), memset(provideSeen, 0, sizeof provideSeen), memset(provideRest, 0, sizeof provideRest), provide.fr = fr;
     int own[DEX_SPECIES], busy = 0, pick = 0, pickHow = 0, pickFrom = 0, pickRank = 99;
@@ -1293,6 +1302,8 @@ int dexChoice(FR *fr, int choice) {
 void dexForget(FR *fr) {
     if (cached.fr == fr) cached.fr = NULL;
     if (provide.fr == fr) provide.fr = NULL; /* (its clocks start over) */
+    if (openSeen.fr == fr) openSeen.fr = NULL;
+    if (caveFor == fr) caveFor = NULL;
 }
 
 void dexFleetDemand(const uint8_t *demand) {
@@ -1308,9 +1319,8 @@ void dexFleetProviding(const bool *providing) {
 }
 
 static uint32_t openThisFrame(FR *fr) { /* (asked for map after map as routes are planned) */
-    static _Thread_local struct { FR *fr; long at; uint32_t open; } seen;
-    if (seen.fr != fr || seen.at != frFrames(fr)) seen.fr = fr, seen.at = frFrames(fr), seen.open = openNow(fr);
-    return seen.open;
+    if (openSeen.fr != fr || openSeen.at != frFrames(fr)) openSeen.fr = fr, openSeen.at = frFrames(fr), openSeen.open = openNow(fr);
+    return openSeen.open;
 }
 
 int dexWildAt(FR *fr, int map, int how, FRWild *out, int max) {
@@ -1330,7 +1340,7 @@ int dexOpenWild(FR *fr, int species, int *level) {
     int best = 0;
     for (int i = 0; i < t->count; i++) {
         const DexSource *s = &t->sources[i];
-        if (s->species != species || !dexWild(s->how) || (s->need & ~open) || s->percent <= best) continue;
+        if (s->species != species || !dexWild(s->how) || s->how == DEX_ROCK_SMASH || (s->need & ~open) || s->percent <= best) continue; /* (no hunt smashes rocks: see weigh) */
         best = s->percent;
         if (level) *level = s->maxLevel;
     }
@@ -1343,7 +1353,7 @@ void dexWildOdds(FR *fr, uint8_t odds[DEX_SPECIES]) {
     memset(odds, 0, DEX_SPECIES);
     for (int i = 0; i < t->count; i++) {
         const DexSource *s = &t->sources[i];
-        if (s->species > 0 && s->species < DEX_SPECIES && dexWild(s->how) && !(s->need & ~open) && s->percent > odds[s->species]) odds[s->species] = s->percent;
+        if (s->species > 0 && s->species < DEX_SPECIES && dexWild(s->how) && s->how != DEX_ROCK_SMASH && !(s->need & ~open) && s->percent > odds[s->species]) odds[s->species] = s->percent;
     }
 }
 

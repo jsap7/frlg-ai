@@ -56,8 +56,9 @@ typedef struct {
     struct { int species, id, box, slot, level, into; } stored[160]; /* (national; the game's id, and where; what trading evolves
                                                                          it into, held item or not) */
     uint8_t copies[DEX_KANTO + 1]; /* how many of each it holds to lend (the party's, not eggs; after the Hall of Fame the PC's and the
-                                      Day Care's two too, but not its Ditto: see fleetCopies): an Eevee for each Eeveelution still to make
-                                      (see dexBreed) */
+                                      Day Care's two too, but not its Ditto: see fleetCopies; of a species that trading evolves, only what a loan
+                                      could take: a spare into one it's still to get, an Everstone's holder, any of a run not living yet, never a
+                                      Day Care parent): an Eevee for each Eeveelution still to make (see dexBreed) */
     bool living;                /* in the living dex (living.h): one of each species held, so what it can't make itself comes by swap, kept */
     bool seed[DEX_SPECIES];     /* ...a seed it wants (its plan's LV_SEED: a species its game has no way to, nor a family member to breed from) */
     uint8_t give[DEX_SPECIES];  /* ...and how many of each it could give away now (spare, and the ones it kept for the others' seeds) */
@@ -97,6 +98,8 @@ typedef struct {
     uint32_t screen[240 * 160]; /* the latest frame, published more often than the rest (under the lock) */
     long screenFrames;
     int livingMark;     /* the living dex's count last announced to the feed (100, 150: see publish) */
+    long quietFrom;     /* the frame its battle count last changed, and the battles then and the twelve-hour marks said since (see play) */
+    int quietBattles, quietSaid;
     Card card;          /* what it could trade (under the lock) */
     long cardAt;        /* ...as of this frame of its game (renewed every 5 game seconds) */
     double tradeAfter;  /* no trade for it before then (one was called off; under the lock) */
@@ -521,6 +524,23 @@ static void play(Fleet *f, Run *r, int index, int frames) {
     }
     char spend[480];
     if (ledgerLine(&r->ledger, r->fr, index + 1, spend, sizeof spend, r->bot.done)) printf("%s\n", spend); /* (the log: what it spent, and on what) */
+    /* Twelve game hours with no battle after the Hall of Fame, said in the log, and again each twelve: a run waiting at a Pokémon Center for what no hunt can get looks
+       like one that's playing (all six stood in Centers for two days, for a Graveler nothing could hunt, and the log held only their trades). */
+    long frame = frFrames(r->fr);
+    if (r->bot.battles != r->quietBattles || frame < r->quietFrom) r->quietBattles = r->bot.battles, r->quietFrom = frame, r->quietSaid = 0;
+    else if (frFlag(r->fr, 0x82C) && frame - r->quietFrom >= (r->quietSaid + 1) * 12 * 216000L) {
+        r->quietSaid++;
+        if (!(livingOn(r->fr) && livingNow(r->fr)->have >= 150)) { /* (a run holding all 150 is done, not stuck) */
+            static const char *BALLS[3] = {"ULTRA BALL", "GREAT BALL", "POKé BALL"};
+            int balls = 0;
+            for (int k = 0; k < 3; k++) balls += frItemCount(r->fr, frItemId(r->fr, BALLS[k]));
+            char at[16] = "";
+            time_t t = time(NULL);
+            struct tm tm;
+            if (localtime_r(&t, &tm)) strftime(at, sizeof at, "%H:%M", &tm);
+            printf("Run %d: no battle in %d game hours (₽%d, %d balls, %s): %s · %s\n", index + 1, 12 * r->quietSaid, frMoney(r->fr), balls, at, r->bot.goal, r->bot.why);
+        }
+    }
     if (!strncmp(r->bot.goal, "Soft reset: back", 16) || !strncmp(r->bot.goal, "Put the catch back", 18)) { /* a one-off put back (see bot.c's soft reset): the log keeps each */
         if (strcmp(r->bot.goal, r->resetSeen)) snprintf(r->resetSeen, sizeof r->resetSeen, "%s", r->bot.goal), printf("Run %d: %s · %s\n", index + 1, r->bot.goal, r->bot.why);
     }
@@ -624,18 +644,39 @@ static bool endsWith(const char *s, const char *suffix) {
     return n >= k && !strcmp(s + n - k, suffix);
 }
 
+/* Could a loan take a copy of `nat`? One that trading evolves (Kadabra, Machoke, Graveler, Haunter) comes back as what it becomes, so a living run lends
+   it only as a spare into one it's still to get (card, livingWants), or with an Everstone on it; its only one is kept. */
+static bool tradeEvolves(const DexTable *table, int nat) {
+    for (int k = 0; k < table->count; k++)
+        if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat) return true;
+    return false;
+}
+
+static bool lendable(FR *fr, const DexTable *table, int nat, bool living, bool everstone) {
+    if (everstone || !living) return true;
+    for (int k = 0; k < table->count; k++)
+        if (table->sources[k].how == DEX_EVOLVE && table->sources[k].method == 5 && table->sources[k].from == nat && livingWants(fr, nat, table->sources[k].species)) return true;
+    return !tradeEvolves(table, nat);
+}
+
 void fleetCopies(FR *fr, uint8_t copies[DEX_KANTO + 1]) {
     memset(copies, 0, DEX_KANTO + 1);
+    /* What counts is what a loan could take: a copy a living run keeps, because lending it would evolve it, read as "another run has it" to the Pokédex plan of one
+       that lacked it, and run 3 waited at 148 of 150 for two days on a Kadabra that five runs "held" and a Graveler that one did, none to lend (dexProvide makes
+       what no run holds to lend: see mustMake, which this left unmade). */
+    int everstone = frItemId(fr, "EVERSTONE");
+    const DexTable *table = dexTable(fr);
+    bool living = frFlag(fr, 0x82C) && livingOn(fr);
     FRMonData d;
     for (int i = 0; i < 6; i++) { /* (one read mid-change isn't the end of the party) */
         int nat = frPartyData(fr, i, &d) && !d.egg ? frNational(fr, d.speciesId) : 0;
-        if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
+        if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255 && lendable(fr, table, nat, living, d.item == everstone)) copies[nat]++;
     }
     if (!frFlag(fr, 0x82C)) return; /* (the PC's are lent once taken out, after the Hall of Fame: see match) */
     static _Thread_local FRStored st[420];
     for (int i = 0, n = frStored(fr, st, 420); i < n; i++) {
         int nat = frNational(fr, st[i].speciesId);
-        if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255) copies[nat]++;
+        if (nat > 0 && nat <= DEX_KANTO && copies[nat] < 255 && lendable(fr, table, nat, living, false)) copies[nat]++;
     }
     FRDaycare dc; /* (the Day Care's two: a parent away for a hatch is still held, as dex.c's ownCopies counts it; not a Ditto, which
                      stays with her for every egg and is never taken out to lend: runs 2-5 each read as holding one, and what lacked
@@ -644,7 +685,7 @@ void fleetCopies(FR *fr, uint8_t copies[DEX_KANTO + 1]) {
     if (frDaycare(fr, &dc))
         for (int k = 0; k < 2; k++) {
             int nat = dc.species[k] ? frNational(fr, dc.species[k]) : 0;
-            if (nat > 0 && nat <= DEX_KANTO && nat != ditto && copies[nat] < 255) copies[nat]++;
+            if (nat > 0 && nat <= DEX_KANTO && nat != ditto && copies[nat] < 255 && !tradeEvolves(table, nat)) copies[nat]++; /* (nor one that trades into something: it can't be lent from there) */
         }
 }
 
@@ -670,6 +711,7 @@ int fleetShareFrom(FR *fr, const char *folder, int self) {
             continue;
         }
         if (j == self) theirs = game;
+        else dexForget(them), livingForget(them); /* (a game just loaded is at frame 0, and frOpen may hand back the last donor's address: what's cached for it is not this game's) */
         uint8_t copies[DEX_KANTO + 1];
         fleetCopies(them, copies);
         bool champion = frFlag(them, 0x82C);
@@ -679,7 +721,7 @@ int fleetShareFrom(FR *fr, const char *folder, int self) {
             if (champion && !frOwned(them, n)) lack[n] |= theirs == game ? 1 : 2;
         }
         runs++;
-        if (them != fr) frClose(them);
+        if (them != fr) dexForget(them), livingForget(them), frClose(them); /* (fleetCopies made their plans: frOpen may hand back this address, to a cache that thinks it's current) */
     }
     dexFleet(owned);
     dexFleetHeld(held, lack, NULL);

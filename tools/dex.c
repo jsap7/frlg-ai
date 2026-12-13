@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
         printf("#%03d %-10s %-6s %s", s, name, dexActionName(p.e[s].action), p.e[s].text);
         const DexSource *open = NULL; /* left for later though it's out there now, rarely: what the old rule would have hunted */
         for (int i = 0; i < t->count; i++)
-            if (t->sources[i].species == s && dexWild(t->sources[i].how) && dexOpen(fr, t->sources[i].need) && (!open || t->sources[i].percent > open->percent))
+            if (t->sources[i].species == s && dexWild(t->sources[i].how) && t->sources[i].how != DEX_ROCK_SMASH && dexOpen(fr, t->sources[i].need) && (!open || t->sources[i].percent > open->percent))
                 open = &t->sources[i];
         if (open && p.e[s].action >= DEX_GET) {
             char where[64];

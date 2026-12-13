@@ -8,6 +8,7 @@
 #                       the lessons stay on the mini, in states/fleet and states/lessons.txt)
 #   ./mini.sh restart   stop, copy the latest code over, build and start again where the runs left off
 #   ./mini.sh living    each run's living dex count (of the 150 held) and what it still has to get, from a copy of its saves
+#   ./mini.sh goals     what each run says it is doing now (where, money, balls, its goal and why, what's put off); WATCH=n stays n seconds and prints the changes
 # RUNS=n and SPEED=s (1, 2, 4, 0 for flat out) set how many runs and how fast; MINI=host uses another Mac; ONLY=1,2,3,5 plays
 # just those runs (the rest hold where they are, so those get the fast cores).
 set -e
@@ -58,13 +59,16 @@ restart)
 living)
     ssh "$MINI" "cd $DIR && tools/mk.sh living > /dev/null && d=\$(mktemp -d) && cp states/fleet/run-0?.state states/fleet/run-0?.txt \$d/ && tools/bin/living \$d | grep -E '^run |to get'; rm -rf \$d"
     ;;
+goals)
+    ssh "$MINI" "cd $DIR && tools/mk.sh goals > /dev/null && tools/bin/goals fleet.sock ${WATCH:-}" # (the wire must match the fleet's: built there, from what it runs)
+    ;;
 status)
     if running; then echo "Playing on $MINI:"; else echo "Not playing on $MINI. Last log:"; fi
     ssh "$MINI" "tail -5 $LOG; echo; cat $DIR/states/lessons.txt 2>/dev/null | sed 's/^/lesson: /'"
     ;;
 watch) ./build.sh >/dev/null && exec ./fr watch --remote "$MINI" ;; # built from this code: the wire must match the fleet's
 *)
-    sed -n '2,9p' "$0" | cut -c3-
+    sed -n '2,11p' "$0" | cut -c3-
     exit 2
     ;;
 esac
