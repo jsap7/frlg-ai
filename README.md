@@ -182,7 +182,8 @@ Things to know:
 ## Credits and legal
 
 This is a fan project. It isn't made by or affiliated with Nintendo, Game Freak, Creatures or The Pokémon Company.
-Pokémon and its characters belong to them. No game data ships here: you supply the ROMs.
+Pokémon and its characters belong to them. No game data ships here: you supply the ROMs. The code is under the MIT
+license (`LICENSE`); that covers this repo's code, not the games, mGBA or the decompilation's names.
 
 - **mGBA** (Mozilla Public License 2.0) is the emulator. It isn't in this repo; `./build.sh` builds your own copy of it
   and links it into `./fr`.
