@@ -8,6 +8,11 @@ remembers who beat it.
 
 The fleet is six runs: FireRed and LeafGreen, each with Bulbasaur, Squirtle and Charmander.
 
+It works. Runs have beaten the game, Hall of Fame included, and gone on to hold all 150 Kanto Pokémon (a "living
+dex": one of each species in the party or a PC box), with nobody pressing a button after the setup below.
+
+![The fleet: six games playing at once](images/fleet.png)
+
 ## What you need
 
 - **A Mac.** The viewer is a native macOS app, so the build needs macOS. Apple Silicon is what it's run on. Playing
@@ -19,7 +24,7 @@ The fleet is six runs: FireRed and LeafGreen, each with Bulbasaur, Squirtle and 
   git clone --depth 1 --branch 0.10.5 https://github.com/mgba-emu/mgba third_party/mgba
   ```
 
-- **The two games, as ROM files, which you supply yourself.** They aren't in this repo and never should be. The bot
+- **The two games, as ROM files dumped from cartridges you own.** They aren't in this repo and never should be. The bot
   only works with these exact versions, because it reads the game's memory by address:
 
   | Game | Version | File name, in the project folder | SHA-1 |
@@ -27,20 +32,20 @@ The fleet is six runs: FireRed and LeafGreen, each with Bulbasaur, Squirtle and 
   | Pokémon FireRed | USA 1.0 | `1636 - Pokemon Fire Red (U)(Squirrels).gba` | `41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc` |
   | Pokémon LeafGreen | USA 1.1 | `Pokemon - Leaf Green Version (U) (V1.1).gba` | `7862c67bdecbe21d1d69ce082ce34327e1c6ed5e` |
 
-  Check yours with `shasum -a 1 *.gba`. The file names must match exactly.
+  Check yours with `shasum -a 1 *.gba`, and rename the files to match the table exactly: the bot looks for those names.
 
 ## Getting it running
 
 ```bash
-git clone git@github.com:jsap7/frlg-ai.git
+git clone https://github.com/jsap7/frlg-ai.git
 cd frlg-ai
 git clone --depth 1 --branch 0.10.5 https://github.com/mgba-emu/mgba third_party/mgba
 # copy your two ROM files into this folder, named as above
-mkdir -p states
 ./build.sh
 ```
 
-`./build.sh` builds mGBA once (a minute or two), then the app, `./fr`. After that it only rebuilds `./fr`.
+`./build.sh` builds mGBA once (a minute or two), then the app, `./fr`. After that it only rebuilds `./fr`. Run `./fr`
+from this folder: it finds the ROMs, `data/` and `states/` by relative path.
 
 Then pick one:
 
@@ -50,7 +55,19 @@ Then pick one:
 - **Watch another Mac's fleet:** `./fr watch --remote that-mac.local`. It connects over SSH, so set up key-based SSH to
   that Mac first. The fleet there must be in `~/Development/pokemonfireredai`.
 
-Each new game boots from power-on and plays from the very start, so there's nothing else to set up.
+Each new game boots from power-on and plays from the very start, so there's nothing else to set up. The first thing
+to try is `./fr serve --runs 1`: one game, no window, and its first save soon appears in `states/fleet/`.
+
+### If it doesn't work
+
+- **`./fr` exits at once and says to put a `.gba` file in the folder.** The ROM isn't there under the name in the
+  table, or it isn't that version (`shasum -a 1 *.gba`). Another revision keeps things at other memory addresses.
+- **`./build.sh` stops at `cmake: command not found`, or `clang` isn't found.** Install CMake (`brew install cmake`) and
+  Xcode's command line tools (`xcode-select --install`), then run it again.
+- **The mGBA step fails.** `./build.sh` prints CMake's log (`build/mgba-config.log`). It was built and tested against
+  mGBA 0.10.5's source in `third_party/mgba`, so use that tag.
+- **`./fr watch` needs a screen.** On a Mac with none (a mini you only reach over SSH), play with `./fr serve` and
+  watch from another Mac.
 
 ### Running the fleet on a second Mac
 
@@ -67,7 +84,7 @@ MINI=that-mac.local ./mini.sh goals    # what each run says it is doing now: whe
 MINI=that-mac.local ./mini.sh stop
 ```
 
-`SPEED=1` (2, 4, 0) before `start` or `restart` sets the speed; without it, the fleet keeps the one last picked in the viewer. Without `MINI=`, it uses `Joshs-Mac-Mini.local`.
+`SPEED=1` (2, 4, 0) before `start` or `restart` sets the speed; without it, the fleet keeps the one last picked in the viewer. Always set `MINI=`: without it these scripts look for the author's own Mac mini (`Joshs-Mac-Mini.local`).
 
 ## Where things are kept
 
@@ -161,3 +178,15 @@ Things to know:
 - **`WIRE_VERSION` in `wire.h`:** bump it whenever the `Bot`, `RunView` or `StatsSummary` structs change. They go over
   the wire to the viewer as raw bytes, so the fleet and the viewer must be built from the same code.
 - **Never commit ROMs, saves or mGBA's source.** `.gitignore` already leaves them out.
+
+## Credits and legal
+
+This is a fan project. It isn't made by or affiliated with Nintendo, Game Freak, Creatures or The Pokémon Company.
+Pokémon and its characters belong to them. No game data ships here: you supply the ROMs.
+
+- **mGBA** (Mozilla Public License 2.0) is the emulator. It isn't in this repo; `./build.sh` builds your own copy of it
+  and links it into `./fr`.
+- **`data/*.sym`** are the symbol tables (names and addresses) of builds of [pret's pokefirered
+  decompilation](https://github.com/pret/pokefirered). They're how the bot finds things in the game's memory.
+- **`fonts/`** holds JetBrains Mono, Space Grotesk and Silkscreen for the viewer, each under the SIL Open Font License
+  (the license text is beside each font).

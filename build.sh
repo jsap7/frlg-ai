@@ -3,6 +3,7 @@
 # Needs Xcode's command line tools and CMake (brew install cmake).
 set -e
 cd "$(dirname "$0")"
+mkdir -p build
 if [ ! -f build/mgba/libmgba.a ]; then
     # Just the GBA core: no frontends, audio or video outputs, scripting or debuggers.
     cmake -S third_party/mgba -B build/mgba -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
